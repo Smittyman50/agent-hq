@@ -16,3 +16,4 @@ deploy/infra/mosquitto/data/
 deploy/infra/mosquitto/config/passwd
 deploy/lab/inventory.yaml
 .pytest_cache/
+.audit/
