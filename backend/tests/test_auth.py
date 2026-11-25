@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import re
+
 import httpx
 from sqlmodel import select
+from starlette.routing import WebSocketRoute
 
 from app import auth, db
+from app.api.auth import PUBLIC
+from app.main import create_app
 from app.models import ApiToken, AuthEvent, AuthSession, User
 
 PW = "correct horse battery"
@@ -27,6 +32,59 @@ async def test_everything_needs_sign_in_except_the_basics(hq):
     st = (await hq.anon.get("/api/auth/status")).json()
     assert st == {"setup_required": False, "user": None}
     assert (await hq.http.get("/api/auth/status")).json()["user"]["username"] == "tester"
+
+
+# Routes outside /api and /ws, which the sign-in middleware doesn't cover. Each must check
+# its callers itself (webhooks check their sender) or serve nothing private. FastAPI's own
+# API docs are public too.
+OUTSIDE_API = {"/hooks/{name}", "/{path:path}", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+
+
+def _all_routes(routes, prefix=""):
+    """Every route, including those in included routers (newer FastAPI keeps them nested)."""
+    for r in routes:
+        inner = getattr(r, "original_router", None)
+        if inner is not None:
+            ctx = getattr(r, "include_context", None)
+            yield from _all_routes(inner.routes, prefix + (getattr(ctx, "prefix", "") or ""))
+        elif getattr(r, "path", None) is not None:
+            yield prefix + r.path, r
+
+
+async def test_every_api_route_needs_sign_in(hq):
+    """Sweep every route the app has, so a new router can't be added unprotected."""
+    checked = 0
+    for path, route in _all_routes(hq.app.routes):
+        if not (path.startswith("/api/") or path.startswith("/ws/")):
+            assert path in OUTSIDE_API, f"{path} is outside /api and /ws: does it check its callers?"
+            continue
+        if path in PUBLIC:
+            continue
+        url = re.sub(r"\{[^}]+\}", "x", path)
+        # A WebSocket route is refused at the HTTP level too; OPTIONS is CORS preflight.
+        methods = {"GET"} if isinstance(route, WebSocketRoute) else (route.methods or {"GET"}) - {"HEAD", "OPTIONS"}
+        for method in methods:
+            r = await hq.anon.request(method, url)
+            assert r.status_code == 401, f"{method} {path} answered {r.status_code} without sign-in"
+            checked += 1
+    assert checked > 100, f"only {checked} routes checked: is the sweep still finding them?"
+
+
+async def test_web_app_never_serves_files_outside_its_folder(tmp_path):
+    static = tmp_path / "static"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text("the web app")
+    (static / "assets" / "app.js").write_text("console.log(1)")
+    (tmp_path / "secret.env").write_text("AHQ_SECRET_KEY=leaked")
+    (static / "link.env").symlink_to(tmp_path / "secret.env")
+    app = create_app(lifespan_=None, static_dir=static)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        assert (await c.get("/assets/app.js")).text == "console.log(1)"
+        assert (await c.get("/chat/some-thread")).text == "the web app"  # the router's paths
+        for raw in ("/%2e%2e/secret.env", "/assets/%2e%2e/%2e%2e/secret.env",
+                    "/..%2fsecret.env", "/%2e%2e%2fsecret.env", "/link.env"):
+            r = await c.get(raw)
+            assert r.status_code == 200 and r.text == "the web app", raw
 
 
 async def test_unknown_api_paths_are_404_not_the_web_app(hq):

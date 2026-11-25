@@ -142,7 +142,19 @@ def _fastapi_kwargs() -> dict:
     return {}
 
 
-def create_app(lifespan_=lifespan) -> FastAPI:
+def spa_file(static_dir: Path, path: str) -> Path:
+    """The file to serve for a web-app path: the file itself when it exists inside
+    static_dir, else index.html (the Angular router handles the rest). Resolving first
+    keeps ../ and %2e%2e segments, and symlinks, from reaching anything outside it."""
+    root = static_dir.resolve()
+    if path:
+        f = (root / path).resolve()
+        if f.is_relative_to(root) and f.is_file():
+            return f
+    return root / "index.html"
+
+
+def create_app(lifespan_=lifespan, static_dir: Path = STATIC_DIR) -> FastAPI:
     app = FastAPI(title="Agent HQ", lifespan=lifespan_, **_fastapi_kwargs())
     # Sign-in is required for /api and /ws (see app/auth.py). Added before CORS so CORS
     # wraps it and even 401s carry CORS headers for the dev server.
@@ -162,11 +174,10 @@ def create_app(lifespan_=lifespan) -> FastAPI:
         raise HTTPException(404, "No such API endpoint")
 
     # Serve the built Angular app (copied into backend/static by the Dockerfile).
-    if STATIC_DIR.is_dir():
+    if static_dir.is_dir():
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
-            f = STATIC_DIR / path
-            return FileResponse(f if path and f.is_file() else STATIC_DIR / "index.html")
+            return FileResponse(spa_file(static_dir, path))
 
     return app
 
