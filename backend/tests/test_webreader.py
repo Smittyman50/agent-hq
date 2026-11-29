@@ -17,6 +17,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
@@ -231,3 +232,21 @@ async def test_an_agent_reads_a_feed_through_agent_hq(hq, reader, site):
     await hq.say(t["id"], f"What's new? Check the feed at {site}/feed.xml")
     assert await hq.wait_agent_replies(t["id"], 1, timeout=30) == [
         "Latest: Proxmox VE 9.1 released (https://example.test/pve-9-1)"]
+
+
+async def test_with_a_token_the_reader_refuses_callers_without_it(site):
+    proc, url = _start({"WEBREADER_ALLOW_PRIVATE": "true", "WEBREADER_TOKEN": "s3cret-reader"})
+    try:
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "test", "version": "1"}}}
+        accept = {"Accept": "application/json, text/event-stream"}
+        async with httpx.AsyncClient() as http:
+            for auth in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "s3cret-reader"}):
+                r = await http.post(url, json=init, headers={**accept, **auth})
+                assert r.status_code == 401, auth
+        async with Client(url, auth="s3cret-reader") as c:
+            assert "fetch_page" in {t.name for t in await c.list_tools()}
+    finally:
+        proc.terminate()
+        proc.wait(10)

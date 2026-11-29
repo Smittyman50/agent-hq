@@ -10,6 +10,8 @@
 x-labtools: &labtools
   build: ./labtools
   restart: unless-stopped
+  # Only hq and the workers can call them ("tools"); "tools-out" reaches your lab systems.
+  networks: [tools, tools-out]
   volumes:
     - ./deploy/lab/inventory.yaml:/etc/labtools/inventory.yaml:ro
     - ./deploy/caddy/root_ca.crt:/etc/labtools/root_ca.crt:ro   # your step-ca root
@@ -69,6 +71,7 @@ services:
   gitea-mcp:
     image: docker.gitea.com/gitea-mcp-server
     restart: unless-stopped
+    networks: [tools, tools-out]
     command: ["-t", "http", "--port", "8080"]
     environment:
       GITEA_HOST: ${GITEA_URL:-}

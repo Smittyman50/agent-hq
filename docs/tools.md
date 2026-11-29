@@ -14,6 +14,17 @@ The worker image is a slim Python image without `npx` or `uvx`, so a stdio serve
 
 **Headers.** An HTTP server can get headers, one `Name: value` per line, for example `Authorization: Bearer …` for a hosted server that wants an API key. With `AHQ_SECRET_KEY` set they are encrypted in the database (existing ones at the next start), and the form shows a saved value as `(saved, encrypted)`: leave that line as it is to keep it.
 
+### Tool server tokens
+
+Your approvals apply when an agent calls a tool through Agent HQ. The bundled tool servers (the web reader, the MQTT publisher and the [lab tools](labtools.md)) also refuse any call that doesn't carry their bearer token, so nothing else that can reach them can call a tool directly. They're on the internal `tools` network with only `hq` and the workers (see [Security](security.md)), and the token is the second lock.
+
+Each server reads its token from the environment: `WEBREADER_TOKEN` and `MQTT_PUBLISH_TOKEN` in `.env`, and `LABTOOLS_TOKEN` in each lab instance's `deploy/lab/<name>.env`. Use a different one for each. With no token set, a server checks nothing and logs a warning when it starts. To turn one on without a gap:
+
+1. Make a token: `openssl rand -hex 32`.
+2. Under **Settings → Tools**, open the server and add the header `Authorization: Bearer <token>`. A server without a token ignores it, so nothing breaks yet.
+3. Set the token in its env file and restart it: `docker compose up -d web-reader` (for a lab instance, with `-f deploy/lab/compose.example.yml`).
+4. Click **Test connection**. If it fails with 401, the header and the env value don't match.
+
 ### The MCP server catalog
 
 Instead of writing a tool server yourself, look for one someone has already published. **Settings → Tools → Catalog** searches the [official MCP Registry](https://registry.modelcontextprotocol.io), the open, community-run list of MCP servers. Each entry shows its publisher (a GitHub account, or a domain they proved they own), version, repository and how it runs.

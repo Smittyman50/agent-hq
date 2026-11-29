@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import aiomqtt
+import httpx
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
@@ -220,3 +221,21 @@ async def test_an_agent_publishes_after_approval(hq, publisher, listener):
     replies = await hq.wait_agent_replies(t["id"], 1, timeout=30)
     assert '"published": true' in replies[0] and '"topic": "homelab/cmd/nas/power"' in replies[0]
     assert (await listener.wait(1))[0][:2] == ("homelab/cmd/nas/power", '{"action":"off"}')
+
+
+async def test_with_a_token_the_publisher_refuses_callers_without_it(broker):
+    proc, url = _start({"MQTT_PUBLISH_URL": f"mqtt://127.0.0.1:{broker}", "MQTT_PUBLISH_TOKEN": "s3cret-pub"})
+    try:
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "test", "version": "1"}}}
+        accept = {"Accept": "application/json, text/event-stream"}
+        async with httpx.AsyncClient() as http:
+            for auth in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "s3cret-pub"}):
+                r = await http.post(url, json=init, headers={**accept, **auth})
+                assert r.status_code == 401, auth
+        async with Client(url, auth="s3cret-pub") as c:
+            assert "publish_status" in {t.name for t in await c.list_tools()}
+    finally:
+        proc.terminate()
+        proc.wait(10)

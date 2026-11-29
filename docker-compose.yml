@@ -14,8 +14,9 @@ x-app: &app
   # The host's name, for readable worker names like worker-shockwave-7090. (Or set
   # AHQ_HOST_NAME in .env, e.g. on Docker Desktop, where this file doesn't exist.)
   volumes: ["/etc/hostname:/etc/host_hostname:ro"]
-  # "workbench" lets workers (and the API, to list tools) reach the agents' workbenches.
-  networks: [default, workbench]
+  # "workbench" lets workers (and the API, to list tools) reach the agents' workbenches;
+  # "tools" lets them reach the tool servers (see the networks at the bottom of this file).
+  networks: [default, workbench, tools]
 
 services:
   hq:
@@ -24,7 +25,7 @@ services:
     # Set AHQ_HTTP_BIND=8000 in .env to reach it over the network without HTTPS.
     ports: ["${AHQ_HTTP_BIND:-127.0.0.1:8000}:8000"]
     # "docker-api" reaches docker-proxy, so the Resources page can run desktops and workbenches.
-    networks: [default, workbench, docker-api]
+    networks: [default, workbench, tools, docker-api]
     environment:
       AHQ_CORS_ORIGINS: http://localhost:4200
       AHQ_WORKER_PREFIX: hq
@@ -65,7 +66,11 @@ services:
   web-reader:
     build: ./webreader
     restart: unless-stopped
+    networks: [tools, tools-out]
     environment:
+      # Set it, then add the header "Authorization: Bearer <token>" to the server under
+      # Settings -> Tools (docs/tools.md#tool-server-tokens). Unset: no token checked.
+      WEBREADER_TOKEN: ${WEBREADER_TOKEN:-}
       SEARXNG_URL: ${SEARXNG_URL:-}                     # e.g. http://searxng.home.arpa:8888
       WEBREADER_ALLOW_HOSTS: ${WEBREADER_ALLOW_HOSTS:-}   # internal hosts agents may read
       WEBREADER_MAX_CHARS: ${WEBREADER_MAX_CHARS:-12000}
@@ -76,7 +81,9 @@ services:
   mqtt-publisher:
     build: ./mqttpublisher
     restart: unless-stopped
+    networks: [tools, tools-out]
     environment:
+      MQTT_PUBLISH_TOKEN: ${MQTT_PUBLISH_TOKEN:-}                   # like WEBREADER_TOKEN above
       MQTT_PUBLISH_URL: ${MQTT_PUBLISH_URL:-}                       # its own broker user, with write access
       MQTT_PUBLISH_ALLOW: ${MQTT_PUBLISH_ALLOW:-agent-hq/agents/#}  # topics `publish` may use
       MQTT_PUBLISH_DENY: ${MQTT_PUBLISH_DENY:-agent-hq/notifications/#}
@@ -186,3 +193,11 @@ networks:
   # Internal: only hq and docker-proxy, so agents' containers can't reach the Docker API.
   docker-api:
     internal: true
+  # Internal: the tool servers (web reader, MQTT publisher, lab tools) and the only things
+  # that may call them, hq and the workers. Agent desktops and workbenches are not on it, so
+  # code an agent runs there can't call a tool directly and get around your approvals.
+  tools:
+    internal: true
+  # The tool servers' own way out to the internet and your LAN (feeds, the MQTT broker,
+  # Proxmox...), shared with nothing else.
+  tools-out:

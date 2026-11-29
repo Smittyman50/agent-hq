@@ -113,6 +113,7 @@ flowchart LR
 
 **Operations**
 - Sign-in with 2FA, API tokens and an audit log, behind HTTPS ([Deployment](docs/deployment.md)).
+- Trust boundaries: which containers can reach which, and what enforces your approvals ([Security](docs/security.md)).
 - Inbound webhooks and MQTT events wake agents ([Architecture](docs/architecture.md), [Lab alerts](docs/lab-alerts.md)).
 - Reports: live activity, the usage ledger, and budgets that warn before an agent or provider runs away with GPU time, a plan's limits or an API bill ([Budgets](docs/budgets.md)).
 - Tracing to Arize Phoenix or any OpenTelemetry backend ([Observability](docs/architecture.md#observability)).

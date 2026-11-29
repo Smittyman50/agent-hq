@@ -35,8 +35,8 @@ They cover:
 - desktop handoff: tools pausing while you have control, an agent asking you to take over and resuming with your note, and the wait timing out
 - model providers: listing models for each kind, write-only keys, and two agents on two Ollama models answering through a worker
 - thinking levels: the unified setting for OpenAI/Anthropic, `reasoning_effort` for Ollama only when the model can think, the fallback using its own provider, the support hint, an agent run receiving its level, API validation, and export
-- MQTT publisher: status and allow-listed publishes reaching a real broker; refusing wildcards, system, reserved and off-list topics, oversized payloads and bursts; and an agent publishing only after you approve
-- web reader: feeds (and finding a site's feed), readable pages without clutter, paging of long pages, redirects, robots.txt, SearXNG search, refusing LAN addresses unless allowed, and an agent reading a feed through Agent HQ
+- MQTT publisher: status and allow-listed publishes reaching a real broker; refusing wildcards, system, reserved and off-list topics, oversized payloads and bursts; and an agent publishing only after you approve; and refusing callers without its bearer token once one is set
+- web reader: feeds (and finding a site's feed), readable pages without clutter, paging of long pages, redirects, robots.txt, SearXNG search, refusing LAN addresses unless allowed, and an agent reading a feed through Agent HQ; and refusing callers without its bearer token once one is set
 - plain-language schedules: about 40 phrases (intervals, windows, daily, days of the week, monthly, nth weekdays, cron) to their fields, cron and description; what can't be scheduled explained; first Mondays, last days and last Fridays landing on the right dates; and the parse API previewing five runs whose fields save as a schedule
 - scheduler: every cadence and its description, bad cadences explained, time zones across a DST change, firing into the schedule's own conversation exactly once (two checkers at once), catching up once after downtime, skipping while a run is still going, run now, and disabled agents
 - ChatGPT plan providers: the full sign-in by pasted callback (PKCE, state, single use, declined consent), tokens never returned or exported, model listing, an agent turn on the plan through the Responses API (`store: false`, `stream: true`, no unsupported fields), and two workers refreshing at once without ever reusing a refresh token
@@ -45,7 +45,8 @@ They cover:
 - schema migrations: the revisions building exactly the models' schema (on SQLite and Postgres), adopting a database from before migrations, refusing a database a newer version migrated, waiting instead of migrating, four processes starting at once, ignoring pgvector columns and LangGraph's tables, and a later rename-with-data revision running on startup with a SQLite backup first
 - import and export
 - deleting agents: only once disabled, never with work in flight, removing what it owns while keeping usage, team memories and skills, and returning its goals to the backlog
-- sign-in: setup code, passwords, 2FA, sessions, lockout, API tokens, the audit log, and cross-site refusal
+- sign-in: setup code, passwords, 2FA, sessions, lockout, API tokens, the audit log, cross-site refusal, every /api and /ws route refusing anonymous callers, and the web app never serving files outside its folder
+- tool server network: the tool servers only on the internal `tools` network (and their own `tools-out`), which only hq and the workers share, never the network desktops and workbenches join
 - sub-agents: off/ask/allowed, limits, refusing duplicates of existing agents, requests and grants, provider slots and the usage ledger
 - budgets: providers sorted into your hardware, plans and per-token APIs; the price list slimmed, matched per provider, refreshed once a day, and kept when a download fails; days, weeks and months in your time zone across a DST change; budgets on agents (with their sub-agents) and providers, each warning level sent once per period and starting over the next; a finished run checking its budgets end to end; per-goal totals; check_budget only for agents that choose models; and budgets deleted with their agent or provider
 - notifications, against a fake Telegram Bot API: the token checked and never shown, pairing and strangers ignored, routing by type, agent and severity, a tool approval decided by button and by a "no, …" reply, a web UI decision editing the chat message, decisions turned off, chatting with the default agent and replying to continue, a goal question answered from the chat, alerts and their hourly cap, one listener per bot, the delivery log, and the MQTT channel publishing the same JSON to a real broker
@@ -127,7 +128,7 @@ frontend/src/app/    app shell (sidebar of conversations), chat, and the Setting
 desktop/             webtop image: Chromium + Playwright MCP (:8931) + desktop MCP (:8765)
 webreader/           text-only web tools as an MCP server (:8800): feeds, readable pages, SearXNG search
 labtools/            lab tools image: integrations composed per instance (:8820; docs/labtools.md)
-docs/                labtools.md, lab-alerts.md (senders -> webhooks), schema-migrations.md, auto-deploy.md,
+docs/                security.md (networks and trust boundaries), labtools.md, lab-alerts.md (senders -> webhooks), schema-migrations.md, auto-deploy.md,
                      examples/homelab-crew.md
 deploy/lab/          compose overlay example, inventory and per-instance credentials templates,
                      Zabbix media type script, SSH key folder

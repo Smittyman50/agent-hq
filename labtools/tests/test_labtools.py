@@ -361,3 +361,28 @@ def test_ssh_allow_list_and_commands():
         ssh.allowed("dhcp1", "sshd")
     with pytest.raises(LabError, match="no SSH host"):
         ssh.allowed("other", "x")
+
+
+# --------------------------------------------------------------------------- bearer token
+
+
+async def test_a_token_is_required_once_set():
+    from labtools.server import token_middleware
+
+    app = build(["probes"]).http_app(middleware=token_middleware("s3cret-lab"))
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "test", "version": "1"}}}
+    accept = {"Accept": "application/json, text/event-stream"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://lab") as http:
+            for auth in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "s3cret-lab"}):
+                assert (await http.post("/mcp", json=init, headers={**accept, **auth})).status_code == 401, auth
+            r = await http.post("/mcp", json=init, headers={**accept, "Authorization": "Bearer s3cret-lab"})
+            assert r.status_code == 200
+
+
+def test_no_token_means_no_check():
+    from labtools.server import token_middleware
+
+    assert token_middleware("") == []

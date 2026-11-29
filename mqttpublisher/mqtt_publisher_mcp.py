@@ -22,6 +22,8 @@ Settings (environment variables):
   MQTT_PUBLISH_STATUS_PREFIX   where publish_status writes (default agent-hq/agents)
   MQTT_PUBLISH_MAX_BYTES       largest payload, in bytes (default 16384)
   MQTT_PUBLISH_RATE_PER_MINUTE most messages per minute across all agents (default 30)
+  MQTT_PUBLISH_TOKEN           bearer token every request must carry; give the server the header
+                               "Authorization: Bearer <token>" under Settings -> Tools
 
 Safety: topics starting with `$` and topics with wildcards are refused; `publish` asks for
 your approval by default ("agent_hq/approval": "ask"), `publish_status` doesn't. Change either
@@ -36,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hmac
 import os
 import re
 import ssl
@@ -237,5 +240,36 @@ async def publish(topic: str, payload: str | dict | list | None = None, qos: int
     return {"published": True, "topic": topic, "bytes": len(body), "qos": int(qos), "retained": bool(retain)}
 
 
+class BearerToken:
+    """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
+    Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
+    anything else that can reach this container (a desktop, a workbench) can't use them to get
+    around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched."""
+
+    def __init__(self, app, token: str) -> None:
+        self.app = app
+        self.expected = f"Bearer {token}".encode()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            got = next((v for k, v in scope.get("headers") or () if k == b"authorization"), b"")
+            if not hmac.compare_digest(got, self.expected):
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
+                await send({"type": "http.response.body", "body": b"This tool server needs its bearer token.\n"})
+                return
+        await self.app(scope, receive, send)
+
+
+def token_middleware(token: str) -> list:
+    """The middleware for mcp.run(): the token check when a token is set, else nothing."""
+    if not token:
+        print("warning: no bearer token set, so anything that can reach this server can call its tools", flush=True)
+        return []
+    from starlette.middleware import Middleware
+    return [Middleware(BearerToken, token=token)]
+
+
 if __name__ == "__main__":
-    mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("MQTT_PUBLISH_PORT", "8810")))
+    mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("MQTT_PUBLISH_PORT", "8810")),
+            middleware=token_middleware(os.environ.get("MQTT_PUBLISH_TOKEN", "")))

@@ -7,6 +7,8 @@
                            write: read tools plus write tools, each asking first in Agent HQ
     LABTOOLS_NAME          this instance's name (default labtools)
     LABTOOLS_PORT          port for http://0.0.0.0:<port>/mcp (default 8820)
+    LABTOOLS_TOKEN         bearer token every request must carry; set the same value as an
+                           "Authorization: Bearer <token>" header on the server in Agent HQ
     LAB_INVENTORY          the inventory file (default /etc/labtools/inventory.yaml)
 
 Run several instances from the one image, each with its own integrations, access and
@@ -15,6 +17,7 @@ credentials, and give each agent the instances it should have (docs/labtools.md)
 
 from __future__ import annotations
 
+import hmac
 from typing import Any
 
 from fastmcp import FastMCP
@@ -82,9 +85,40 @@ def from_env() -> FastMCP:
     return build(parse(env("LABTOOLS_INTEGRATIONS")), write=access == "write", name=env("LABTOOLS_NAME", "labtools"))
 
 
+class BearerToken:
+    """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
+    Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
+    anything else that can reach this container (a desktop, a workbench) can't use them to get
+    around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched."""
+
+    def __init__(self, app, token: str) -> None:
+        self.app = app
+        self.expected = f"Bearer {token}".encode()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            got = next((v for k, v in scope.get("headers") or () if k == b"authorization"), b"")
+            if not hmac.compare_digest(got, self.expected):
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
+                await send({"type": "http.response.body", "body": b"This tool server needs its bearer token.\n"})
+                return
+        await self.app(scope, receive, send)
+
+
+def token_middleware(token: str) -> list:
+    """The middleware for mcp.run(): the token check when a token is set, else nothing."""
+    if not token:
+        print("warning: no bearer token set, so anything that can reach this server can call its tools", flush=True)
+        return []
+    from starlette.middleware import Middleware
+    return [Middleware(BearerToken, token=token)]
+
+
 def main() -> None:
     mcp = from_env()
-    mcp.run(transport="http", host="0.0.0.0", port=int(env("LABTOOLS_PORT", "8820")))
+    mcp.run(transport="http", host="0.0.0.0", port=int(env("LABTOOLS_PORT", "8820")),
+            middleware=token_middleware(env("LABTOOLS_TOKEN", "")))
 
 
 if __name__ == "__main__":
