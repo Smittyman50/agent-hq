@@ -325,14 +325,20 @@ def apply_proposal(p: SkillProposal, by: str) -> Skill:
     return k
 
 
+# Where a proposal came from when an agent wrote it (not an import or the skill review).
+AGENT_SOURCES = ("agent", "reflection", "document")
+
+
 def standing_rejection(name: str, base: Skill | None) -> SkillProposal | None:
     """The proposal you turned down for this skill, if that's still your latest decision on it.
 
     For a new skill: the latest decided proposal with this name and no skill. For a revision:
     the latest decided proposal against this skill's current version, so a no on an old
-    version doesn't stop improvements to a newer one.
+    version doesn't stop improvements to a newer one. Only agents' proposals count: a no to
+    the skill review archiving or merging a skill, or to an import, isn't a no to the skill.
     """
-    q = select(SkillProposal).where(SkillProposal.name == name,
+    q = select(SkillProposal).where(SkillProposal.name == name, SkillProposal.action == "save",
+                                    SkillProposal.source.in_(AGENT_SOURCES),
                                     SkillProposal.status.in_(("approved", "rejected", "applied")))
     if base is None:
         q = q.where(SkillProposal.skill_id.is_(None))
@@ -341,6 +347,32 @@ def standing_rejection(name: str, base: Skill | None) -> SkillProposal | None:
     with db.session() as s:
         last = s.exec(q.order_by(SkillProposal.decided_at.desc())).first()
     return last if last is not None and last.status == "rejected" else None
+
+
+def turned_down(agent: AgentDef, limit: int = 15) -> list[SkillProposal]:
+    """Your rejections that still stand, newest first, one per skill: the team's and `agent`'s own.
+    Reflections and document reviews see these so they don't propose them again."""
+    with db.session() as s:
+        rows = list(s.exec(select(SkillProposal).where(
+            SkillProposal.status == "rejected", SkillProposal.action == "save",
+            SkillProposal.source.in_(AGENT_SOURCES),
+            or_(SkillProposal.scope == "team", SkillProposal.agent_id == agent.id))
+            .order_by(SkillProposal.decided_at.desc()).limit(100)).all())
+        bases = {k.id: k for k in s.exec(select(Skill).where(
+            Skill.id.in_([p.skill_id for p in rows if p.skill_id]))).all()} if rows else {}
+    out, seen = [], set()
+    for p in rows:
+        if p.name in seen:
+            continue
+        seen.add(p.name)
+        if p.skill_id and p.skill_id not in bases:
+            continue  # the skill is gone
+        no = standing_rejection(p.name, bases.get(p.skill_id) if p.skill_id else None)
+        if no is not None and no.id == p.id:
+            out.append(p)
+            if len(out) >= limit:
+                break
+    return out
 
 
 def pending_count() -> int:

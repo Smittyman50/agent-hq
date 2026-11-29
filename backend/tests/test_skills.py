@@ -169,3 +169,49 @@ async def test_reflections_dont_bring_back_a_rejected_skill(hq):
     assert got["status"] == "refused"
     got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None)
     assert got["status"] == "pending"
+
+
+async def test_reflections_and_document_reviews_see_turned_down_skills(hq):
+    from app import learning
+    from app.runtime import load_agent
+    a = await hq.agent(name="Duke", model="fake:worker")
+    me = load_agent(a["id"])
+    idea = dict(name=BACKUPS["name"], title=BACKUPS["title"], when_to_use=BACKUPS["when_to_use"],
+                steps=BACKUPS["body"], reason="worked it out")
+    assert learning.turned_down_text(me) == ""
+    got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None, source="reflection")
+    await hq.runtime.decide_skill_proposal(got["proposal_id"], False, note="Check the verify job too.")
+    text = learning.turned_down_text(me)
+    assert "check_pve_backups: Check Proxmox backups. The user's note: Check the verify job too." in text
+    # Another agent's own-only proposals stay private to it.
+    other = load_agent((await hq.agent(name="Scarlett", model="fake:worker"))["id"])
+    mine = await hq.runtime.submit_skill_proposal(other, **{**idea, "name": "scarletts_own"},
+                                                  thread_id=None, only_for_me=True)
+    await hq.runtime.decide_skill_proposal(mine["proposal_id"], False)
+    assert "scarletts_own" not in learning.turned_down_text(me)
+    assert "scarletts_own" in learning.turned_down_text(other)
+    # Once a reworked proposal is approved, it's no longer a standing no.
+    await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None)  # told the note
+    got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None)
+    await hq.runtime.decide_skill_proposal(got["proposal_id"], True)
+    assert learning.turned_down_text(me) == ""
+
+
+async def test_turning_down_a_skill_review_change_doesnt_block_agents(hq):
+    from datetime import datetime, timezone
+
+    from app.models import SkillProposal
+    from app.runtime import load_agent
+    k = (await hq.http.post("/api/skills", json=BACKUPS)).json()
+    with db.session() as s:
+        s.add(SkillProposal(skill_id=k["id"], name=k["name"], title=k["title"], body=k["body"],
+                            source="curator", action="archive", agent_id="", agent_name="Skill review",
+                            base_version=1, status="rejected", note="Keep it.",
+                            decided_at=datetime.now(timezone.utc)))
+        s.commit()
+    me = load_agent((await hq.agent(name="Duke", model="fake:worker"))["id"])
+    got = await hq.runtime.submit_skill_proposal(
+        me, name=k["name"], title=k["title"], when_to_use=k["when_to_use"],
+        steps=k["body"] + "\n4. Check the verify job.", reason="better", revise=k["name"], thread_id=None)
+    assert got["status"] == "pending"
+    assert skills.turned_down(me) == []

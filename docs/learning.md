@@ -20,7 +20,9 @@ A **skill** is a short, named procedure. It has a title, a line saying *when to 
   - **Your options:** approve it, edit it first, or reject it, with an optional note.
   - **After a rejection:** the next time an agent proposes that skill (or that version of it),
     it's turned away once and given your note, so it can rework the proposal and try again.
-    Reflections and document reviews can't bring a rejected skill back to you.
+    Reflections and document reviews can't bring a rejected skill back to you; they're shown
+    the skills you turned down, with your notes, so they don't try. Turning down a change from
+    the skill review (archiving or merging a skill) or an import doesn't count as a no to the skill.
   - **Revisions** show a diff against the current version, with a warning if the skill changed after the agent wrote its proposal.
 - **Save automatically:** the change is saved at once and you're told. You can review it or roll it back on the Skills page. If there are test cases for that agent or skill (see Evals), the change is tested first. It's applied only if it doesn't lower the pass rate; otherwise it waits for you.
 - **Off:** the agent uses skills but can't propose them.

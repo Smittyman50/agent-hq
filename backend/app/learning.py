@@ -474,7 +474,22 @@ def context_for(r: Reflection, agent: AgentDef) -> str:
     if existing:
         parts.append("Skills that already exist:\n" + "\n".join(
             f"- {k.name}: {k.title} (use when: {_clip(k.when_to_use, 160)})" for k in existing[:40]))
+    no = turned_down_text(agent)
+    if no:
+        parts.append(no)
     return "\n\n".join(parts)
+
+
+def turned_down_text(agent: AgentDef) -> str:
+    """The skills the user said no to, with their notes, for reflections and document reviews."""
+    rows = skills.turned_down(agent)
+    if not rows:
+        return ""
+    lines = [f"- {p.name}: {p.title}" + (" (a change to an existing skill)" if p.skill_id else "")
+             + (f". The user's note: {_clip(p.note, 400)}" if p.note else ". No note.") for p in rows]
+    return ("Skill proposals the user turned down. Don't propose these again: they'd be refused. "
+            "A note says what the user wanted instead, and may be worth keeping as a lesson:\n"
+            + "\n".join(lines))
 
 
 def _model_for(agent: AgentDef, cfg: dict[str, Any]):
@@ -714,6 +729,9 @@ async def skills_from_document(rt, agent: AgentDef, doc) -> dict[str, Any]:
               ("Skills that already exist:\n" + "\n".join(
                   f"- {k.name}: {k.title} (use when: {_clip(k.when_to_use, 160)})" for k in existing[:40])
                if existing else "No skills exist yet."))
+    no = turned_down_text(agent)
+    if no:
+        prompt += "\n\n" + no
     started, usage, ok = time.monotonic(), None, False
     try:
         reader = Agent(model, output_type=DocumentSkills, retries=2,
