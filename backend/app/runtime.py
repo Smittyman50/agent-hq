@@ -3380,6 +3380,19 @@ class Runtime:
             return {"status": "refused", "summary": f"You already have a proposal for {name} waiting."}
         if len(open_) >= 5:
             return {"status": "refused", "summary": "You have 5 proposals waiting; wait for the user."}
+        no = skills.standing_rejection(name, base)
+        if no is not None and (source != "agent" or no.told_at is None):
+            if source == "agent":  # an agent reads this and can rework it: tell it once
+                no.told_at = _now()
+                with db.session() as s:
+                    s.add(no)
+                    s.commit()
+            note = f" The user's note: {no.note}" if no.note else " The user left no note."
+            return {"status": "refused",
+                    "summary": f"The user turned down a proposal for {name}"
+                               + (f" by {no.agent_name}" if no.agent_name != me.name else "") + "."
+                               + note + " Rework it with that in mind and propose it again, "
+                               "or leave it if it isn't worth keeping."}
         p = SkillProposal(skill_id=base.id if base else None, name=name, title=title, when_to_use=when_to_use,
                           body=steps, tools=list(tools or []), script=script,
                           scope="agent" if only_for_me else (base.scope if base else "team"),

@@ -366,6 +366,8 @@ class SkillProposal(SQLModel, table=True):
     message_id: str | None = None
     created_at: datetime = Field(default_factory=_now)
     decided_at: datetime | None = None
+    # rejected: when an agent was given your note (it tried to propose the same thing again)
+    told_at: datetime | None = None
 
 
 class SkillReview(SQLModel, table=True):

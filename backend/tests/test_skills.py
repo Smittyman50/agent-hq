@@ -128,3 +128,44 @@ async def test_bad_skills_are_rejected(hq):
     assert dup.status_code == 409
     nobody = await hq.http.post("/api/skills", json={**BACKUPS, "name": "mine", "scope": "agent"})
     assert nobody.status_code == 422
+
+
+async def test_a_rejected_skills_note_reaches_the_agent_once(hq):
+    await hq.start_worker()
+    a = await hq.agent(name="Duke", model="fake:proposer")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "check the backups")
+    await hq.wait_agent_replies(t["id"], 1)
+    [p] = (await hq.http.get("/api/skill-proposals?status=pending")).json()
+    r = await hq.http.post(f"/api/skill-proposals/{p['id']}/decide",
+                           json={"approve": False, "note": "Check the verify job too, not just the backup."})
+    assert r.json()["status"] == "rejected"
+
+    # Proposing it again: refused, and the agent is given the note.
+    await hq.say(t["id"], "check the backups")
+    again = (await hq.wait_agent_replies(t["id"], 2))[1]
+    assert again.startswith("refused: The user turned down a proposal for check_pve_backups.")
+    assert "Check the verify job too, not just the backup." in again
+    assert (await hq.http.get("/api/skill-proposals?status=pending")).json() == []
+
+    # Told once: its reworked proposal goes to the user.
+    await hq.say(t["id"], "check the backups")
+    assert (await hq.wait_agent_replies(t["id"], 3))[2].startswith("pending: Sent to the user for review")
+
+
+async def test_reflections_dont_bring_back_a_rejected_skill(hq):
+    from app.runtime import load_agent
+    a = await hq.agent(name="Duke", model="fake:worker")
+    me = load_agent(a["id"])
+    idea = dict(name=BACKUPS["name"], title=BACKUPS["title"], when_to_use=BACKUPS["when_to_use"],
+                steps=BACKUPS["body"], reason="worked it out")
+    got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None, source="reflection")
+    await hq.runtime.decide_skill_proposal(got["proposal_id"], False, note="Not needed.")
+    for _ in range(2):
+        got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None, source="reflection")
+        assert got["status"] == "refused" and "Not needed." in got["summary"]
+    # The agent itself can still be told and rework it.
+    got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None)
+    assert got["status"] == "refused"
+    got = await hq.runtime.submit_skill_proposal(me, **idea, thread_id=None)
+    assert got["status"] == "pending"

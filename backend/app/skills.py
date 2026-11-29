@@ -325,6 +325,24 @@ def apply_proposal(p: SkillProposal, by: str) -> Skill:
     return k
 
 
+def standing_rejection(name: str, base: Skill | None) -> SkillProposal | None:
+    """The proposal you turned down for this skill, if that's still your latest decision on it.
+
+    For a new skill: the latest decided proposal with this name and no skill. For a revision:
+    the latest decided proposal against this skill's current version, so a no on an old
+    version doesn't stop improvements to a newer one.
+    """
+    q = select(SkillProposal).where(SkillProposal.name == name,
+                                    SkillProposal.status.in_(("approved", "rejected", "applied")))
+    if base is None:
+        q = q.where(SkillProposal.skill_id.is_(None))
+    else:
+        q = q.where(SkillProposal.skill_id == base.id, SkillProposal.base_version == base.version)
+    with db.session() as s:
+        last = s.exec(q.order_by(SkillProposal.decided_at.desc())).first()
+    return last if last is not None and last.status == "rejected" else None
+
+
 def pending_count() -> int:
     with db.session() as s:
         return s.exec(select(func.count()).select_from(SkillProposal)
