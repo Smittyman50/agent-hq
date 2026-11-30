@@ -1611,13 +1611,14 @@ class Runtime:
                                           job_id=job.id)
             await att.link_outputs(self, job.id, msg.id)  # files the agent made this turn
             await notifications.reply_back(self, thread_id, job, reply, _agent_name(job.assignee_agent_id))
+            if (job.meta or {}).get("kind") in ("mqtt", "webhook"):
+                # Before the job is done, so whatever waits on the job sees the event in memory
+                await self._capture_event(job, reply)
             update_job(job.id, status=JobStatus.done, result={"reply": reply}, finished_at=_now())
             titles.title_soon(thread_id, self.broker)  # a chat still called "Chat with …" gets a name
             skills.finish_job(job.id, "done")
             learning.job_finished(job.id, "done")
             await self._pad_done(job.id)
-            if (job.meta or {}).get("kind") in ("mqtt", "webhook"):
-                await self._capture_event(job, reply)
             await self._huddle_continue(job, reply)
         except Exception as e:
             log.exception("turn %s failed", job.id)

@@ -332,7 +332,7 @@ AGENT_SOURCES = ("agent", "reflection", "document")
 def standing_rejection(name: str, base: Skill | None) -> SkillProposal | None:
     """The proposal you turned down for this skill, if that's still your latest decision on it.
 
-    For a new skill: the latest decided proposal with this name and no skill. For a revision:
+    For a new skill: the latest decided proposal with this name and no base version. For a revision:
     the latest decided proposal against this skill's current version, so a no on an old
     version doesn't stop improvements to a newer one. Only agents' proposals count: a no to
     the skill review archiving or merging a skill, or to an import, isn't a no to the skill.
@@ -341,7 +341,9 @@ def standing_rejection(name: str, base: Skill | None) -> SkillProposal | None:
                                     SkillProposal.source.in_(AGENT_SOURCES),
                                     SkillProposal.status.in_(("approved", "rejected", "applied")))
     if base is None:
-        q = q.where(SkillProposal.skill_id.is_(None))
+        # Approving a new skill sets its skill_id, so it's a new-skill proposal if it has no
+        # base_version either; otherwise the approval is missed and the old no still stands
+        q = q.where(or_(SkillProposal.skill_id.is_(None), SkillProposal.base_version.is_(None)))
     else:
         q = q.where(SkillProposal.skill_id == base.id, SkillProposal.base_version == base.version)
     with db.session() as s:
