@@ -41,36 +41,7 @@ const KEPT = '(saved, encrypted)';
           <input name="q" [(ngModel)]="query" placeholder="Search, e.g. gitea, proxmox, home assistant" autofocus>
           <button type="submit">Search</button>
         </form>
-        @if (catalogError()) { <p class="error">{{ catalogError() }}</p> }
-        @if (installing(); as n) {
-          <form class="install" (ngSubmit)="install(n)">
-            <h3>Install {{ n.entry.title || n.entry.name }}</h3>
-            <p class="hint inline-hint">Runs <code>{{ n.pkg.registry === 'npm' ? 'npx' : 'uvx' }} {{ n.pkg.identifier }}{{ n.pkg.version ? (n.pkg.registry === 'npm' ? '@' : '==') + n.pkg.version : '' }}</code>
-              in a container of its own (like a workbench: locked down, online only through the egress proxy).
-              @if (n.entry.repository) { Check the <a [href]="n.entry.repository" target="_blank" rel="noopener">repository</a> first. }</p>
-            <label>Name <small>its tool server, container and network name</small>
-              <input name="iname" [(ngModel)]="n.name" required></label>
-            @for (e of n.pkg.env; track e.name) {
-              <label>{{ e.name }} @if (e.required) { <small>required</small> } @if (e.secret) { <small>secret, stored encrypted</small> }
-                @if (e.description) { <small>{{ e.description }}</small> }
-                <input [name]="'env_' + e.name" [type]="e.secret ? 'password' : 'text'" [(ngModel)]="n.env[e.name]"
-                  autocomplete="off"></label>
-            }
-            <label>Arguments <small>one per line; replace anything in &lt;angle brackets&gt;</small>
-              <textarea name="iargs" rows="3" [(ngModel)]="n.argsText"></textarea></label>
-            @for (a of n.pkg.arg_inputs; track a.name) {
-              <p class="hint inline-hint"><b>{{ a.name }}</b>{{ a.required ? ' (required)' : '' }}: {{ a.description || 'see the repository' }}</p>
-            }
-            <label>It may also reach <small>one rule per line, besides PyPI{{ n.pkg.registry === 'npm' ? ' and the npm registry' : '' }}; e.g. the API it talks to</small>
-              <textarea name="iegress" rows="2" [(ngModel)]="n.egressText" placeholder="api.example.com&#10;gitgard.home.arpa:3000"></textarea></label>
-            <p class="hint inline-hint">Every tool starts on <b>Ask me</b> and no agent has it until you tick it. If it needs a
-              host you didn't list, its page under Desktops &amp; workbenches shows the blocked request with an Allow button.</p>
-            <div class="actions">
-              <button type="submit" [disabled]="busy()">{{ busy() ? 'Installing…' : 'Install' }}</button>
-              <button type="button" class="ghost" (click)="installing.set(null)">Cancel</button>
-            </div>
-          </form>
-        }
+        @if (catalogError() && !installing()) { <p class="error">{{ catalogError() }}</p> }
         @if (searching() && !results().length) { <p class="hint">Searching…</p> }
         @for (c of results(); track c.name) {
           <div class="catalog-entry">
@@ -95,6 +66,36 @@ const KEPT = '(saved, encrypted)';
                 } @else { <span class="muted small">{{ p.identifier }}: {{ p.note }}</span> }
               }
             </div>
+            @if (installing(); as n) { @if (n.entry.name === c.name) {
+              <form class="install" (ngSubmit)="install(n)">
+                <h3>Install {{ n.entry.title || n.entry.name }}</h3>
+                <p class="hint inline-hint">Runs <code>{{ n.pkg.registry === 'npm' ? 'npx' : 'uvx' }} {{ n.pkg.identifier }}{{ n.pkg.version ? (n.pkg.registry === 'npm' ? '@' : '==') + n.pkg.version : '' }}</code>
+                  in a container of its own (like a workbench: locked down, online only through the egress proxy).
+                  @if (n.entry.repository) { Check the <a [href]="n.entry.repository" target="_blank" rel="noopener">repository</a> first. }</p>
+                <label>Name <small>its tool server, container and network name</small>
+                  <input name="iname" [(ngModel)]="n.name" required></label>
+                @for (e of n.pkg.env; track e.name) {
+                  <label>{{ e.name }} @if (e.required) { <small>required</small> } @if (e.secret) { <small>secret, stored encrypted</small> }
+                    @if (e.description) { <small>{{ e.description }}</small> }
+                    <input [name]="'env_' + e.name" [type]="e.secret ? 'password' : 'text'" [(ngModel)]="n.env[e.name]"
+                      autocomplete="off"></label>
+                }
+                <label>Arguments <small>one per line; replace anything in &lt;angle brackets&gt;</small>
+                  <textarea name="iargs" rows="3" [(ngModel)]="n.argsText"></textarea></label>
+                @for (a of n.pkg.arg_inputs; track a.name) {
+                  <p class="hint inline-hint"><b>{{ a.name }}</b>{{ a.required ? ' (required)' : '' }}: {{ a.description || 'see the repository' }}</p>
+                }
+                <label>It may also reach <small>one rule per line, besides PyPI{{ n.pkg.registry === 'npm' ? ' and the npm registry' : '' }}; e.g. the API it talks to</small>
+                  <textarea name="iegress" rows="2" [(ngModel)]="n.egressText" placeholder="api.example.com&#10;gitgard.home.arpa:3000"></textarea></label>
+                <p class="hint inline-hint">Every tool starts on <b>Ask me</b> and no agent has it until you tick it. If it needs a
+                  host you didn't list, its page under Desktops &amp; workbenches shows the blocked request with an Allow button.</p>
+                @if (catalogError()) { <p class="error">{{ catalogError() }}</p> }
+                <div class="actions">
+                  <button type="submit" [disabled]="busy()">{{ busy() ? 'Installing…' : 'Install' }}</button>
+                  <button type="button" class="ghost" (click)="installing.set(null)">Cancel</button>
+                </div>
+              </form>
+            } }
           </div>
         } @empty {
           @if (searched() && !searching()) { <p class="hint">Nothing found.</p> }
