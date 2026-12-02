@@ -557,3 +557,70 @@ async def test_json_logs_read_like_plain_ones(hq, docker, tei):
     view = (await hq.http.get("/api/embedder")).json()
     assert view["message"].startswith("Starting: Downloading `onnx/model.onnx`. It answers once"), view["message"]
     assert view["log_tail"] == "2026-12-02T20:21:13.227368Z INFO text_embeddings_backend: Downloading `onnx/model.onnx`"
+
+
+def _json_log(message: str, level: str = "INFO") -> str:
+    return json.dumps({"timestamp": "2026-12-02T21:11:13.048313Z", "level": level, "message": message,
+                       "target": "text_embeddings_router", "filename": "router/src/lib.rs", "line_number": 302})
+
+
+# What the deploy log showed: it reaches the warm-up, then starts over with no error line.
+WARM_UP_DEATH = "\n".join([
+    _json_log("Args { model_id: \"nom**-**/*****-*****-****-v1.5\", max_batch_tokens: 16384, auto_truncate: true }"),
+    _json_log("Starting download"),
+    _json_log("Could not start ORT backend: Could not start backend: Failed to parse `config.json`: "
+              "duplicate field `hidden_size` at line 38 column 10", "ERROR"),
+    _json_log("Starting NomicBert model on Cpu"),
+    _json_log("Warming up model"),
+    _json_log("Args { model_id: \"nom**-**/*****-*****-****-v1.5\", max_batch_tokens: 16384, auto_truncate: true }"),
+    _json_log("Starting download"),
+    _json_log("Starting NomicBert model on Cpu"),
+    _json_log("Warming up model"),
+]) + "\n"
+
+
+async def test_dying_while_warming_up_is_reported_as_out_of_memory(hq, docker, tei):
+    tei.mode = "loading"
+    docker.log_text = WARM_UP_DEATH
+    await deploy(hq)
+    c = container(docker)
+    c["State"] = {"Status": "running", "ExitCode": 0}
+    c["HostConfig"] = c["body"]["HostConfig"]
+    c["RestartCount"] = 1
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "starting"  # once could be anything
+    assert view["message"].startswith("Starting: Warming up model.")
+    c["RestartCount"] = 2
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "error", view
+    assert "runs out of memory while loading the model (its limit is 2 GB)" in view["error"]
+
+
+async def test_out_of_memory_flag_is_reported(hq, docker, tei):
+    tei.mode = "loading"
+    await deploy(hq)
+    c = container(docker)
+    c["State"] = {"Status": "restarting", "ExitCode": 137, "OOMKilled": True}
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "error" and "runs out of memory" in view["error"]
+
+
+async def test_warm_up_is_kept_small_and_old_containers_are_recreated(hq, docker, tei):
+    await deploy(hq)
+    env = container(docker)["body"]["Env"]
+    assert "MAX_BATCH_TOKENS=2048" in env and "AUTO_TRUNCATE=true" in env
+    # An embedder made before this setting (a different spec) is recreated on the next look.
+    container(docker)["Labels"]["agent-hq.spec"] = "made-by-an-older-version"
+    first = docker.calls.count(("POST", "/containers/create"))
+    await embedder.ensure()
+    assert docker.calls.count(("POST", "/containers/create")) == first + 1
+
+
+def test_log_messages_are_read_from_plain_and_json_lines():
+    plain = "2026-12-02T16:30:01.004Z  INFO download_artifacts: core/src/download.rs:20: Starting download"
+    assert embedder._message(plain) == "Starting download"
+    line = embedder._readable(_json_log("Args { model_id: \"x\", port: 80 }"))
+    assert embedder._message(line) == "Args { model_id: \"x\", port: 80 }"

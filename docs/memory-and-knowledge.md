@@ -65,6 +65,7 @@ It's Hugging Face's [Text Embeddings Inference](https://github.com/huggingface/t
   - it can't download the model (no DNS or internet from its Docker network, or a proxy is needed: set `AHQ_EMBEDDER_PROXY`);
   - Hugging Face doesn't have that model;
   - it keeps exiting;
+  - it runs out of memory while loading the model (Docker kills it mid warm-up, and it starts over with no error in its log);
   - it says it's ready, but hq can't reach it (hq isn't on its network).
 
   Anything else that hasn't worked 15 minutes after starting is marked **error** too.
@@ -82,7 +83,7 @@ Removing it turns its provider off, so memory goes straight back to keyword sear
 Things to know:
 - **Keep the model's own name.** Agent HQ adds nomic's `search_query:` and `search_document:` prefixes (and the prefixes bge and mxbai models expect) based on the model name. Retrieval is noticeably worse without them.
 - **Vectors aren't interchangeable with Ollama's `nomic-embed-text`.** The model names differ, so switching between them re-embeds everything rather than mixing the two.
-- **Long sections are cut at the model's limit,** not refused.
+- **Long sections are cut at 2,048 tokens** (about 8,000 characters, more than a memory or a knowledge section), not refused. Without that cap, the embedder warms up with nomic's full 8,192-token input, which needs several GB and gets it killed on a 2 GB limit.
 - **Workers on other machines** can't reach `embedder` on this host's Docker network. Keep embedding on hq's host, or use an Ollama provider they can all reach.
 - **The first index of a large knowledge library takes a while on CPU.** After that, embedding a search or a new memory takes a few tens of milliseconds.
 - **Changing the embedding model** (to this one or any other) now re-embeds the knowledge library's documents as well as memories.

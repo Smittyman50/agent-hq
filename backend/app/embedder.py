@@ -54,6 +54,8 @@ DEFAULT_MODEL = "nomic-ai/nomic-embed-text-v1.5"
 TEI = "ghcr.io/huggingface/text-embeddings-inference"
 IMAGES = {"amd64": f"{TEI}:cpu-1.9", "arm64": f"{TEI}:cpu-arm64-1.9"}
 
+MAX_BATCH_TOKENS = 2048  # see spec()
+SPEC_VERSION = 2         # bump when spec() changes, so running embedders are recreated
 STARTUP_GRACE = 900      # seconds a new container may take to download and load its model
 RESTART_AFTER = 3        # failed checks in a row before Agent HQ restarts a running embedder
 FAST_INTERVAL = 5.0      # seconds between checks while it's pulling or starting
@@ -166,7 +168,7 @@ async def image_for(d: resources.Docker) -> str:
 
 def spec_hash(image: str, cfg: dict[str, Any]) -> str:
     """Changes when anything the container is made from changes (then it's recreated)."""
-    key = json.dumps([image, cfg["model"], float(cfg["cpus"]), float(cfg["memory_gb"]),
+    key = json.dumps([SPEC_VERSION, image, cfg["model"], float(cfg["cpus"]), float(cfg["memory_gb"]),
                       settings.resource_network, settings.embedder_proxy], sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
@@ -179,6 +181,11 @@ def spec(image: str, cfg: dict[str, Any]) -> dict:
         "Env": [f"MODEL_ID={cfg['model']}",
                 "AUTO_TRUNCATE=true",            # cut long knowledge sections, don't refuse them
                 "MAX_CLIENT_BATCH_SIZE=32",      # Agent HQ embeds 32 texts per request
+                # TEI warms up with its longest input, 8192 tokens for nomic. At that length the
+                # attention alone needs several GB, and the container is killed mid warm-up. With
+                # auto-truncate, this also caps an input at 2048 tokens (~8,000 characters), more
+                # than any memory or knowledge section, and warm-up fits in well under 1 GB.
+                f"MAX_BATCH_TOKENS={MAX_BATCH_TOKENS}",
                 "HUGGINGFACE_HUB_CACHE=/data",   # the model is downloaded once, into the volume
                 "PORT=80",
                 *([f"HTTPS_PROXY={settings.embedder_proxy}", f"HTTP_PROXY={settings.embedder_proxy}",
@@ -215,6 +222,8 @@ async def _create(d: resources.Docker, image: str, cfg: dict[str, Any], *, repla
 # --------------------------------------------------------------------------- its log
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# What TEI puts before the message: 'span: target: ', then maybe 'file.rs:20: '.
+_SOURCE = re.compile(r"^(?:[\w:]+: )+(?:[\w/.-]+\.rs:\d+: )?")
 _LEVEL = re.compile(r"^\S+\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+")
 # What text-embeddings-inference (and the HTTP library under it) says when it can't download.
 _NO_NETWORK = re.compile(r"error sending request|dns error|failed to lookup address|name or service not known|"
@@ -252,7 +261,7 @@ def _message(line: str) -> str:
     """A log line without its timestamp, level and source: '... INFO a: b.rs:20: Ready' -> 'Ready'."""
     line = line.strip()
     if _LEVEL.match(line):
-        line = _LEVEL.sub("", line).rsplit(": ", 1)[-1]
+        line = _SOURCE.sub("", _LEVEL.sub("", line))
     return line.strip()
 
 
@@ -285,6 +294,11 @@ def why_stuck(info: dict | None, tail: str, problem: str = "") -> str | None:
                 "(DNS, firewall, or set AHQ_EMBEDDER_PROXY if your network needs a proxy).")
     restarts = int((info or {}).get("RestartCount") or 0)
     status = state.get("Status")
+    memory = (((info or {}).get("HostConfig") or {}).get("Memory") or 0) / 1024 ** 3
+    limit = f" (its limit is {memory:g} GB)" if memory else ""
+    if state.get("OOMKilled") or (restarts >= 2 and died_warming_up(tail)):
+        return (f"It runs out of memory while loading the model{limit}, so Docker kills it and it starts "
+                "over. Give it more memory under Settings, or pick a smaller model.")
     # Judged by what it's doing now: one that restarted but is running again (say, warming up
     # its model) may still come up. One that's down, or going round a restart loop, won't.
     if status in ("exited", "dead") or (status == "restarting" and restarts >= 2):
@@ -292,6 +306,22 @@ def why_stuck(info: dict | None, tail: str, problem: str = "") -> str | None:
         return (f"It keeps stopping (exit code {state.get('ExitCode', '?')}, restarted {restarts} times)"
                 + (f". Its last words: {last}" if last else "") + ". Its log is below.")
     return None
+
+
+def died_warming_up(tail: str) -> bool:
+    """The log shows it starting again (TEI logs its Args first) after 'Warming up model', with
+    no 'Ready' in between: it was killed mid warm-up, which is what running out of memory looks
+    like from inside (no error line, it just stops)."""
+    warming = False
+    for line in tail.splitlines():
+        msg = _message(line)
+        if msg == "Warming up model":
+            warming = True
+        elif msg == "Ready":
+            warming = False
+        elif warming and msg.startswith("Args {"):
+            return True
+    return False
 
 
 def restart_note(info: dict | None) -> str:
