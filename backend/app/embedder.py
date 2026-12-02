@@ -224,8 +224,28 @@ _NO_NETWORK = re.compile(r"error sending request|dns error|failed to lookup addr
 _NOT_FOUND = re.compile(r"404 not found|repository not found|401 unauthorized|gated repo", re.I)
 
 
+def _readable(line: str) -> str:
+    """TEI logs JSON lines ({"timestamp", "level", "fields": {"message"}, "target"}): make one
+    read like a plain log line, 'timestamp LEVEL target: message'. Other lines are kept."""
+    if not line.lstrip().startswith("{"):
+        return line
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(obj, dict):
+        return line
+    fields = obj.get("fields") if isinstance(obj.get("fields"), dict) else {}
+    msg = fields.get("message") or obj.get("message") or ""
+    extra = {k: v for k, v in fields.items() if k != "message"}
+    if extra:
+        msg += " (" + ", ".join(f"{k}={v}" for k, v in extra.items()) + ")"
+    return " ".join(x for x in (obj.get("timestamp", ""), obj.get("level", ""),
+                                f"{obj['target']}:" if obj.get("target") else "", str(msg)) if x)
+
+
 def clean_log(text: str) -> str:
-    return _ANSI.sub("", text or "").strip()
+    return "\n".join(_readable(x) for x in _ANSI.sub("", text or "").strip().splitlines())
 
 
 def _message(line: str) -> str:
@@ -264,11 +284,19 @@ def why_stuck(info: dict | None, tail: str, problem: str = "") -> str | None:
                 f"Docker network {settings.resource_network}: check that it can reach the internet "
                 "(DNS, firewall, or set AHQ_EMBEDDER_PROXY if your network needs a proxy).")
     restarts = int((info or {}).get("RestartCount") or 0)
-    if state.get("Status") in ("exited", "dead") or (state.get("Status") == "restarting" or restarts >= 2):
+    status = state.get("Status")
+    # Judged by what it's doing now: one that restarted but is running again (say, warming up
+    # its model) may still come up. One that's down, or going round a restart loop, won't.
+    if status in ("exited", "dead") or (status == "restarting" and restarts >= 2):
         last = progress(tail)
         return (f"It keeps stopping (exit code {state.get('ExitCode', '?')}, restarted {restarts} times)"
-                + (f": {last}" if last else "") + ". Its log is below.")
+                + (f". Its last words: {last}" if last else "") + ". Its log is below.")
     return None
+
+
+def restart_note(info: dict | None) -> str:
+    n = int((info or {}).get("RestartCount") or 0)
+    return f" It has restarted {n} time{'s' if n != 1 else ''} so far; its log shows why." if n else ""
 
 
 # --------------------------------------------------------------------------- the check
@@ -456,7 +484,8 @@ async def _check_and_record(d: resources.Docker, cfg: dict[str, Any]) -> dict[st
             if now - started < STARTUP_GRACE:
                 return set_state(status="starting", checked_at=now, error=None, log_tail=tail[-4000:],
                                  message=f"Starting: {progress(tail) or 'waiting for the container'}. "
-                                         "It answers once the model is downloaded and loaded.")
+                                         "It answers once the model is downloaded and loaded."
+                                         + restart_note(info))
         failures = int(st["failures"] or 0) + 1
         if never_ok_since_start:
             return set_state(status="error", checked_at=now, failures=failures, log_tail=tail[-4000:],

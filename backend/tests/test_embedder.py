@@ -499,6 +499,23 @@ async def test_a_download_that_cant_work_is_an_error_at_once(hq, docker, tei, lo
     assert log_line.splitlines()[0][:40] in view["log_tail"]
 
 
+async def test_one_that_restarted_but_is_running_again_is_still_starting(hq, docker, tei):
+    """Restarts alone aren't a verdict: it's running and warming up, so it may still come up."""
+    tei.mode = "loading"
+    docker.log_text = ('{"timestamp":"2026-12-02T20:22:34.907857Z","level":"INFO","message":"Warming up model",'
+                       '"target":"text_embeddings_router","filename":"router/src/lib.rs","line_number":301}\n')
+    await deploy(hq)
+    c = container(docker)
+    c["State"] = {"Status": "running", "ExitCode": 0}
+    c["RestartCount"] = 2
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "starting" and view["error"] is None
+    assert view["message"].startswith("Starting: Warming up model.")
+    assert "has restarted 2 times so far" in view["message"]
+    assert view["log_tail"].endswith("INFO text_embeddings_router: Warming up model")
+
+
 async def test_one_that_keeps_exiting_is_an_error_at_once(hq, docker, tei):
     tei.mode = "loading"
     await deploy(hq)
@@ -527,3 +544,16 @@ async def test_a_proxy_for_the_download(hq, docker, tei, monkeypatch):
     await deploy(hq)
     env = container(docker)["body"]["Env"]
     assert "HTTPS_PROXY=http://squid.home.arpa:3128" in env and "NO_PROXY=localhost,127.0.0.1" in env
+
+
+async def test_json_logs_read_like_plain_ones(hq, docker, tei):
+    """TEI can log JSON: the page shows the message, not the raw JSON."""
+    tei.mode = "loading"
+    docker.log_text = ('{"timestamp":"2026-12-02T20:21:13.227368Z","level":"INFO","fields":{"message":'
+                       '"Downloading `onnx/model.onnx`"},"target":"text_embeddings_backend","filename":'
+                       '"backends/src/lib.rs","line_number":412}\n')
+    await deploy(hq)
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["message"].startswith("Starting: Downloading `onnx/model.onnx`. It answers once"), view["message"]
+    assert view["log_tail"] == "2026-12-02T20:21:13.227368Z INFO text_embeddings_backend: Downloading `onnx/model.onnx`"

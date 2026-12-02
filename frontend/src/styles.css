@@ -782,7 +782,11 @@ a.file { text-decoration: none; }
 
 /* Settings -> Memory -> Local embedder */
 .embedder { min-width: 0; }
-.embedder .actions { flex-wrap: wrap; }
+.embedder .actions { flex-wrap: wrap; margin: 8px 0; }
+/* Hints here follow buttons and logs, not a label: no pull-up (see .inline-hint), and long
+   words (URLs, model IDs) wrap instead of running out of the panel. */
+.embedder .inline-hint, .embedder .error { margin: 6px 0; }
+.embedder p { overflow-wrap: anywhere; }
 .embedder details { display: block; margin: 0.4em 0; }
 .embedder pre.log { display: block; position: static; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-height: 14em; overflow: auto !important; font-size: 0.75em; white-space: pre-wrap; word-break: break-word; margin: 0.4em 0 0; }
 .embedder p code { word-break: break-all; }
