@@ -38,6 +38,26 @@ Changing the embedding model re-embeds existing memories in the background.
 - **On Postgres:** the infrastructure compose file uses the `pgvector/pgvector:pg17` image, and Agent HQ enables the extension, adds the vector column and creates the full-text index on startup.
 - **On SQLite (single-machine dev):** search runs in Python instead. It's fine for thousands of memories.
 
+### Local embeddings
+
+If you don't want memory to depend on Ollama or a cloud provider, run the bundled **embedder**: Hugging Face's [Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) on CPU, serving `nomic-ai/nomic-embed-text-v1.5`. The model has 137M parameters, so it runs comfortably on CPU, and one copy serves hq and every worker.
+
+1. Start it with the `embed` profile:
+   ```
+   docker compose --profile embed up -d     # or set COMPOSE_PROFILES=embed in .env
+   ```
+   On first start it downloads the model (about 550 MB) into the `embed-models` volume. Check it with `curl -s localhost:8090/health`.
+2. **Settings → Models:** add an **OpenAI-compatible** provider with the URL `http://embedder/v1` and no API key.
+3. **Settings → Memory:** choose that provider and type the model name `nomic-ai/nomic-embed-text-v1.5`. Saving re-embeds existing memories in the background, and **Re-index all** on each knowledge source does the same for documents.
+
+Things to know:
+- **Keep "nomic" in the model name.** Agent HQ adds nomic's `search_query:` and `search_document:` prefixes when the name contains it, and retrieval is noticeably worse without them.
+- **Vectors aren't interchangeable with Ollama's `nomic-embed-text`.** The names differ, so switching between them re-embeds everything rather than mixing the two.
+- **Long sections are cut at the model's limit** (`AUTO_TRUNCATE`), not refused.
+- **Workers on other machines** can't resolve `embedder`. Set `AHQ_EMBED_BIND=8090` in .env and give that provider the URL `http://<this host>:8090/v1` instead.
+- **ARM hosts:** set `AHQ_EMBED_IMAGE_TAG=cpu-arm64-1.9`. To try another model TEI supports, set `AHQ_EMBED_MODEL`.
+- The first index of a large knowledge library takes a while on CPU. After that, embedding a search or a new memory takes a few tens of milliseconds.
+
 ## Scratch pads: notes outside the context window
 
 Long research runs used to lose their early findings. As tool results piled up they were trimmed to fit the window, and a final report too long for what was left got cut off. Now every job, whether a turn or a delegated task, has a **scratch pad**: notes the agent keeps outside its context window.

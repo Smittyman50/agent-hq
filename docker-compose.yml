@@ -94,6 +94,27 @@ services:
     # volumes:
     #   - ./deploy/caddy/root_ca.crt:/certs/root_ca.crt:ro
 
+  # Local embeddings on CPU (docs/memory-and-knowledge.md#local-embeddings): nomic-embed-text
+  # v1.5 behind an OpenAI-style /v1/embeddings, shared by hq and every worker. Only with the
+  # "embed" profile:  docker compose --profile embed up -d   (or COMPOSE_PROFILES=embed in .env)
+  # Then Settings -> Models: add an OpenAI-compatible provider, URL http://embedder/v1, no key,
+  # and on Settings -> Memory pick it with the model nomic-ai/nomic-embed-text-v1.5.
+  # Agent HQ adds nomic's search_query:/search_document: prefixes itself, so the server mustn't.
+  embedder:
+    image: ghcr.io/huggingface/text-embeddings-inference:${AHQ_EMBED_IMAGE_TAG:-cpu-1.9}
+    restart: unless-stopped
+    profiles: [embed]
+    # On this host only, for curl tests; workers on other machines use this address
+    # (set AHQ_EMBED_BIND=8090 to open it to the network).
+    ports: ["${AHQ_EMBED_BIND:-127.0.0.1:8090}:80"]
+    environment:
+      MODEL_ID: ${AHQ_EMBED_MODEL:-nomic-ai/nomic-embed-text-v1.5}
+      # Knowledge sections can be long: cut them at the model's limit rather than failing.
+      AUTO_TRUNCATE: "true"
+      MAX_CLIENT_BATCH_SIZE: "32"          # Agent HQ embeds 32 texts per request
+      HUGGINGFACE_HUB_CACHE: /data         # model downloaded once on first start, kept here
+    volumes: ["embed-models:/data"]
+
   # Lab tools (docs/labtools.md): MCP servers for your lab's systems, as many instances as you
   # like, each with its own integrations, read or write access and credentials. They live in
   # an overlay: docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d
@@ -181,6 +202,7 @@ volumes:
   #     device: :/mnt/tank/docs
   caddy-data:
   caddy-config:
+  embed-models:          # the embedder's downloaded model
   # Workbench data lives in volumes Agent HQ mounts (ahq-<name>, or agent-hq_workbench-1
   # for the one taken over from compose). They're not listed here, so `docker compose
   # down -v` can't delete them.
