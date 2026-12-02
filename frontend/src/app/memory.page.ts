@@ -1,7 +1,7 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { AgentDef, Api, MemoryItem, MemoryKind, MemoryScope, MemorySettings, MemoryStats, ProviderInfo } from './api.service';
+import { AgentDef, Api, Embedder, MemoryItem, MemoryKind, MemoryScope, MemorySettings, MemoryStats, ProviderInfo } from './api.service';
 import { ModelPicker } from './model-picker';
 
 interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScope; agent_id: string | null; }
@@ -87,6 +87,57 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
           A small model such as nomic-embed-text runs fine on CPU.</p>
         <hq-model-picker label="Embedding model" [providers]="embedProviders()" [optional]="true" noneLabel="None (keywords only)"
           [(providerId)]="c.embedding_provider_id" [(modelName)]="c.embedding_model" />
+        <fieldset class="embedder"><legend>Local embedder</legend>
+          @if (emb(); as e) {
+            @if (!e.enabled) {
+              <p class="hint inline-hint">Run an embedding model on this server's CPU, in a container Agent HQ deploys,
+                checks and restarts for you. No Ollama or cloud provider needed.</p>
+              <label>Model <small>a Hugging Face model ID</small><input [(ngModel)]="embForm.model"></label>
+              <div class="inline">
+                <label>CPUs<input type="number" min="0.5" max="64" step="0.5" [(ngModel)]="embForm.cpus"></label>
+                <label>Memory (GB)<input type="number" min="1" max="64" [(ngModel)]="embForm.memory_gb"></label>
+              </div>
+              <label class="check"><input type="checkbox" [(ngModel)]="embForm.use_for_memory"> Use it for memory and knowledge once it's ready</label>
+              @if (!e.docker) {
+                <p class="hint inline-hint">Agent HQ has no Docker access, so it can't run it: start the
+                  <code>docker-proxy</code> service and set <code>AHQ_DOCKER_URL</code>.</p>
+              }
+              <div class="actions"><button (click)="deployEmbedder()" [disabled]="!e.docker || embBusy()">Deploy</button></div>
+            } @else {
+              <p><span class="pill" [class.done]="e.status === 'ready'"
+                  [class.failed]="e.status === 'error' || e.status === 'unhealthy'">{{ e.status }}</span>&nbsp;<code>{{ e.model }}</code>
+                @if (e.in_use) { &nbsp;<span class="pill">memory uses it</span> }</p>
+              @if (e.message) { <p class="hint inline-hint">{{ e.message }}</p> }
+              @if (e.error) { <p class="error">{{ e.error }}</p> }
+              @if (e.log_tail) { <details><summary>Its last log lines</summary><pre class="log">{{ e.log_tail }}</pre></details> }
+              <p class="hint inline-hint">
+                @if (e.dims) { {{ e.dims }} dimensions · {{ e.latency_ms }} ms per check · }
+                @if (e.ok_at) { last worked {{ e.ok_at | date:'MMM d, h:mm:ss a' }} } @else { hasn't passed a check yet }
+                @if (e.checked_at) { · checked {{ e.checked_at | date:'h:mm:ss a' }} }
+                · {{ e.cpus }} CPUs, {{ e.memory_gb }} GB</p>
+              <div class="actions">
+                <button class="ghost" (click)="embAct('check')" [disabled]="embBusy()">Check now</button>
+                <button class="ghost" (click)="embAct('restart')" [disabled]="embBusy()">Restart</button>
+                @if (e.status === 'ready' && !e.in_use) {
+                  <button class="ghost" (click)="embAct('use')" [disabled]="embBusy()">Use for memory</button>
+                }
+                <button class="ghost" (click)="editEmbedder = !editEmbedder">Settings</button>
+                <button class="danger" (click)="removeEmbedder()" [disabled]="embBusy()">Remove</button>
+              </div>
+              @if (editEmbedder) {
+                <label>Model<input [(ngModel)]="embForm.model"></label>
+                <div class="inline">
+                  <label>CPUs<input type="number" min="0.5" max="64" step="0.5" [(ngModel)]="embForm.cpus"></label>
+                  <label>Memory (GB)<input type="number" min="1" max="64" [(ngModel)]="embForm.memory_gb"></label>
+                </div>
+                <label class="check"><input type="checkbox" [(ngModel)]="embForm.use_for_memory"> Use it for memory and knowledge once it's ready</label>
+                <p class="hint inline-hint">Applying recreates its container. A model it already downloaded is kept.</p>
+                <div class="actions"><button (click)="deployEmbedder()" [disabled]="embBusy()">Apply</button></div>
+              }
+            }
+            @if (embNotice()) { <p class="hint inline-hint">{{ embNotice() }}</p> }
+          }
+        </fieldset>
         <h3>Recall</h3>
         <div class="inline">
           <label>Memories per job<input type="number" min="0" max="20" [(ngModel)]="c.recall_count"></label>
@@ -115,7 +166,7 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
     </aside>
   </div>`,
 })
-export class MemoryPage implements OnInit {
+export class MemoryPage implements OnInit, OnDestroy {
   private api = inject(Api);
   kinds: MemoryKind[] = ['fact', 'incident', 'preference', 'procedure', 'note'];
   hours = Array.from({ length: 24 }, (_, i) => i);
@@ -132,12 +183,80 @@ export class MemoryPage implements OnInit {
   scope = '';
   showRetired = false;
 
+  emb = signal<Embedder | null>(null);
+  embBusy = signal(false);
+  embNotice = signal('');
+  embForm = { model: 'nomic-ai/nomic-embed-text-v1.5', cpus: 4, memory_gb: 2, use_for_memory: true };
+  editEmbedder = false;
+  private embTimer?: ReturnType<typeof setTimeout>;
+
   ngOnInit() {
+    this.loadEmbedder();
     this.load();
     this.api.agents().subscribe(a => this.agents.set(a));
     this.api.providers().subscribe(p => this.providers.set(p));
     this.api.memorySettings().subscribe(c => this.cfg.set(c));
     this.loadStats();
+  }
+
+  ngOnDestroy() { clearTimeout(this.embTimer); }
+
+  /** The embedder's state; looked at every few seconds while it downloads or starts. */
+  loadEmbedder() {
+    clearTimeout(this.embTimer);
+    this.api.embedder().subscribe({
+      next: e => this.showEmbedder(e),
+      error: () => this.emb.set(null),
+    });
+  }
+  private showEmbedder(e: Embedder) {
+    const was = this.emb();
+    this.emb.set(e);
+    if (!was || !was.enabled) {
+      this.embForm = { model: e.model, cpus: e.cpus, memory_gb: e.memory_gb, use_for_memory: e.enabled ? e.use_for_memory : true };
+    }
+    if (was && was.in_use !== e.in_use) {  // it switched memory over: show the new choice
+      this.api.memorySettings().subscribe(c => this.cfg.set(c));
+      this.api.providers().subscribe(p => this.providers.set(p));
+      this.loadStats();
+    }
+    if (e.enabled && (e.status === 'pulling' || e.status === 'starting')) {
+      this.embTimer = setTimeout(() => this.loadEmbedder(), 3000);
+    } else if (this.embNotice().startsWith('Deploying')) {
+      this.embNotice.set('');  // done: the status says the rest
+    }
+  }
+  deployEmbedder() {
+    this.embBusy.set(true);
+    this.embNotice.set('');
+    this.api.deployEmbedder(this.embForm).subscribe({
+      next: e => { this.embBusy.set(false); this.editEmbedder = false; this.showEmbedder(e);
+        this.embNotice.set('Deploying. The first start downloads the image and the model, which takes a few minutes.'); },
+      error: err => { this.embBusy.set(false); this.embNotice.set(err.error?.detail ?? 'Deploy failed'); },
+    });
+  }
+  embAct(what: 'check' | 'restart' | 'use') {
+    this.embBusy.set(true);
+    this.embNotice.set(what === 'check' ? 'Checking…' : '');
+    const req = what === 'check' ? this.api.checkEmbedder() : what === 'restart' ? this.api.restartEmbedder()
+      : this.api.useEmbedderForMemory();
+    req.subscribe({
+      next: e => { this.embBusy.set(false); this.showEmbedder(e);
+        this.embNotice.set(what === 'use' ? 'Memory now uses it. Memories and knowledge documents are being re-embedded.' : ''); },
+      error: err => { this.embBusy.set(false); this.embNotice.set(err.error?.detail ?? 'That didn\'t work'); },
+    });
+  }
+  removeEmbedder() {
+    const e = this.emb()!;
+    const note = e.in_use ? ' Memory uses it, so search falls back to keywords until you pick another embedding model.' : '';
+    if (!confirm('Remove the local embedder?' + note)) return;
+    const removeModel = confirm('Also delete the model it downloaded? (OK deletes it; Cancel keeps it for next time.)');
+    this.embBusy.set(true);
+    this.api.removeEmbedder(removeModel).subscribe({
+      next: x => { this.embBusy.set(false); this.showEmbedder(x); this.embNotice.set('Removed.');
+        this.api.providers().subscribe(p => this.providers.set(p)); },
+      error: err => { this.embBusy.set(false); this.embNotice.set(err.error?.detail ?? 'Remove failed'); },
+    });
   }
 
   load() {

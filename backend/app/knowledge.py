@@ -401,6 +401,28 @@ async def index_doc(doc_id: str, *, force: bool = False) -> int:
     return len(rows)
 
 
+async def reembed_stale() -> int:
+    """Re-embed the documents whose sections were embedded with another model (or without
+    one), e.g. after the embedding model changed. Returns how many were redone."""
+    model = memory.get_settings().get("embedding_model")
+    if not model:
+        return 0
+    with db.session() as s:
+        ids = s.exec(select(KnowledgeChunk.doc_id)
+                     .where((KnowledgeChunk.embedding_model.is_(None)) | (KnowledgeChunk.embedding_model != model))
+                     .distinct()).all()
+    done = 0
+    for doc_id in ids:
+        try:
+            await index_doc(doc_id, force=True)
+            done += 1
+        except Exception as e:  # one bad document mustn't stop the rest
+            log.warning("knowledge: re-embedding %s failed: %s", doc_id, e)
+    if done:
+        log.info("knowledge: re-embedded %d document(s) with %s", done, model)
+    return done
+
+
 # --------------------------------------------------------------------------- sources
 
 

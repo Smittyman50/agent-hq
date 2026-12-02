@@ -165,6 +165,56 @@ class Docker:
         r = await self._req("GET", f"/images/{image}/json", ok=(404,))
         return None if r.status_code == 404 else (r.json().get("Id") or None)
 
+    async def version(self) -> dict:
+        """The engine's version, OS and architecture (GET /version: open on docker-proxy)."""
+        return (await self._req("GET", "/version")).json()
+
+    async def pull(self, image: str, timeout: float = 1800) -> None:
+        """docker pull. The engine streams progress as JSON lines and reports a failure as
+        an "error" line with status 200, so the whole stream is read."""
+        if not self.enabled:
+            raise DockerError("Agent HQ has no Docker access (set AHQ_DOCKER_URL)")
+        repo, tag = image, "latest"
+        head, _, last = image.rpartition(":")
+        if head and "/" not in last:
+            repo, tag = head, last
+        try:
+            async with httpx.AsyncClient(base_url=self.url, timeout=timeout,
+                                         transport=self._transport) as c:
+                async with c.stream("POST", "/images/create",
+                                    params={"fromImage": repo, "tag": tag}) as r:
+                    if r.status_code >= 400:
+                        body = (await r.aread()).decode(errors="replace")
+                        try:
+                            body = json.loads(body).get("message") or body
+                        except ValueError:
+                            pass
+                        raise DockerError(f"Docker couldn't pull {image}: {body.strip() or r.status_code}")
+                    async for line in r.aiter_lines():
+                        try:
+                            msg = json.loads(line) if line.strip() else {}
+                        except ValueError:
+                            continue
+                        if msg.get("error"):
+                            raise DockerError(f"Docker couldn't pull {image}: {msg['error']}")
+        except httpx.HTTPError as e:
+            raise DockerError(f"can't reach Docker at {self.url}: {e}") from e
+
+    async def logs(self, name: str, tail: int = 30) -> str:
+        """The container's last lines of output (stdout and stderr together)."""
+        r = await self._req("GET", f"/containers/{name}/logs", ok=(404,),
+                            params={"stdout": "true", "stderr": "true", "tail": str(tail)})
+        if r.status_code == 404:
+            return ""
+        raw, out = r.content, bytearray()
+        # Without a TTY the engine prefixes each chunk with an 8-byte header (stream, size).
+        while len(raw) >= 8 and raw[0] in (0, 1, 2) and raw[1:4] == b"\0\0\0":
+            size = int.from_bytes(raw[4:8], "big")
+            out += raw[8:8 + size]
+            raw = raw[8 + size:]
+        out += raw
+        return out.decode(errors="replace").strip()
+
     async def compose_container(self, service: str) -> dict | None:
         """The container compose runs for a service of this project, if any."""
         filters = {"label": [f"com.docker.compose.project={settings.compose_project}",

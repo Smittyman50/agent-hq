@@ -40,23 +40,41 @@ Changing the embedding model re-embeds existing memories in the background.
 
 ### Local embeddings
 
-If you don't want memory to depend on Ollama or a cloud provider, run the bundled **embedder**: Hugging Face's [Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) on CPU, serving `nomic-ai/nomic-embed-text-v1.5`. The model has 137M parameters, so it runs comfortably on CPU, and one copy serves hq and every worker.
+Memory doesn't have to depend on Ollama or a cloud provider. **Settings → Memory → Local embedder** deploys an embedding model on this server's CPU, in a container Agent HQ runs and looks after itself, the same way it runs desktops and workbenches (it needs the same Docker access: the `docker-proxy` service and `AHQ_DOCKER_URL`). No command line needed.
 
-1. Start it with the `embed` profile:
-   ```
-   docker compose --profile embed up -d     # or set COMPOSE_PROFILES=embed in .env
-   ```
-   On first start it downloads the model (about 550 MB) into the `embed-models` volume. Check it with `curl -s localhost:8090/health`.
-2. **Settings → Models:** add an **OpenAI-compatible** provider with the URL `http://embedder/v1` and no API key.
-3. **Settings → Memory:** choose that provider and type the model name `nomic-ai/nomic-embed-text-v1.5`. Saving re-embeds existing memories in the background, and **Re-index all** on each knowledge source does the same for documents.
+It's Hugging Face's [Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) serving `nomic-ai/nomic-embed-text-v1.5` by default. That model has 137M parameters, so it runs comfortably on CPU, and one copy serves hq and every worker.
+
+**Deploy** it with a model (any Hugging Face model TEI supports), a CPU and memory limit, and **Use it for memory and knowledge once it's ready** ticked. Agent HQ then:
+
+1. downloads the image (the x86 or ARM build, to suit the server);
+2. creates the container `ahq-embedder`, on the network hq and the workers share, as `embedder`. The model is downloaded once (about 550 MB for nomic) into the volume `ahq-embedder-models`;
+3. waits while it loads, showing **starting**, then checks it;
+4. adds it as the model provider **Local embedder** (OpenAI-compatible, `http://embedder/v1`). It's ticked by itself, so memory switches to it, and memories and knowledge documents are re-embedded in the background.
+
+**Agent HQ keeps it working** while it's deployed. hq checks it every minute (`AHQ_EMBEDDER_CHECK_INTERVAL`), and every few seconds while it starts:
+
+- **The check is a real embedding.** Three texts must come back as finite vectors of the same size, with the two related texts closer to each other than to the unrelated one. So a server that answers but returns nonsense fails it too.
+- **It repairs what it can.** A missing container is created again, a stopped one is started, and one with old settings or an old image is recreated (the model is kept). One that fails three checks in a row is restarted.
+- **It shows what went wrong.** One that never works within 15 minutes of starting is marked **error**, with its last log lines on the page.
+- **Other places report it.** `/api/system/status` reports its state.
+- **Deploys check it.** The [deploy script](auto-deploy.md) runs the same check after each deploy and fails the deploy if the embedder doesn't pass.
+
+**On the page** you can also:
+- **Check now**: run the check now instead of waiting;
+- **Restart** it;
+- **Use for memory**: switch memory to it later, if you deployed it without that ticked;
+- **Settings**: change the model or limits, which recreates the container;
+- **Remove** it, optionally deleting the downloaded model as well.
+
+Removing it turns its provider off, so memory goes straight back to keyword search rather than waiting on a server that's gone.
 
 Things to know:
-- **Keep "nomic" in the model name.** Agent HQ adds nomic's `search_query:` and `search_document:` prefixes when the name contains it, and retrieval is noticeably worse without them.
-- **Vectors aren't interchangeable with Ollama's `nomic-embed-text`.** The names differ, so switching between them re-embeds everything rather than mixing the two.
-- **Long sections are cut at the model's limit** (`AUTO_TRUNCATE`), not refused.
-- **Workers on other machines** can't resolve `embedder`. Set `AHQ_EMBED_BIND=8090` in .env and give that provider the URL `http://<this host>:8090/v1` instead.
-- **ARM hosts:** set `AHQ_EMBED_IMAGE_TAG=cpu-arm64-1.9`. To try another model TEI supports, set `AHQ_EMBED_MODEL`.
-- The first index of a large knowledge library takes a while on CPU. After that, embedding a search or a new memory takes a few tens of milliseconds.
+- **Keep the model's own name.** Agent HQ adds nomic's `search_query:` and `search_document:` prefixes (and the prefixes bge and mxbai models expect) based on the model name. Retrieval is noticeably worse without them.
+- **Vectors aren't interchangeable with Ollama's `nomic-embed-text`.** The model names differ, so switching between them re-embeds everything rather than mixing the two.
+- **Long sections are cut at the model's limit,** not refused.
+- **Workers on other machines** can't reach `embedder` on this host's Docker network. Keep embedding on hq's host, or use an Ollama provider they can all reach.
+- **The first index of a large knowledge library takes a while on CPU.** After that, embedding a search or a new memory takes a few tens of milliseconds.
+- **Changing the embedding model** (to this one or any other) now re-embeds the knowledge library's documents as well as memories.
 
 ## Scratch pads: notes outside the context window
 

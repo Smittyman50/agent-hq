@@ -124,6 +124,11 @@ async def list_models(p: ModelProvider, timeout: float = 10) -> list[dict]:
         from . import grok
 
         return await grok.list_models(p)
+    from . import embedder
+
+    local = embedder.get_config()
+    if local["provider_id"] == p.id:  # the local embedder serves one model: the one it was given
+        return [{"id": local["model"], "details": "local embedder"}]
     async with httpx.AsyncClient(timeout=timeout) as client:
         if p.kind == ProviderKind.ollama:
             r = await client.get(f"{ollama_root(p)}/api/tags")

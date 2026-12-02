@@ -28,6 +28,9 @@ server that hosts Agent HQ and redeploys it with `deploy/autodeploy/deploy.sh`:
 4. **Start.** `docker compose up -d`. Agent HQ migrates the schema on startup, as usual.
 5. **Check.** Waits for `/api/health`, then checks that no service exited. If something
    fails after the start, the log says how to go back to the previous commit.
+6. **Embedder.** If the [local embedder](memory-and-knowledge.md#local-embeddings) is
+   deployed, checks that it still embeds properly (`AHQ_DEPLOY_EMBEDDER_WAIT`, 300 seconds by
+   default) and fails the deploy, with its log, if it doesn't.
 
 Pushes that only change Markdown or `docs/` don't deploy. **Actions → Deploy → Run workflow**
 deploys on demand, and rebuilds even if the server is already at the latest commit.

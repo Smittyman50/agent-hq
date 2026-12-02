@@ -28,6 +28,7 @@ from .api import conversations as conversations_api
 from .api import workitems as workitems_api
 from .api import auth as auth_api
 from .api import resources as resources_api
+from .api import embedder as embedder_api
 from .api import catalog as catalog_api
 from .api import notifications as notifications_api
 from .api import agents, avatars, desktop, memory as memory_api, providers, schedules, subagents as subagents_api, subscriptions, system, threads, tool_servers, webhooks as webhooks_api
@@ -79,6 +80,10 @@ async def lifespan(app: FastAPI):
         background.append(asyncio.create_task(webhooks_api.cleanup_loop()))
         # Workbenches and package servers move to a rebuilt image once they're idle.
         background.append(asyncio.create_task(_resources.auto_recreate_loop(broker.r)))
+        # The local embedder (Settings -> Memory): kept deployed and checked while it's enabled.
+        from . import embedder as _embedder
+
+        background.append(asyncio.create_task(_embedder.loop()))
         from . import titles
 
         background.append(asyncio.create_task(titles.backfill(broker)))
@@ -161,7 +166,7 @@ def create_app(lifespan_=lifespan, static_dir: Path = STATIC_DIR) -> FastAPI:
     app.add_middleware(auth_api.AuthMiddleware)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                        allow_methods=["*"], allow_headers=["*"], allow_credentials=True)
-    for r in (auth_api.router, activity_api.router, budgets_api.router, approvals_api.router, attachments_api.router, skills_api.router, learning_api.router, profile_api.router, knowledge_api.router, evals_api.router, conversations_api.router, agents.router, avatars.router, desktop.router, memory_api.router, providers.router, schedules.router, subagents_api.router, tool_servers.router, catalog_api.router, resources_api.router, threads.router, subscriptions.router, webhooks_api.router, webhooks_api.public, workitems_api.router,
+    for r in (auth_api.router, activity_api.router, budgets_api.router, approvals_api.router, attachments_api.router, skills_api.router, learning_api.router, profile_api.router, knowledge_api.router, evals_api.router, conversations_api.router, agents.router, avatars.router, desktop.router, memory_api.router, providers.router, schedules.router, subagents_api.router, tool_servers.router, catalog_api.router, resources_api.router, embedder_api.router, threads.router, subscriptions.router, webhooks_api.router, webhooks_api.public, workitems_api.router,
               notifications_api.router, system.router):
         app.include_router(r)
 

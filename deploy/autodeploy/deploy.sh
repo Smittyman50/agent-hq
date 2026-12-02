@@ -18,6 +18,7 @@
 #      database is Postgres, takes a pg_dump first (SQLite is backed up by Agent HQ itself)
 #   4. starts the new version (docker compose up -d); Agent HQ migrates on startup
 #   5. waits for /api/health and checks that no service exited
+#   6. if the local embedder is deployed (Settings -> Memory), checks that it still embeds
 #
 # Settings (environment variables; all optional when run from the checkout):
 #   AHQ_DEPLOY_DIR          the Agent HQ checkout (default: the one this script is in)
@@ -31,6 +32,7 @@
 #   AHQ_DEPLOY_PG_IMAGE     image with pg_dump, at least your server's version (postgres:17-alpine)
 #   AHQ_DEPLOY_PRUNE        0 = keep dangling images (1)
 #   AHQ_DEPLOY_TESTS        0 = deploy without running the tests first (1)
+#   AHQ_DEPLOY_EMBEDDER_WAIT seconds the local embedder may take to pass its check (300)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +42,7 @@ TARGET="${1:-}"
 FORCE="${AHQ_DEPLOY_FORCE:-0}"
 HEALTH_URL="${AHQ_DEPLOY_HEALTH_URL:-http://127.0.0.1:8000/api/health}"
 HEALTH_WAIT="${AHQ_DEPLOY_HEALTH_WAIT:-180}"
+EMBEDDER_WAIT="${AHQ_DEPLOY_EMBEDDER_WAIT:-300}"
 BACKUP="${AHQ_DEPLOY_BACKUP:-1}"
 BACKUP_DIR="${AHQ_DEPLOY_BACKUP_DIR:-$HOME/agent-hq-backups}"
 KEEP_BACKUPS="${AHQ_DEPLOY_KEEP_BACKUPS:-10}"
@@ -226,6 +229,16 @@ if [ -n "$down" ]; then
     docker compose logs --tail 30 "$svc" || true
   done
   die "Agent HQ is up, but these services aren't running: $(tr '\n' ' ' <<<"$down")"
+fi
+
+# ---------------------------------------------------------------------------- 6. embedder
+# The local embedder runs outside compose (Agent HQ deploys it from Settings -> Memory), so the
+# check above doesn't see it. The new hq checks it with a real embedding; this does nothing
+# when it isn't deployed.
+log "Checking the local embedder"
+if ! docker compose exec -T hq python -m app.embedder check "$EMBEDDER_WAIT"; then
+  docker logs --tail 30 ahq-embedder 2>&1 || true
+  die "Agent HQ is up, but the local embedder fails its check (its log is above; Settings -> Memory shows more). Memory search uses keywords until it works again."
 fi
 
 if [ "$PRUNE" = 1 ]; then

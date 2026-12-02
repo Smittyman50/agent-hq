@@ -54,7 +54,7 @@ The server started the sign-in and holds its PKCE verifier, so the pasted addres
 
 **Things to know:**
 - **Limits:** on Plus, a five-hour usage window is shared with every app connected to your plan, and there's a weekly allowance. Give agents on this provider a **fallback model** on your Ollama server: when the plan is exhausted, the request fails and the agent switches to its fallback.
-- **Not supported here:** embeddings (use Ollama or the [local embedder](memory-and-knowledge.md#local-embeddings) for memory), and settings like temperature or max output tokens, which OpenAI doesn't accept on plan usage. PydanticAI drops those automatically.
+- **Not supported here:** embeddings (use Ollama or the [local embedder](memory-and-knowledge.md#local-embeddings) (Settings → Memory) for memory), and settings like temperature or max output tokens, which OpenAI doesn't accept on plan usage. PydanticAI drops those automatically.
 - **Eligibility:** OpenAI offers this self-serve to open-source apps and personal projects that run locally or self-hosted, which is what Agent HQ is. A paid or hosted service would need OpenAI's approval first.
 
 ### Your Grok plan instead of an API key
@@ -75,7 +75,7 @@ This is OAuth's device flow, so it works even though Agent HQ runs on a differen
 - **The client ID.** xAI only accepts these sign-ins from apps it has allowlisted, and doesn't let apps register their own. Like the other tools, Agent HQ uses the public client ID of xAI's Grok CLI (a public identifier, not a secret), so xAI's approval page may call it *Grok CLI* or *Grok Build*. Set `AHQ_GROK_CLIENT_ID` on the server and workers to use a different one. Because it borrows that client ID, xAI could change or withdraw it at any time.
 - **Limits:** usage comes out of your subscription's allowance, shared with Grok Build and every other app you've signed in. Give agents on this provider a **fallback model** on your Ollama server.
 - **Refused accounts:** xAI has been seen to refuse OAuth API access for some subscription tiers (HTTP 403) even while the subscription is active. Agent HQ says so plainly. If it happens, use an xAI API key on an *OpenAI-compatible* provider with base URL `https://api.x.ai/v1` instead.
-- **Not supported here:** embeddings (use Ollama or the [local embedder](memory-and-knowledge.md#local-embeddings) for memory), and image, video and voice models, which are left out of the model list.
+- **Not supported here:** embeddings (use Ollama or the [local embedder](memory-and-knowledge.md#local-embeddings) (Settings → Memory) for memory), and image, video and voice models, which are left out of the model list.
 
 ## Long conversations
 

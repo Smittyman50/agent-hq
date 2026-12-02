@@ -40,4 +40,12 @@ async def status(request: Request):
         ok = False
     return {"valkey": ok,
             "mqtt": None if bridge is None else bridge.connected.is_set(),
-            "embedded_worker": getattr(app.state, "worker", None) is not None}
+            "embedded_worker": getattr(app.state, "worker", None) is not None,
+            "embedder": _embedder_status()}
+
+
+def _embedder_status() -> str | None:
+    """The local embedder's status (ready, starting, unhealthy...), or None when it's off."""
+    from .. import embedder
+
+    return embedder.get_state()["status"] if embedder.get_config()["enabled"] else None

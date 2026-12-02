@@ -108,6 +108,9 @@ async def put_memory_settings(body: dict[str, Any], request: Request):
     if (saved["embedding_model"], saved["embedding_provider_id"]) != \
             (before["embedding_model"], before["embedding_provider_id"]) and saved["embedding_model"]:
         _background(request, memory.reembed())  # new embedding model: re-embed everything
+        from .. import knowledge
+
+        _background(request, knowledge.reembed_stale())  # ... and the knowledge library
     return saved
 
 

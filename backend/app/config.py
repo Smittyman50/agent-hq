@@ -157,6 +157,12 @@ class Settings:
     auto_recreate_interval: float = field(default_factory=lambda: float(_env("AUTO_RECREATE_INTERVAL", "60")))
     workbench_network: str = field(default_factory=lambda: _env("WORKBENCH_NETWORK", "agent-hq_workbench"))
     compose_project: str = field(default_factory=lambda: _env("COMPOSE_PROJECT", "agent-hq"))
+    # The local embedder (app/embedder.py), deployed from Settings -> Memory: its image (empty =
+    # Hugging Face text-embeddings-inference for this host's CPU, x86 or ARM), the address hq
+    # and the workers reach it at, and how often Agent HQ checks that it embeds (seconds).
+    embedder_image: str = field(default_factory=lambda: _env("EMBEDDER_IMAGE", ""))
+    embedder_url: str = field(default_factory=lambda: _env("EMBEDDER_URL", "http://embedder").rstrip("/"))
+    embedder_check_interval: float = field(default_factory=lambda: float(_env("EMBEDDER_CHECK_INTERVAL", "60")))
     # A shared desktop is used by one conversation at a time. Another waits this long for
     # it (seconds), and a conversation keeps it this long after its last desktop call.
     desktop_lease_wait: float = field(default_factory=lambda: float(_env("DESKTOP_LEASE_WAIT", "600")))

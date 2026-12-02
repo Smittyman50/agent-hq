@@ -480,6 +480,14 @@ export interface MemorySettings {
   duplicate_threshold: number; related_threshold: number;
   tidy_provider_id: string | null; tidy_model: string; tidy_nightly: boolean; tidy_hour: number;
 }
+export type EmbedderStatus = 'off' | 'pulling' | 'starting' | 'ready' | 'unhealthy' | 'error';
+export interface Embedder {
+  enabled: boolean; model: string; cpus: number; memory_gb: number; use_for_memory: boolean;
+  provider_id: string | null; status: EmbedderStatus; message: string; error: string | null;
+  image: string | null; dims: number | null; latency_ms: number | null; failures: number; log_tail: string;
+  checked_at: string | null; ok_at: string | null; started_at: string | null;
+  docker: boolean; in_use: boolean; url: string;
+}
 export interface MemoryStats { total: number; active: number; retired: number; embedded_with_current_model: number; pgvector: boolean; }
 
 export interface DesktopRequest { agent_id: string; agent: string; thread_id: string; reason: string; at: string; }
@@ -822,6 +830,16 @@ export class Api {
   saveMemorySettings(s: MemorySettings) { return this.http.put<MemorySettings>('/api/memory/settings', s); }
   memoryStats() { return this.http.get<MemoryStats>('/api/memory/stats'); }
   reembedMemories() { return this.http.post<{ embedded: number; reason?: string }>('/api/memory/reembed', {}); }
+  embedder() { return this.http.get<Embedder>('/api/embedder'); }
+  deployEmbedder(body: { model: string; cpus: number; memory_gb: number; use_for_memory: boolean }) {
+    return this.http.post<Embedder>('/api/embedder', body);
+  }
+  checkEmbedder() { return this.http.post<Embedder>('/api/embedder/check', {}); }
+  restartEmbedder() { return this.http.post<Embedder>('/api/embedder/restart', {}); }
+  useEmbedderForMemory() { return this.http.post<Embedder>('/api/embedder/use-for-memory', {}); }
+  removeEmbedder(removeModel = false) {
+    return this.http.delete<Embedder>('/api/embedder', { params: { remove_model: removeModel } });
+  }
   tidyMemories() { return this.http.post<{ groups: number; merged: number; retired: number; model_used: boolean }>('/api/memory/tidy', {}); }
 
   servers() { return this.http.get<ToolServer[]>('/api/tool-servers'); }
