@@ -783,5 +783,6 @@ a.file { text-decoration: none; }
 /* Settings -> Memory -> Local embedder */
 .embedder { min-width: 0; }
 .embedder .actions { flex-wrap: wrap; }
-.embedder pre.log { max-height: 12em; overflow: auto; font-size: 0.8em; white-space: pre-wrap; margin: 0.4em 0 0; }
+.embedder details { display: block; margin: 0.4em 0; }
+.embedder pre.log { display: block; position: static; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-height: 14em; overflow: auto !important; font-size: 0.75em; white-space: pre-wrap; word-break: break-word; margin: 0.4em 0 0; }
 .embedder p code { word-break: break-all; }

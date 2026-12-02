@@ -29,6 +29,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -166,7 +167,7 @@ async def image_for(d: resources.Docker) -> str:
 def spec_hash(image: str, cfg: dict[str, Any]) -> str:
     """Changes when anything the container is made from changes (then it's recreated)."""
     key = json.dumps([image, cfg["model"], float(cfg["cpus"]), float(cfg["memory_gb"]),
-                      settings.resource_network], sort_keys=True)
+                      settings.resource_network, settings.embedder_proxy], sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
@@ -179,7 +180,11 @@ def spec(image: str, cfg: dict[str, Any]) -> dict:
                 "AUTO_TRUNCATE=true",            # cut long knowledge sections, don't refuse them
                 "MAX_CLIENT_BATCH_SIZE=32",      # Agent HQ embeds 32 texts per request
                 "HUGGINGFACE_HUB_CACHE=/data",   # the model is downloaded once, into the volume
-                "PORT=80"],
+                "PORT=80",
+                *([f"HTTPS_PROXY={settings.embedder_proxy}", f"HTTP_PROXY={settings.embedder_proxy}",
+                   f"https_proxy={settings.embedder_proxy}", f"http_proxy={settings.embedder_proxy}",
+                   "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1"]
+                  if settings.embedder_proxy else [])],
         "Labels": {**labels, "agent-hq.spec": spec_hash(image, cfg)},
         "HostConfig": {
             "RestartPolicy": {"Name": "unless-stopped"},
@@ -205,6 +210,65 @@ async def _create(d: resources.Docker, image: str, cfg: dict[str, Any], *, repla
     await d.start(CONTAINER)
     set_state(status="starting", message="Starting: loading the model (the first start downloads it).",
               error=None, image=image, started_at=_now(), failures=0, log_tail="")
+
+
+# --------------------------------------------------------------------------- its log
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_LEVEL = re.compile(r"^\S+\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+")
+# What text-embeddings-inference (and the HTTP library under it) says when it can't download.
+_NO_NETWORK = re.compile(r"error sending request|dns error|failed to lookup address|name or service not known|"
+                         r"temporary failure in name resolution|connection refused|network is unreachable|"
+                         r"operation timed out|connection timed out|certificate verify failed|"
+                         r"invalid peer certificate", re.I)
+_NOT_FOUND = re.compile(r"404 not found|repository not found|401 unauthorized|gated repo", re.I)
+
+
+def clean_log(text: str) -> str:
+    return _ANSI.sub("", text or "").strip()
+
+
+def _message(line: str) -> str:
+    """A log line without its timestamp, level and source: '... INFO a: b.rs:20: Ready' -> 'Ready'."""
+    line = line.strip()
+    if _LEVEL.match(line):
+        line = _LEVEL.sub("", line).rsplit(": ", 1)[-1]
+    return line.strip()
+
+
+def progress(tail: str) -> str:
+    """What it's doing now, from its last log line (e.g. 'Starting download')."""
+    for line in reversed(tail.splitlines()):
+        msg = _message(line)
+        if msg:
+            return msg[:200].rstrip(".")
+    return ""
+
+
+def why_stuck(info: dict | None, tail: str, problem: str = "") -> str | None:
+    """Why waiting won't help: it keeps exiting, can't download its model, or is ready but out
+    of Agent HQ's reach. None if it might still come up."""
+    state = (info or {}).get("State") or {}
+    lines = tail.splitlines()
+    if progress(tail) == "Ready" and "can't reach" in problem:
+        return (f"It's running and says it's ready, but Agent HQ can't reach it at {base_url()}. hq and the "
+                f"workers must be on the Docker network it joined, {settings.resource_network} "
+                "(AHQ_RESOURCE_NETWORK): check docker-compose.yml.")
+    if any(_NOT_FOUND.search(x) for x in lines):
+        return ("Hugging Face doesn't have that model (or it needs a sign-in). Check the model ID under "
+                "Settings, e.g. nomic-ai/nomic-embed-text-v1.5.")
+    if any(_NO_NETWORK.search(x) for x in lines):
+        line = next(x for x in reversed(lines) if _NO_NETWORK.search(x))
+        line = ": ".join(line.rsplit(": ", 2)[-2:]).strip()  # the cause, without the request details
+        return (f"It can't download the model from huggingface.co ({line[:300]}). The container is on the "
+                f"Docker network {settings.resource_network}: check that it can reach the internet "
+                "(DNS, firewall, or set AHQ_EMBEDDER_PROXY if your network needs a proxy).")
+    restarts = int((info or {}).get("RestartCount") or 0)
+    if state.get("Status") in ("exited", "dead") or (state.get("Status") == "restarting" or restarts >= 2):
+        last = progress(tail)
+        return (f"It keeps stopping (exit code {state.get('ExitCode', '?')}, restarted {restarts} times)"
+                + (f": {last}" if last else "") + ". Its log is below.")
+    return None
 
 
 # --------------------------------------------------------------------------- the check
@@ -376,15 +440,24 @@ async def _check_and_record(d: resources.Docker, cfg: dict[str, Any]) -> dict[st
     except CheckFailed as e:
         started = st["started_at"] or 0
         never_ok_since_start = not st["ok_at"] or st["ok_at"] < started
-        if never_ok_since_start and now - started < STARTUP_GRACE:
-            return set_state(status="starting", checked_at=now, error=None,
-                             message=f"Starting: loading the model ({e}).")
-        failures = int(st["failures"] or 0) + 1
-        tail = ""
+        tail, info = "", None
         try:
-            tail = await d.logs(CONTAINER, tail=20)
+            tail = clean_log(await d.logs(CONTAINER, tail=40))
+            info = await d.inspect(CONTAINER)
         except resources.DockerError:
             pass
+        if never_ok_since_start:
+            # Is it stuck? A container that keeps exiting, or one that can't download its
+            # model, won't get better by waiting out the grace period.
+            stuck = why_stuck(info, tail, str(e))
+            if stuck:
+                return set_state(status="error", checked_at=now, log_tail=tail[-4000:], error=stuck,
+                                 message="")
+            if now - started < STARTUP_GRACE:
+                return set_state(status="starting", checked_at=now, error=None, log_tail=tail[-4000:],
+                                 message=f"Starting: {progress(tail) or 'waiting for the container'}. "
+                                         "It answers once the model is downloaded and loaded.")
+        failures = int(st["failures"] or 0) + 1
         if never_ok_since_start:
             return set_state(status="error", checked_at=now, failures=failures, log_tail=tail[-4000:],
                              error=f"It hasn't worked since it started {round((now - started) / 60)} min ago: {e}",

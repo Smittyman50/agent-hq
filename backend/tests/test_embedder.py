@@ -107,6 +107,13 @@ def _raw_json(obj) -> Response:
     return Response(json.dumps(obj, allow_nan=True), media_type="application/json")
 
 
+# What text-embeddings-inference logs (colours and all) while it downloads the model.
+TEI_STARTING = ("\x1b[2m2026-12-02T16:30:00.120Z\x1b[0m \x1b[32m INFO\x1b[0m text_embeddings_router: "
+                "router/src/main.rs:185: Args { model_id: \"nomic-ai/nomic-embed-text-v1.5\" }\n"
+                "\x1b[2m2026-12-02T16:30:01.004Z\x1b[0m \x1b[32m INFO\x1b[0m download_artifacts: "
+                "text_embeddings_core::download: core/src/download.rs:20: Starting download\n")
+
+
 class EmbedDocker(FakeDocker):
     """The fake engine, plus what the embedder needs: /version, pulls and logs."""
 
@@ -115,7 +122,7 @@ class EmbedDocker(FakeDocker):
         self.arch = arch
         self.pulls: list[str] = []
         self.pull_error: str | None = None
-        self.log_text = "Starting model backend\nError: could not load the model\n"
+        self.log_text = TEI_STARTING
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
@@ -298,7 +305,10 @@ async def test_it_reports_starting_while_the_model_loads(hq, docker, tei):
     await deploy(hq)
     await embedder.ensure()
     view = (await hq.http.get("/api/embedder")).json()
-    assert view["status"] == "starting" and "loading the model" in view["message"]
+    assert view["status"] == "starting"
+    assert view["message"] == ("Starting: Starting download. "
+                               "It answers once the model is downloaded and loaded."), view["message"]
+    assert "\x1b" not in view["log_tail"] and "Starting download" in view["log_tail"]
     assert not view["in_use"]  # memory isn't switched to something that doesn't work yet
     tei.mode = "ok"
     await embedder.ensure()
@@ -309,6 +319,7 @@ async def test_it_reports_starting_while_the_model_loads(hq, docker, tei):
 
 async def test_one_that_never_starts_shows_its_log(hq, docker, tei):
     tei.mode = "broken"
+    docker.log_text = "Starting model backend\nError: could not load the model\n"
     await deploy(hq)
     embedder.set_state(started_at=time.time() - embedder.STARTUP_GRACE - 1)
     await embedder.ensure()
@@ -438,6 +449,7 @@ async def test_command_line_check(hq, docker, tei, capsys):
 async def test_docker_log_frames_are_decoded(docker):
     d = resources.Docker(url="http://docker", transport=httpx.MockTransport(docker.handler))
     docker.containers["x"] = {}
+    docker.log_text = "Starting model backend\nError: could not load the model\n"
     assert await d.logs("x") == "Starting model backend\nError: could not load the model"
 
 
@@ -467,3 +479,51 @@ async def test_the_model_picker_lists_its_one_model(hq, docker, tei):
     view = await ready(hq)  # the fake, like TEI, has no model list: Agent HQ answers for it
     r = await hq.http.get(f"/api/providers/{view['provider_id']}/models")
     assert r.status_code == 200 and r.json() == [{"id": "nomic-ai/nomic-embed-text-v1.5", "details": "local embedder"}]
+
+
+@pytest.mark.parametrize("log_line, says", [
+    ("2026-12-02T16:30:02Z ERROR download_artifacts: core/src/download.rs:40: Could not download model "
+     "artifacts: request error: error sending request for url (https://huggingface.co/api/models/x): "
+     "dns error: failed to lookup address information", "can't download the model from huggingface.co"),
+    ("Error: Could not download model artifacts\nCaused by: 404 Not Found", "doesn't have that model"),
+])
+async def test_a_download_that_cant_work_is_an_error_at_once(hq, docker, tei, log_line, says):
+    """No waiting out the 15 minutes when the log already says it can't download the model."""
+    tei.mode = "loading"
+    docker.log_text = TEI_STARTING + log_line + "\n"
+    await deploy(hq)
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "error" and says in view["error"], view["error"]
+    assert "agent-hq_default" in view["error"] or "model ID" in view["error"]
+    assert log_line.splitlines()[0][:40] in view["log_tail"]
+
+
+async def test_one_that_keeps_exiting_is_an_error_at_once(hq, docker, tei):
+    tei.mode = "loading"
+    await deploy(hq)
+    c = container(docker)
+    c["State"] = {"Status": "restarting", "ExitCode": 137}
+    c["RestartCount"] = 3
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "error" and "keeps stopping (exit code 137, restarted 3 times)" in view["error"]
+
+
+async def test_ready_but_out_of_reach_says_which_network(hq, docker, tei):
+    await deploy(hq)
+    docker.log_text = TEI_STARTING + "2026-12-02T16:31:00Z  INFO text_embeddings_router: router/src/lib.rs:1: Ready\n"
+    tei.stop()  # running and ready, but hq can't reach it (not on its network)
+    await asyncio.sleep(0.3)
+    await embedder.ensure()
+    view = (await hq.http.get("/api/embedder")).json()
+    assert view["status"] == "error" and "says it's ready, but Agent HQ can't reach it" in view["error"]
+    assert "agent-hq_default" in view["error"]
+
+
+async def test_a_proxy_for_the_download(hq, docker, tei, monkeypatch):
+    monkeypatch.setenv("AHQ_EMBEDDER_PROXY", "http://squid.home.arpa:3128")
+    reload_settings()
+    await deploy(hq)
+    env = container(docker)["body"]["Env"]
+    assert "HTTPS_PROXY=http://squid.home.arpa:3128" in env and "NO_PROXY=localhost,127.0.0.1" in env

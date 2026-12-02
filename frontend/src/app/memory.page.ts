@@ -85,59 +85,71 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
         <h3>Embeddings</h3>
         <p class="hint inline-hint">Used for meaning-based search. Without one, search uses keywords only.
           A small model such as nomic-embed-text runs fine on CPU.</p>
-        <hq-model-picker label="Embedding model" [providers]="embedProviders()" [optional]="true" noneLabel="None (keywords only)"
-          [(providerId)]="c.embedding_provider_id" [(modelName)]="c.embedding_model" />
-        <fieldset class="embedder"><legend>Local embedder</legend>
-          @if (emb(); as e) {
-            @if (!e.enabled) {
-              <p class="hint inline-hint">Run an embedding model on this server's CPU, in a container Agent HQ deploys,
-                checks and restarts for you. No Ollama or cloud provider needed.</p>
-              <label>Model <small>a Hugging Face model ID</small><input [(ngModel)]="embForm.model"></label>
-              <div class="inline">
-                <label>CPUs<input type="number" min="0.5" max="64" step="0.5" [(ngModel)]="embForm.cpus"></label>
-                <label>Memory (GB)<input type="number" min="1" max="64" [(ngModel)]="embForm.memory_gb"></label>
-              </div>
-              <label class="check"><input type="checkbox" [(ngModel)]="embForm.use_for_memory"> Use it for memory and knowledge once it's ready</label>
-              @if (!e.docker) {
-                <p class="hint inline-hint">Agent HQ has no Docker access, so it can't run it: start the
-                  <code>docker-proxy</code> service and set <code>AHQ_DOCKER_URL</code>.</p>
-              }
-              <div class="actions"><button (click)="deployEmbedder()" [disabled]="!e.docker || embBusy()">Deploy</button></div>
-            } @else {
-              <p><span class="pill" [class.done]="e.status === 'ready'"
-                  [class.failed]="e.status === 'error' || e.status === 'unhealthy'">{{ e.status }}</span>&nbsp;<code>{{ e.model }}</code>
-                @if (e.in_use) { &nbsp;<span class="pill">memory uses it</span> }</p>
-              @if (e.message) { <p class="hint inline-hint">{{ e.message }}</p> }
-              @if (e.error) { <p class="error">{{ e.error }}</p> }
-              @if (e.log_tail) { <details><summary>Its last log lines</summary><pre class="log">{{ e.log_tail }}</pre></details> }
-              <p class="hint inline-hint">
-                @if (e.dims) { {{ e.dims }} dimensions · {{ e.latency_ms }} ms per check · }
-                @if (e.ok_at) { last worked {{ e.ok_at | date:'MMM d, h:mm:ss a' }} } @else { hasn't passed a check yet }
-                @if (e.checked_at) { · checked {{ e.checked_at | date:'h:mm:ss a' }} }
-                · {{ e.cpus }} CPUs, {{ e.memory_gb }} GB</p>
-              <div class="actions">
-                <button class="ghost" (click)="embAct('check')" [disabled]="embBusy()">Check now</button>
-                <button class="ghost" (click)="embAct('restart')" [disabled]="embBusy()">Restart</button>
-                @if (e.status === 'ready' && !e.in_use) {
-                  <button class="ghost" (click)="embAct('use')" [disabled]="embBusy()">Use for memory</button>
-                }
-                <button class="ghost" (click)="editEmbedder = !editEmbedder">Settings</button>
-                <button class="danger" (click)="removeEmbedder()" [disabled]="embBusy()">Remove</button>
-              </div>
-              @if (editEmbedder) {
-                <label>Model<input [(ngModel)]="embForm.model"></label>
+        <label>Embedding model provider
+          <select [ngModel]="source()" (ngModelChange)="setSource($event)">
+            <option [ngValue]="null">None (keywords only)</option>
+            <option [ngValue]="LOCAL">Local embedder (runs on this server)</option>
+            @for (p of otherEmbedProviders(); track p.id) {
+              <option [ngValue]="p.id">{{ p.name }}{{ p.enabled ? '' : ' (disabled)' }}</option>
+            }
+            @if (missingProvider()) { <option [ngValue]="c.embedding_provider_id">A provider that no longer exists</option> }
+          </select></label>
+        @if (source() === LOCAL) {
+          <div class="embedder">
+            @if (emb(); as e) {
+              @if (!e.enabled) {
+                <p class="hint inline-hint">Agent HQ runs an embedding model on this server's CPU, in a container it
+                  deploys, checks and restarts for you. Memory switches to it once it's ready.</p>
+                <label>Model <small>a Hugging Face model ID</small><input [(ngModel)]="embForm.model"></label>
                 <div class="inline">
                   <label>CPUs<input type="number" min="0.5" max="64" step="0.5" [(ngModel)]="embForm.cpus"></label>
                   <label>Memory (GB)<input type="number" min="1" max="64" [(ngModel)]="embForm.memory_gb"></label>
                 </div>
-                <label class="check"><input type="checkbox" [(ngModel)]="embForm.use_for_memory"> Use it for memory and knowledge once it's ready</label>
-                <p class="hint inline-hint">Applying recreates its container. A model it already downloaded is kept.</p>
-                <div class="actions"><button (click)="deployEmbedder()" [disabled]="embBusy()">Apply</button></div>
+                @if (!e.docker) {
+                  <p class="hint inline-hint">Agent HQ has no Docker access, so it can't run it: start the
+                    <code>docker-proxy</code> service and set <code>AHQ_DOCKER_URL</code>.</p>
+                }
+                <div class="actions"><button (click)="deployEmbedder()" [disabled]="!e.docker || embBusy()">Deploy</button></div>
+              } @else {
+                <p><span class="pill" [class.done]="e.status === 'ready'"
+                    [class.failed]="e.status === 'error' || e.status === 'unhealthy'">{{ e.status }}</span>&nbsp;<code>{{ e.model }}</code>
+                  @if (e.in_use) { &nbsp;<span class="pill">memory uses it</span> }</p>
+                @if (e.message) { <p class="hint inline-hint">{{ e.message }}</p> }
+                @if (e.error) { <p class="error">{{ e.error }}</p> }
+                @if (e.log_tail) {
+                  <details [open]="e.status === 'error'"><summary>Its last log lines</summary><pre class="log">{{ e.log_tail }}</pre></details>
+                }
+                <p class="hint inline-hint">
+                  @if (e.dims) { {{ e.dims }} dimensions · {{ e.latency_ms }} ms per check · }
+                  @if (e.ok_at) { last worked {{ e.ok_at | date:'MMM d, h:mm:ss a' }} } @else { hasn't passed a check yet }
+                  @if (e.checked_at) { · checked {{ e.checked_at | date:'h:mm:ss a' }} }
+                  · {{ e.cpus }} CPUs, {{ e.memory_gb }} GB</p>
+                @if (e.status === 'ready' && !e.in_use) {
+                  <p class="hint inline-hint">Save settings to switch memory to it.</p>
+                }
+                <div class="actions">
+                  <button class="ghost" (click)="embAct('check')" [disabled]="embBusy()">Check now</button>
+                  <button class="ghost" (click)="embAct('restart')" [disabled]="embBusy()">Restart</button>
+                  <button class="ghost" (click)="editEmbedder = !editEmbedder">Settings</button>
+                  <button class="danger" (click)="removeEmbedder()" [disabled]="embBusy()">Remove</button>
+                </div>
+                @if (editEmbedder) {
+                  <label>Model<input [(ngModel)]="embForm.model"></label>
+                  <div class="inline">
+                    <label>CPUs<input type="number" min="0.5" max="64" step="0.5" [(ngModel)]="embForm.cpus"></label>
+                    <label>Memory (GB)<input type="number" min="1" max="64" [(ngModel)]="embForm.memory_gb"></label>
+                  </div>
+                  <p class="hint inline-hint">Applying recreates its container. A model it already downloaded is kept.</p>
+                  <div class="actions"><button (click)="deployEmbedder()" [disabled]="embBusy()">Apply</button></div>
+                }
               }
+              @if (embNotice()) { <p class="hint inline-hint">{{ embNotice() }}</p> }
             }
-            @if (embNotice()) { <p class="hint inline-hint">{{ embNotice() }}</p> }
-          }
-        </fieldset>
+          </div>
+        } @else if (source()) {
+          <hq-model-picker label="Embedding model" [providers]="embedProviders()" [optional]="true" [showProvider]="false"
+            [providerId]="c.embedding_provider_id" [(modelName)]="c.embedding_model" />
+        }
         <h3>Recall</h3>
         <div class="inline">
           <label>Memories per job<input type="number" min="0" max="20" [(ngModel)]="c.recall_count"></label>
@@ -183,6 +195,17 @@ export class MemoryPage implements OnInit, OnDestroy {
   scope = '';
   showRetired = false;
 
+  readonly LOCAL = '__local__';
+  /** What the provider dropdown shows: null (none), LOCAL, or another provider's id. */
+  source = signal<string | null>(null);
+  otherEmbedProviders = computed(() => {
+    const local = this.emb()?.provider_id;
+    return this.embedProviders().filter(p => p.id !== local && p.name !== 'Local embedder');
+  });
+  missingProvider = computed(() => {
+    const id = this.cfg()?.embedding_provider_id;
+    return !!id && this.source() === id && this.providers().length > 0 && !this.providers().some(p => p.id === id);
+  });
   emb = signal<Embedder | null>(null);
   embBusy = signal(false);
   embNotice = signal('');
@@ -195,7 +218,7 @@ export class MemoryPage implements OnInit, OnDestroy {
     this.load();
     this.api.agents().subscribe(a => this.agents.set(a));
     this.api.providers().subscribe(p => this.providers.set(p));
-    this.api.memorySettings().subscribe(c => this.cfg.set(c));
+    this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.syncSource(); });
     this.loadStats();
   }
 
@@ -209,14 +232,35 @@ export class MemoryPage implements OnInit, OnDestroy {
       error: () => this.emb.set(null),
     });
   }
+  /** Show the provider memory actually uses (the local embedder's as "Local embedder"). */
+  private syncSource() {
+    const id = this.cfg()?.embedding_provider_id ?? null, e = this.emb();
+    const local = (id && e?.provider_id && id === e.provider_id)
+      || (e?.enabled && e.use_for_memory);  // deployed for memory, and not ready yet
+    this.source.set(local ? this.LOCAL : id);
+  }
+  setSource(v: string | null) {
+    this.source.set(v);
+    const c = this.cfg()!, e = this.emb();
+    if (v === this.LOCAL) {
+      // Ready: Save switches memory to it. Not yet: memory switches when it's ready.
+      if (e?.enabled && e.status === 'ready' && e.provider_id) { c.embedding_provider_id = e.provider_id; c.embedding_model = e.model; }
+    } else if (v === null) {
+      c.embedding_provider_id = null; c.embedding_model = '';
+    } else if (v !== c.embedding_provider_id) {
+      c.embedding_provider_id = v; c.embedding_model = '';
+    }
+  }
+
   private showEmbedder(e: Embedder) {
     const was = this.emb();
     this.emb.set(e);
+    if (!was) this.syncSource();
     if (!was || !was.enabled) {
-      this.embForm = { model: e.model, cpus: e.cpus, memory_gb: e.memory_gb, use_for_memory: e.enabled ? e.use_for_memory : true };
+      this.embForm = { model: e.model, cpus: e.cpus, memory_gb: e.memory_gb, use_for_memory: true };
     }
     if (was && was.in_use !== e.in_use) {  // it switched memory over: show the new choice
-      this.api.memorySettings().subscribe(c => this.cfg.set(c));
+      this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.syncSource(); });
       this.api.providers().subscribe(p => this.providers.set(p));
       this.loadStats();
     }
@@ -308,6 +352,10 @@ export class MemoryPage implements OnInit, OnDestroy {
   }
 
   saveSettings() {
+    const e = this.emb(), c = this.cfg()!;
+    if (this.source() === this.LOCAL && e?.enabled && e.status === 'ready' && e.provider_id) {
+      c.embedding_provider_id = e.provider_id; c.embedding_model = e.model;
+    }
     this.api.saveMemorySettings(this.cfg()!).subscribe({
       next: c => { this.cfg.set(c); this.notice.set('Saved. A new embedding model re-embeds existing memories in the background.'); this.loadStats(); },
       error: e => this.notice.set(e.error?.detail ?? 'Save failed'),

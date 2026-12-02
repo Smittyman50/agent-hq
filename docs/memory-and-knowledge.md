@@ -40,29 +40,40 @@ Changing the embedding model re-embeds existing memories in the background.
 
 ### Local embeddings
 
-Memory doesn't have to depend on Ollama or a cloud provider. **Settings → Memory → Local embedder** deploys an embedding model on this server's CPU, in a container Agent HQ runs and looks after itself, the same way it runs desktops and workbenches (it needs the same Docker access: the `docker-proxy` service and `AHQ_DOCKER_URL`). No command line needed.
+Memory doesn't have to depend on Ollama or a cloud provider. On **Settings → Memory**, choose **Local embedder (runs on this server)** as the embedding model provider. Agent HQ then deploys an embedding model on this server's CPU, in a container it runs and looks after itself, the same way it runs desktops and workbenches. It needs the same Docker access: the `docker-proxy` service and `AHQ_DOCKER_URL`. No command line needed.
+
+The page only shows what applies to the provider you choose:
+- **None:** search uses keywords only, so there's nothing else to set.
+- **Local embedder:** its model, CPU and memory settings and its status.
+- **Any other provider:** that provider's embedding models.
 
 It's Hugging Face's [Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) serving `nomic-ai/nomic-embed-text-v1.5` by default. That model has 137M parameters, so it runs comfortably on CPU, and one copy serves hq and every worker.
 
-**Deploy** it with a model (any Hugging Face model TEI supports), a CPU and memory limit, and **Use it for memory and knowledge once it's ready** ticked. Agent HQ then:
+**Deploy** it with a model (any Hugging Face model TEI supports) and a CPU and memory limit. Agent HQ then:
 
 1. downloads the image (the x86 or ARM build, to suit the server);
 2. creates the container `ahq-embedder`, on the network hq and the workers share, as `embedder`. The model is downloaded once (about 550 MB for nomic) into the volume `ahq-embedder-models`;
 3. waits while it loads, showing **starting**, then checks it;
-4. adds it as the model provider **Local embedder** (OpenAI-compatible, `http://embedder/v1`). It's ticked by itself, so memory switches to it, and memories and knowledge documents are re-embedded in the background.
+4. adds it as the model provider **Local embedder** (OpenAI-compatible, `http://embedder/v1`) and switches memory to it. Memories and knowledge documents are re-embedded in the background.
 
 **Agent HQ keeps it working** while it's deployed. hq checks it every minute (`AHQ_EMBEDDER_CHECK_INTERVAL`), and every few seconds while it starts:
 
 - **The check is a real embedding.** Three texts must come back as finite vectors of the same size, with the two related texts closer to each other than to the unrelated one. So a server that answers but returns nonsense fails it too.
 - **It repairs what it can.** A missing container is created again, a stopped one is started, and one with old settings or an old image is recreated (the model is kept). One that fails three checks in a row is restarted.
-- **It shows what went wrong.** One that never works within 15 minutes of starting is marked **error**, with its last log lines on the page.
+- **It shows what it's doing.** The embedder doesn't open its port until it has downloaded and loaded its model, so while it starts, the page shows the latest line from its log (such as *Starting download*) along with its recent log lines.
+- **It reports a stuck start straight away** rather than after 15 minutes:
+  - it can't download the model (no DNS or internet from its Docker network, or a proxy is needed: set `AHQ_EMBEDDER_PROXY`);
+  - Hugging Face doesn't have that model;
+  - it keeps exiting;
+  - it says it's ready, but hq can't reach it (hq isn't on its network).
+
+  Anything else that hasn't worked 15 minutes after starting is marked **error** too.
 - **Other places report it.** `/api/system/status` reports its state.
 - **Deploys check it.** The [deploy script](auto-deploy.md) runs the same check after each deploy and fails the deploy if the embedder doesn't pass.
 
 **On the page** you can also:
 - **Check now**: run the check now instead of waiting;
 - **Restart** it;
-- **Use for memory**: switch memory to it later, if you deployed it without that ticked;
 - **Settings**: change the model or limits, which recreates the container;
 - **Remove** it, optionally deleting the downloaded model as well.
 

@@ -10,6 +10,7 @@ let nextId = 0;
   imports: [FormsModule],
   template: `
     <div class="inline model-row">
+      @if (showProvider()) {
       <label>{{ label() }} provider
         <select [ngModel]="providerId()" (ngModelChange)="setProvider($event)">
           @if (optional()) { <option [ngValue]="null">{{ noneLabel() }}</option> }
@@ -18,6 +19,7 @@ let nextId = 0;
           }
           @if (!optional()) { <option [ngValue]="null">Custom model spec (advanced)</option> }
         </select></label>
+      }
       <label>{{ label() }}
         @if (providerId()) {
           <small>{{ status() }} <a href="" (click)="$event.preventDefault(); load()">refresh</a></small>
@@ -49,6 +51,8 @@ export class ModelPicker {
   /** Optional pickers offer a "none" choice (e.g. no vision model). */
   optional = input(false);
   noneLabel = input('None');
+  /** False when the page has its own provider dropdown: then this is only the model field. */
+  showProvider = input(true);
   providerId = model<string | null>(null);
   modelName = model<string>('');
 

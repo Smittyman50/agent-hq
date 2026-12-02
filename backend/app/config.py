@@ -163,6 +163,8 @@ class Settings:
     embedder_image: str = field(default_factory=lambda: _env("EMBEDDER_IMAGE", ""))
     embedder_url: str = field(default_factory=lambda: _env("EMBEDDER_URL", "http://embedder").rstrip("/"))
     embedder_check_interval: float = field(default_factory=lambda: float(_env("EMBEDDER_CHECK_INTERVAL", "60")))
+    # An HTTP proxy the embedder downloads its model through, if your network needs one.
+    embedder_proxy: str = field(default_factory=lambda: _env("EMBEDDER_PROXY", ""))
     # A shared desktop is used by one conversation at a time. Another waits this long for
     # it (seconds), and a conversation keeps it this long after its last desktop call.
     desktop_lease_wait: float = field(default_factory=lambda: float(_env("DESKTOP_LEASE_WAIT", "600")))
