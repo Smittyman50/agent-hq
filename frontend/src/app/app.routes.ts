@@ -5,7 +5,6 @@ import { ToolsPage } from './tools.page';
 import { EventsPage } from './events.page';
 import { SystemPage } from './system.page';
 import { ModelsPage } from './models.page';
-import { MemoryPage } from './memory.page';
 import { SettingsLayout } from './settings';
 import { LearningPage } from './learning.page';
 import { EvalsPage } from './evals.page';
@@ -58,7 +57,7 @@ export const routes: Routes = [
       { path: 'models', component: ModelsPage },
       { path: 'subagents', component: SubagentsPage },
       { path: 'usage', redirectTo: '/reports/history' },  // moved to Reports
-      { path: 'memory', component: MemoryPage },
+      { path: 'memory', loadComponent: () => import('./memory.page').then(m => m.MemoryPage) },
       { path: 'skills', component: SkillsPage },
       { path: 'knowledge', component: KnowledgePage },
       { path: 'learning', component: LearningPage },

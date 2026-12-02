@@ -484,7 +484,7 @@ export type EmbedderStatus = 'off' | 'pulling' | 'starting' | 'ready' | 'unhealt
 export interface Embedder {
   enabled: boolean; model: string; cpus: number; memory_gb: number; use_for_memory: boolean;
   provider_id: string | null; status: EmbedderStatus; message: string; error: string | null;
-  image: string | null; dims: number | null; latency_ms: number | null; failures: number; log_tail: string;
+  image: string | null; dims: number | null; latency_ms: number | null; check_ms: number | null; failures: number; log_tail: string;
   checked_at: string | null; ok_at: string | null; started_at: string | null;
   docker: boolean; in_use: boolean; url: string;
 }
@@ -829,7 +829,9 @@ export class Api {
   memorySettings() { return this.http.get<MemorySettings>('/api/memory/settings'); }
   saveMemorySettings(s: MemorySettings) { return this.http.put<MemorySettings>('/api/memory/settings', s); }
   memoryStats() { return this.http.get<MemoryStats>('/api/memory/stats'); }
-  reembedMemories() { return this.http.post<{ embedded: number; reason?: string }>('/api/memory/reembed', {}); }
+  reembedMemories() {
+    return this.http.post<{ embedded: number; missing: number; total: number; model: string; reason?: string }>('/api/memory/reembed', {});
+  }
   embedder() { return this.http.get<Embedder>('/api/embedder'); }
   deployEmbedder(body: { model: string; cpus: number; memory_gb: number; use_for_memory: boolean }) {
     return this.http.post<Embedder>('/api/embedder', body);

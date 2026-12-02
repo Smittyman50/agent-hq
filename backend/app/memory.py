@@ -401,23 +401,29 @@ async def recall_for(agent: AgentDef, query: str, thread_id: str | None) -> str:
 
 
 async def reembed(batch: int = 32) -> dict:
-    """Embed every memory that has no embedding from the current model."""
+    """Embed every memory that has no embedding from the current model (memories already
+    embedded with it are left alone). Returns what it did, and what was already done:
+    {embedded, missing, total, model}, plus reason when some couldn't be embedded."""
     cfg = get_settings()
     if not cfg["embedding_model"] or not cfg["embedding_provider_id"]:
-        return {"embedded": 0, "reason": "no embedding model configured"}
+        return {"embedded": 0, "missing": 0, "total": 0, "model": "",
+                "reason": "no embedding model configured"}
     with db.session() as s:
-        todo = [m for m in s.exec(select(Memory)).all() if m.embedding_model != cfg["embedding_model"]
+        everything = s.exec(select(Memory)).all()
+        todo = [m for m in everything if m.embedding_model != cfg["embedding_model"]
                 or (not pgvector_enabled() and not m.embedding)]
-    done = 0
+    out: dict[str, Any] = {"embedded": 0, "missing": len(todo), "total": len(everything),
+                           "model": cfg["embedding_model"]}
     for i in range(0, len(todo), batch):
         chunk = todo[i:i + batch]
         got = await embed_texts([m.text for m in chunk], cfg=cfg)
         if not got:
+            out["reason"] = "the embedding model's provider is turned off or gone"
             break
         for m, v in zip(chunk, got[0]):
             _store_vector(m.id, v, got[1])
-            done += 1
-    return {"embedded": done}
+            out["embedded"] += 1
+    return out
 
 
 def _vectors(memories: list[Memory]) -> dict[str, list[float]]:

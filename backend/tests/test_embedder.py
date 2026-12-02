@@ -624,3 +624,21 @@ def test_log_messages_are_read_from_plain_and_json_lines():
     assert embedder._message(plain) == "Starting download"
     line = embedder._readable(_json_log("Args { model_id: \"x\", port: 80 }"))
     assert embedder._message(line) == "Args { model_id: \"x\", port: 80 }"
+
+
+async def test_threads_match_the_cpu_limit(hq, docker, tei):
+    """OpenMP and MKL count the host's cores, not the container's quota: told the quota instead,
+    they don't run more threads than they get CPU time for."""
+    await deploy(hq, cpus=4)
+    env = container(docker)["body"]["Env"]
+    for var in ("OMP_NUM_THREADS=4", "MKL_NUM_THREADS=4", "RAYON_NUM_THREADS=4", "TOKENIZATION_WORKERS=2"):
+        assert var in env, var
+    await deploy(hq, cpus=0.5)  # at least one thread, and a new setting recreates the container
+    env = container(docker)["body"]["Env"]
+    assert "OMP_NUM_THREADS=1" in env and "TOKENIZATION_WORKERS=1" in env
+    assert container(docker)["body"]["HostConfig"]["NanoCpus"] == 500_000_000
+
+
+async def test_the_embedding_is_timed_apart_from_the_whole_check(hq, docker, tei):
+    view = await ready(hq)
+    assert 0 <= view["latency_ms"] <= view["check_ms"]

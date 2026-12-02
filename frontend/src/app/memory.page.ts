@@ -77,7 +77,9 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
     <aside class="mem-side">
       <h2>Memory settings</h2>
       @if (stats(); as st) {
-        <p class="hint inline-hint">{{ st.active }} active · {{ st.retired }} retired · {{ st.embedded_with_current_model }} embedded
+        <p class="hint inline-hint">{{ st.active }} active · {{ st.retired }} retired ·
+          @if (cfg()?.embedding_model) { {{ st.embedded_with_current_model }} of {{ st.total }} embedded with the current model }
+          @else { keyword search only }
           · {{ st.pgvector ? 'Postgres + pgvector' : 'basic search (no pgvector)' }}</p>
       }
       @if (cfg(); as c) {
@@ -120,7 +122,8 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
                   <details [open]="e.status === 'error'"><summary>Its last log lines</summary><pre class="log">{{ e.log_tail }}</pre></details>
                 }
                 <p class="hint inline-hint">
-                  @if (e.dims) { {{ e.dims }} dimensions · {{ e.latency_ms }} ms per check · }
+                  @if (e.dims) { {{ e.dims }} dimensions · embeds in {{ e.latency_ms }} ms
+                    @if (e.check_ms) { (whole check {{ e.check_ms }} ms) } · }
                   @if (e.ok_at) { last worked {{ e.ok_at | date:'MMM d, h:mm:ss a' }} } @else { hasn't passed a check yet }
                   @if (e.checked_at) { · checked {{ e.checked_at | date:'h:mm:ss a' }} }
                   · {{ e.cpus }} CPUs, {{ e.memory_gb }} GB</p>
@@ -170,7 +173,8 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
         </div>
         <div class="actions">
           <button (click)="saveSettings()">Save settings</button>
-          <button class="ghost" (click)="reembed()">Re-embed all</button>
+          <button class="ghost" (click)="reembed()" [disabled]="!cfg()?.embedding_model"
+            title="Embed the memories that don't have an embedding from the current model yet. Ones that already do are left alone.">Embed missing</button>
           <button class="ghost" (click)="tidy()">Tidy up now</button>
         </div>
         @if (notice()) { <p class="hint">{{ notice() }}</p> }
@@ -196,6 +200,8 @@ export class MemoryPage implements OnInit, OnDestroy {
   showRetired = false;
 
   readonly LOCAL = '__local__';
+  /** The settings as last loaded or saved, to tell whether Save changed the embedding model. */
+  private savedCfg: MemorySettings | null = null;
   /** What the provider dropdown shows: null (none), LOCAL, or another provider's id. */
   source = signal<string | null>(null);
   otherEmbedProviders = computed(() => {
@@ -218,7 +224,7 @@ export class MemoryPage implements OnInit, OnDestroy {
     this.load();
     this.api.agents().subscribe(a => this.agents.set(a));
     this.api.providers().subscribe(p => this.providers.set(p));
-    this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.syncSource(); });
+    this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.savedCfg = { ...c }; this.syncSource(); });
     this.loadStats();
   }
 
@@ -260,7 +266,7 @@ export class MemoryPage implements OnInit, OnDestroy {
       this.embForm = { model: e.model, cpus: e.cpus, memory_gb: e.memory_gb, use_for_memory: true };
     }
     if (was && was.in_use !== e.in_use) {  // it switched memory over: show the new choice
-      this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.syncSource(); });
+      this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.savedCfg = { ...c }; this.syncSource(); });
       this.api.providers().subscribe(p => this.providers.set(p));
       this.loadStats();
     }
@@ -356,18 +362,39 @@ export class MemoryPage implements OnInit, OnDestroy {
     if (this.source() === this.LOCAL && e?.enabled && e.status === 'ready' && e.provider_id) {
       c.embedding_provider_id = e.provider_id; c.embedding_model = e.model;
     }
+    const before = this.embeddingKey(this.savedCfg);
     this.api.saveMemorySettings(this.cfg()!).subscribe({
-      next: c => { this.cfg.set(c); this.notice.set('Saved. A new embedding model re-embeds existing memories in the background.'); this.loadStats(); },
+      next: c => {
+        const changed = before !== this.embeddingKey(c);
+        this.cfg.set(c); this.savedCfg = { ...c };
+        this.notice.set(changed && c.embedding_model
+          ? `Saved. Memories and knowledge documents are being embedded with ${c.embedding_model} in the background.`
+          : changed ? 'Saved. Search now uses keywords only.' : 'Saved.');
+        this.loadStats();
+      },
       error: e => this.notice.set(e.error?.detail ?? 'Save failed'),
     });
   }
   reembed() {
-    this.notice.set('Re-embedding…');
+    this.notice.set('Embedding the memories that need it…');
     this.api.reembedMemories().subscribe({
-      next: r => { this.notice.set(r.reason ?? `Embedded ${r.embedded} memories.`); this.loadStats(); this.load(); },
-      error: e => this.notice.set(e.error?.detail ?? 'Re-embed failed'),
+      next: r => { this.notice.set(this.reembedMessage(r)); this.loadStats(); this.load(); },
+      error: e => this.notice.set(e.error?.detail ?? 'Embedding failed'),
     });
   }
+  private reembedMessage(r: { embedded: number; missing: number; total: number; model: string; reason?: string }) {
+    const n = (k: number, what = 'memory') => `${k} ${k === 1 ? what : what.replace(/y$/, 'ies')}`;
+    if (!r.model) return r.reason ?? 'There is no embedding model, so there is nothing to embed.';
+    if (r.missing === 0) {
+      return r.total ? `Nothing to do: ${r.total === 1 ? 'the 1 memory is' : `all ${r.total} memories are`} already embedded with ${r.model}.`
+        : 'There are no memories yet.';
+    }
+    if (r.embedded < r.missing) {
+      return `Embedded ${r.embedded} of the ${n(r.missing)} that needed it; the rest couldn't be (${r.reason ?? 'the embedding model failed'}).`;
+    }
+    return `Embedded ${n(r.embedded)} that didn't have an embedding from ${r.model}. All ${r.total} are now embedded with it.`;
+  }
+  private embeddingKey(c: MemorySettings | null) { return c ? `${c.embedding_provider_id ?? ''}|${c.embedding_model ?? ''}` : ''; }
   tidy() {
     this.notice.set('Tidying up…');
     this.api.tidyMemories().subscribe({

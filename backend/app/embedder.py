@@ -55,7 +55,7 @@ TEI = "ghcr.io/huggingface/text-embeddings-inference"
 IMAGES = {"amd64": f"{TEI}:cpu-1.9", "arm64": f"{TEI}:cpu-arm64-1.9"}
 
 MAX_BATCH_TOKENS = 2048  # see spec()
-SPEC_VERSION = 2         # bump when spec() changes, so running embedders are recreated
+SPEC_VERSION = 3         # bump when spec() changes, so running embedders are recreated
 STARTUP_GRACE = 900      # seconds a new container may take to download and load its model
 RESTART_AFTER = 3        # failed checks in a row before Agent HQ restarts a running embedder
 FAST_INTERVAL = 5.0      # seconds between checks while it's pulling or starting
@@ -78,7 +78,8 @@ STATE_DEFAULTS: dict[str, Any] = {
     "checked_at": None,
     "ok_at": None,
     "dims": None,
-    "latency_ms": None,
+    "latency_ms": None,         # the last check's embedding (three short texts), in ms
+    "check_ms": None,           # the whole last check, health call included
     "failures": 0,
     "log_tail": "",
 }
@@ -173,6 +174,11 @@ def spec_hash(image: str, cfg: dict[str, Any]) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
+def threads(cfg: dict[str, Any]) -> int:
+    """Whole CPUs it may use (at least one): its thread count."""
+    return max(1, int(float(cfg["cpus"])))
+
+
 def spec(image: str, cfg: dict[str, Any]) -> dict:
     net = settings.resource_network
     labels = {LABEL: "embedder"}
@@ -186,6 +192,12 @@ def spec(image: str, cfg: dict[str, Any]) -> dict:
                 # auto-truncate, this also caps an input at 2048 tokens (~8,000 characters), more
                 # than any memory or knowledge section, and warm-up fits in well under 1 GB.
                 f"MAX_BATCH_TOKENS={MAX_BATCH_TOKENS}",
+                # Threads to match the CPU limit. OpenMP and MKL size their pools from the
+                # host's cores, not the container's quota, so on a big host they run many more
+                # threads than the quota pays for and Docker keeps pausing them: slow, uneven
+                # embeddings. Tokenizing is cheap, so it gets at most two.
+                f"OMP_NUM_THREADS={threads(cfg)}", f"MKL_NUM_THREADS={threads(cfg)}",
+                f"RAYON_NUM_THREADS={threads(cfg)}", f"TOKENIZATION_WORKERS={min(2, threads(cfg))}",
                 "HUGGINGFACE_HUB_CACHE=/data",   # the model is downloaded once, into the volume
                 "PORT=80",
                 *([f"HTTPS_PROXY={settings.embedder_proxy}", f"HTTP_PROXY={settings.embedder_proxy}",
@@ -345,7 +357,8 @@ def _cos(a: list[float], b: list[float]) -> float:
 
 async def check(model: str | None = None) -> dict[str, Any]:
     """Embed three texts through the embedder's OpenAI-style API and make sure the answer
-    makes sense. Returns {dims, latency_ms}; raises CheckFailed with the reason."""
+    makes sense. Returns {dims, latency_ms, check_ms}: the embedding alone, and the whole
+    check (health call included). Raises CheckFailed with the reason."""
     model = model or get_config()["model"]
     base = base_url()
     started = time.monotonic()
@@ -354,7 +367,9 @@ async def check(model: str | None = None) -> dict[str, Any]:
             h = await c.get(f"{base}/health")
             if h.status_code != 200:
                 raise CheckFailed(f"not ready yet (health answered {h.status_code})")
+            embed_started = time.monotonic()
             r = await c.post(f"{base}/v1/embeddings", json={"model": model, "input": PROBE})
+            embed_ms = round((time.monotonic() - embed_started) * 1000)
     except httpx.HTTPError as e:
         raise CheckFailed(f"can't reach {base}: {e.__class__.__name__}: {e}".rstrip(": ")) from e
     if r.status_code != 200:
@@ -375,7 +390,8 @@ async def check(model: str | None = None) -> dict[str, Any]:
     if related <= unrelated:
         raise CheckFailed(f"the embeddings don't make sense: related texts scored {related:.2f}, "
                           f"unrelated ones {unrelated:.2f}")
-    return {"dims": dims.pop(), "latency_ms": round((time.monotonic() - started) * 1000)}
+    return {"dims": dims.pop(), "latency_ms": embed_ms,
+            "check_ms": round((time.monotonic() - started) * 1000)}
 
 
 # --------------------------------------------------------------------------- the provider
@@ -541,7 +557,7 @@ async def _check_and_record(d: resources.Docker, cfg: dict[str, Any]) -> dict[st
     if first:
         log.info("local embedder ready: %s, %d dimensions, %d ms", cfg["model"], got["dims"], got["latency_ms"])
     return set_state(status="ready", checked_at=now, ok_at=now, failures=0, error=None, log_tail="",
-                     dims=got["dims"], latency_ms=got["latency_ms"], message="")
+                     dims=got["dims"], latency_ms=got["latency_ms"], check_ms=got["check_ms"], message="")
 
 
 async def deploy(model: str, cpus: float, memory_gb: float, use_for_memory: bool) -> dict[str, Any]:
@@ -580,7 +596,7 @@ async def remove(d: resources.Docker | None = None, *, remove_model: bool = Fals
 def view(docker_enabled: bool) -> dict[str, Any]:
     cfg, st = get_config(), get_state()
     return {**{k: cfg[k] for k in ("enabled", "model", "cpus", "memory_gb", "use_for_memory", "provider_id")},
-            **{k: st[k] for k in ("status", "message", "error", "image", "dims", "latency_ms",
+            **{k: st[k] for k in ("status", "message", "error", "image", "dims", "latency_ms", "check_ms",
                                   "failures", "log_tail")},
             "checked_at": _iso(st["checked_at"]), "ok_at": _iso(st["ok_at"]),
             "started_at": _iso(st["started_at"]),
@@ -625,7 +641,8 @@ async def _cli_check(wait: float) -> int:
     while True:
         try:
             got = await check(cfg["model"])
-            print(f"local embedder: OK ({cfg['model']}, {got['dims']} dimensions, {got['latency_ms']} ms)")
+            print(f"local embedder: OK ({cfg['model']}, {got['dims']} dimensions, "
+                  f"embeds in {got['latency_ms']} ms)")
             return 0
         except CheckFailed as e:
             if time.monotonic() >= deadline:

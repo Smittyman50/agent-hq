@@ -33,7 +33,7 @@ On the **Settings → Memory** page you can:
 - turn automatic capture on or off;
 - set up the tidy-up.
 
-Changing the embedding model re-embeds existing memories in the background.
+Changing the embedding model re-embeds existing memories (and knowledge documents) in the background. **Embed missing** embeds any memory that still has no embedding from the current model and says how many were already done.
 
 - **On Postgres:** the infrastructure compose file uses the `pgvector/pgvector:pg17` image, and Agent HQ enables the extension, adds the vector column and creates the full-text index on startup.
 - **On SQLite (single-machine dev):** search runs in Python instead. It's fine for thousands of memories.
@@ -83,6 +83,7 @@ Removing it turns its provider off, so memory goes straight back to keyword sear
 Things to know:
 - **Keep the model's own name.** Agent HQ adds nomic's `search_query:` and `search_document:` prefixes (and the prefixes bge and mxbai models expect) based on the model name. Retrieval is noticeably worse without them.
 - **Vectors aren't interchangeable with Ollama's `nomic-embed-text`.** The model names differ, so switching between them re-embeds everything rather than mixing the two.
+- **Its threads match its CPU setting.** Its math libraries would otherwise size their thread pools from all of the host's cores and run far more threads than its CPU share pays for, and Docker keeps pausing them: embeddings then take seconds instead of milliseconds. The page shows how long the check's embedding takes, apart from the whole check.
 - **Long sections are cut at 2,048 tokens** (about 8,000 characters, more than a memory or a knowledge section), not refused. Without that cap, the embedder warms up with nomic's full 8,192-token input, which needs several GB and gets it killed on a 2 GB limit.
 - **Workers on other machines** can't reach `embedder` on this host's Docker network. Keep embedding on hq's host, or use an Ollama provider they can all reach.
 - **The first index of a large knowledge library takes a while on CPU.** After that, embedding a search or a new memory takes a few tens of milliseconds.

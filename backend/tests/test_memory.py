@@ -297,9 +297,22 @@ async def test_reembed_after_choosing_a_model(hq, embed_server):
     p = (await hq.http.post("/api/providers", json={"name": "O", "kind": "ollama", "base_url": embed_server})).json()
     await memory.reembed()  # nothing configured yet
     memory.save_settings({"embedding_provider_id": p["id"], "embedding_model": "nomic-embed-text"})
-    assert (await memory.reembed())["embedded"] == 3
+    assert await memory.reembed() == {"embedded": 3, "missing": 3, "total": 3, "model": "nomic-embed-text"}
     stats = (await hq.http.get("/api/memory/stats")).json()
     assert stats["embedded_with_current_model"] == 3
+    # Asked again, there's nothing left to do, and it says so rather than "embedded 0".
+    r = (await hq.http.post("/api/memory/reembed")).json()
+    assert r == {"embedded": 0, "missing": 0, "total": 3, "model": "nomic-embed-text"}
+
+
+async def test_reembed_says_why_it_stopped(hq, embed_server):
+    for t in SEED:
+        await remember(hq, t)
+    p = (await hq.http.post("/api/providers", json={"name": "O", "kind": "ollama", "base_url": embed_server})).json()
+    memory.save_settings({"embedding_provider_id": p["id"], "embedding_model": "nomic-embed-text"})
+    await hq.http.put(f"/api/providers/{p['id']}", json={**p, "enabled": False})
+    r = await memory.reembed()
+    assert (r["embedded"], r["missing"]) == (0, 3) and "turned off" in r["reason"]
 
 
 # --------------------------------------------------------------------------- Postgres + pgvector
