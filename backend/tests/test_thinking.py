@@ -131,6 +131,25 @@ async def test_support_hint(store, ollama_url):
     assert (await thinking.support(oa, ""))["supported"] is None
 
 
+async def test_openai_compatible_gets_reasoning_effort_whatever_the_model_name(store):
+    # PydanticAI only knows OpenAI's own reasoning models by name, so for a local model such
+    # as inkling on Basalt the unified setting would be dropped. The effort goes through as is.
+    oc = _provider(ProviderKind.openai_compatible, "http://basalt:8000/v1")
+    a = AgentDef(name="A", provider_id=oc, model="inkling", thinking="high")
+    assert await thinking.settings_for(a) == {"openai_reasoning_effort": "high"}
+    a.thinking = "off"
+    assert await thinking.settings_for(a) == {"openai_reasoning_effort": "none"}
+    a.thinking = "on"
+    assert await thinking.settings_for(a) == {"openai_reasoning_effort": "medium"}
+    a.thinking = "max"
+    assert await thinking.settings_for(a) == {"openai_reasoning_effort": "high"}
+    assert await thinking.settings_for(a, override="less") == {"openai_reasoning_effort": "low"}
+    a.thinking = ""
+    assert await thinking.settings_for(a) is None
+    hint = await thinking.support(oc, "inkling")
+    assert hint["supported"] is True and hint["levels"] is True
+
+
 # --------------------------------------------------------------------------- end to end
 
 

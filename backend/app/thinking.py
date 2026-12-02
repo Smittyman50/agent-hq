@@ -12,6 +12,13 @@ endpoint honours ("none" turns thinking off). It is only sent to Ollama models t
 report the "thinking" capability, so models that can't think aren't sent a setting they
 would reject.
 
+OpenAI-compatible servers (vLLM, Basalt, LM Studio, ...) get `openai_reasoning_effort`
+directly too. PydanticAI decides whether a model can think from its name, using OpenAI's
+own model list, so a local model such as inkling looks like it can't: the unified setting
+would be dropped without a word and the model would keep its default. Only the server
+knows what it serves, so the level the agent asks for is passed through and the server
+decides; one that doesn't know the parameter ignores it.
+
 Models that can't change how much they think keep their default, and say so in the UI.
 """
 
@@ -129,6 +136,9 @@ async def settings_for(agent: AgentDef, *, on_fallback: bool = False,
         if await ollama_thinks(p, model) is False:
             return None  # it can't think, and Ollama rejects thinking requests to such models
         return ModelSettings(extra_body={"reasoning_effort": OLLAMA_EFFORT[level]})
+    if p is not None and p.kind == ProviderKind.openai_compatible:
+        # openai_reasoning_effort is sent as is, whatever PydanticAI thinks of the model name
+        return ModelSettings(openai_reasoning_effort=OLLAMA_EFFORT[level])  # type: ignore[typeddict-item]
     return ModelSettings(thinking=level)
 
 
@@ -167,6 +177,11 @@ async def support(provider_id: str | None, model: str) -> dict[str, Any]:
                             "so Off gives it its lowest effort."}
         return {"supported": True, "levels": False,
                 "note": "Sent to Ollama as reasoning_effort."}
+    if p is not None and p.kind == ProviderKind.openai_compatible:
+        return {"supported": True, "levels": True,
+                "note": "Sent to the server as reasoning_effort (none, low, medium or high; "
+                        "Minimal asks for low, Extra high and Max for high). The server decides "
+                        "what it does with it: one that doesn't support it ignores it."}
     try:
         from .llm import build_model_for
 
