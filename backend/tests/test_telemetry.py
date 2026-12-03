@@ -270,3 +270,29 @@ async def test_each_next_action_is_a_trace_of_its_own(hq, monkeypatch):
     assert plan["steps"][0]["trace_id"] == format(steps[0].context.trace_id, "032x")
     monkeypatch.setenv("AHQ_NEXT_ACTIONS", "0")
     reload_settings()
+
+
+def test_a_goal_team_members_task_is_a_trace_of_its_own():
+    """Scarlett working an action Duke handed out: her own trace (Phoenix lists it), linked
+    to Duke's turn; a plain delegation still continues the trace that queued it."""
+    from types import SimpleNamespace
+
+    from opentelemetry import trace
+
+    tracer = trace.get_tracer("test")
+    with tracer.start_as_current_span("turn Duke") as lead:
+        queued_by = telemetry.current_traceparent()
+
+    def job(meta):
+        return SimpleNamespace(origin_thread_id="t1", assignee_agent_id="a1", id="j1", kind="task",
+                               pool="default", attempts=1, depth=1, task="research", meta=meta,
+                               trace_parent=queued_by)
+
+    with telemetry.job_span(job({"goal_action": "act1", "goal_id": "g1"}), "Scarlett", "w1") as span:
+        pass
+    assert span.parent is None and span.context.trace_id != lead.context.trace_id
+    assert [l.context.span_id for l in span.links] == [lead.context.span_id]
+    assert span.attributes["session.id"] == "t1" and span.attributes["agent_hq.agent"] == "Scarlett"
+    with telemetry.job_span(job({}), "Scout", "w1") as span:
+        pass
+    assert span.parent.span_id == lead.context.span_id and not span.links
