@@ -649,9 +649,10 @@ def has_fallback(agent: AgentDef) -> bool:
     return bool(agent.fallback_model)
 
 
-def limit_settings(agent: AgentDef, *, on_fallback: bool = False) -> dict[str, Any]:
+def limit_settings(agent: AgentDef, *, on_fallback: bool = False, timed: bool = False) -> dict[str, Any]:
     """The agent's guardrails as model settings. They apply to its main model only: the
-    fallback is what takes over when they trip."""
+    fallback is what takes over when they trip. `timed`: the model is a speed.TimedModel,
+    which enforces the fixed request time limit itself (after any provider slot is held)."""
     if on_fallback:
         return {}
     out: dict[str, Any] = {}
@@ -661,7 +662,7 @@ def limit_settings(agent: AgentDef, *, on_fallback: bool = False) -> dict[str, A
         # quietly send again (another 5 minutes on a local GPU, the same cut-off likely).
         # Make one attempt and let _run_agent retry knowing why: see CUT_OFF_NOTE.
         out["max_retries"] = 0
-    if agent.request_timeout_s and not agent.request_timeout_auto:
+    if agent.request_timeout_s and not agent.request_timeout_auto and not timed:
         # One deadline for the whole request, SDK retries included: a stuck local model
         # gets cut off once, not retried until three timeouts have passed. (Automatic:
         # speed.TimedModel sets each request's deadline from the model's measured speed.)
@@ -1914,10 +1915,11 @@ class Runtime:
             # Time the main model's requests: its speed is measured either way (and shows
             # on each request's trace span); with the Automatic time limit, each request
             # also gets the deadline that speed allows.
-            model = speed.TimedModel(model, redis=self.broker.r, provider_id=agent.provider_id,
-                                     model=agent.model, max_output_tokens=agent.max_output_tokens,
-                                     starting=agent.request_timeout_s,
-                                     enforce=bool(agent.request_timeout_auto))
+            model = speed.timed(model, redis=self.broker.r, provider_id=agent.provider_id,
+                                model=agent.model, max_output_tokens=agent.max_output_tokens,
+                                starting=agent.request_timeout_s,
+                                enforce=bool(agent.request_timeout_auto),
+                                fixed=None if agent.request_timeout_auto else agent.request_timeout_s)
         # Count each request as it finishes, for the Activity page (app/activity.py).
         model = activity.MeteredModel(model, redis=self.broker.r, agent_id=agent.id,
                                       agent_name=agent.name, fallback=on_fallback,
@@ -2048,7 +2050,7 @@ class Runtime:
                                             model_settings=(ModelSettings(**{
                                                 **(await thinking.settings_for(
                                                     agent, on_fallback=on_fallback, override=think) or {}),
-                                                **limit_settings(agent, on_fallback=on_fallback)}) or None),
+                                                **limit_settings(agent, on_fallback=on_fallback, timed=not on_fallback)}) or None),
                                             request_budget=budget, step=step)
                 start = resume if resume is not None else history
                 start = await self._fit_history(agent, pa_agent, start, window, text or "", deps)

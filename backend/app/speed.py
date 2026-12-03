@@ -124,9 +124,14 @@ class TimedModel(WrapperModel):
 
     def __init__(self, wrapped: Any, *, redis: Any, provider_id: str | None, model: str,
                  max_output_tokens: int | None, starting: float | None = None,
-                 enforce: bool = True) -> None:
+                 enforce: bool = True, fixed: float | None = None) -> None:
         super().__init__(wrapped)
         self.enforce = enforce  # False: measure only, no deadline of its own
+        # The agent's fixed request time limit, when it isn't Automatic. Enforced here
+        # rather than as PydanticAI's request_timeout, which runs around the whole model
+        # and so would also count time spent waiting for a provider slot (runtime puts the
+        # slot outside this model).
+        self.fixed = float(fixed) if fixed else None
         self.r, self.provider_id, self.model = redis, provider_id, model
         self.max_output_tokens, self.starting = max_output_tokens, starting
         self.speed: Speed | None = None
@@ -144,16 +149,20 @@ class TimedModel(WrapperModel):
         if self.speed is None:
             self.speed = await load(self.r, self.provider_id, self.model)
         prompt = self._prompt_estimate(messages)
-        limit = deadline(self.speed, prompt_tokens=prompt, max_output_tokens=self.max_output_tokens,
-                         starting=self.starting)
+        enforced = self.enforce or self.fixed is not None
+        if self.fixed is not None and not self.enforce:
+            limit, basis = self.fixed, "fixed"
+        else:
+            limit = deadline(self.speed, prompt_tokens=prompt,
+                             max_output_tokens=self.max_output_tokens, starting=self.starting)
+            basis = "measured" if self.speed.write_tps else "starting"
         span = trace.get_current_span()
-        if self.enforce:
+        if enforced:
             span.set_attribute("agent_hq.request.deadline_s", round(limit, 1))
-            span.set_attribute("agent_hq.request.deadline_basis",
-                               "measured" if self.speed.write_tps else "starting")
+            span.set_attribute("agent_hq.request.deadline_basis", basis)
         started = time.monotonic()
         try:
-            async with asyncio.timeout(limit if self.enforce else None) as cm:
+            async with asyncio.timeout(limit if enforced else None) as cm:
                 response = await self.wrapped.request(messages, model_settings, model_request_parameters)
         except TimeoutError:
             if cm.expired():
@@ -174,3 +183,14 @@ class TimedModel(WrapperModel):
         if self.speed.read_tps:
             span.set_attribute("agent_hq.model.read_tps", round(self.speed.read_tps, 1))
         return response
+
+
+def timed(wrapped: Any, /, **kw: Any) -> Any:
+    """`wrapped` in a TimedModel, with any provider slot kept outside it: waiting for
+    one's turn on a busy server doesn't use up the request's time limit (seen 2026-12-03:
+    two agents on one GPU timed each other out at 30 minutes)."""
+    from .slots import SlotLimitedModel
+
+    if isinstance(wrapped, SlotLimitedModel):
+        return SlotLimitedModel(TimedModel(wrapped.wrapped, **kw), wrapped.provider_id, wrapped.limit)
+    return TimedModel(wrapped, **kw)

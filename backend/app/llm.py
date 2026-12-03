@@ -11,7 +11,10 @@ import os
 from collections.abc import Callable
 
 import httpx
-from pydantic_ai.models import Model, infer_model
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters, infer_model
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
 
 from . import db
 from .models import AgentDef, ModelProvider, ProviderKind
@@ -51,11 +54,29 @@ def build_model_for(provider_id: str | None, model: str, who: str) -> Model:
     if not provider.enabled:
         raise ValueError(f"model provider '{provider.name}' is disabled")
     built = build_provider_model(provider, model)
+    if provider.kind == ProviderKind.openai_compatible:
+        built = StreamedRequests(built)
     if provider.max_concurrent and provider.max_concurrent > 0:
         from .slots import SlotLimitedModel
 
         return SlotLimitedModel(built, provider.id, provider.max_concurrent)
     return built
+
+
+class StreamedRequests(WrapperModel):
+    """Sends each request as a streamed one and hands back the whole answer, so a request
+    Agent HQ gives up on (a deadline, a stop) closes the stream and the server stops
+    generating. Local OpenAI-compatible servers (vLLM, llama.cpp, Basalt) abort a streamed
+    request when the client goes away; most keep working on a non-streamed one, holding
+    the GPU for an answer nobody reads (seen 2026-12-03: Gemma on Basalt, 30 minutes on)."""
+
+    async def request(self, messages: list[ModelMessage], model_settings: ModelSettings | None,
+                      model_request_parameters: ModelRequestParameters) -> ModelResponse:
+        async with self.wrapped.request_stream(messages, model_settings,
+                                               model_request_parameters) as stream:
+            async for _ in stream:
+                pass
+        return stream.get()
 
 
 def build_agent_model(agent: AgentDef) -> Model:
