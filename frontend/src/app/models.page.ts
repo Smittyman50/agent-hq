@@ -27,7 +27,7 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
       @for (p of providers(); track p.id) {
         <button class="row" [class.active]="draft()?.id === p.id" [class.muted]="!p.enabled" (click)="edit(p)">
           <span class="name">{{ p.name }} <span class="pill">{{ kindLabel(p.kind) }}</span></span>
-          <span class="sub">@if (p.max_concurrent) { {{ p.max_concurrent }} slot{{ p.max_concurrent === 1 ? '' : 's' }} · }{{ signedInKind(p.kind)
+          <span class="sub">@if (p.max_concurrent) { {{ p.max_concurrent }} slot{{ p.max_concurrent === 1 ? '' : 's' }} · }@if (p.one_model_at_a_time) { one model at a time · }{{ signedInKind(p.kind)
             ? (signIn(p)?.connected ? signIn(p)?.account || 'signed in' : 'not signed in')
             : (p.base_url || 'default endpoint') }}</span>
         </button>
@@ -66,6 +66,11 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
           <input name="slots" type="number" min="0" max="64" [(ngModel)]="d.max_concurrent"></label>
         <p class="hint inline-hint">Extra requests wait their turn. Set it to what this server's GPU can serve at once
           (often 1–2 for a single Ollama box) so sub-agents can't swamp it.</p>
+        <label class="check"><input type="checkbox" name="oneModel" [(ngModel)]="d.one_model_at_a_time">
+          One model at a time</label>
+        <p class="hint inline-hint">For a server that loads one model at once (a single GPU behind a model router).
+          The slots all go to the model that's running; a request for another model waits until that model's
+          requests are done instead of making the server switch back and forth.</p>
         @if (d.id && current()?.kind === 'chatgpt') {
           <div class="signin">
             @if (current()?.chatgpt?.connected) {
@@ -170,8 +175,9 @@ export class ModelsPage implements OnInit, OnDestroy {
     this.stopGrokPolling(); this.grokSignIn.set(null);
     this.current.set(p);
     this.draft.set(p ? { id: p.id, name: p.name, kind: p.kind, base_url: p.base_url, enabled: p.enabled, api_key: '',
-                         max_concurrent: p.max_concurrent ?? 0 }
-                     : { name: '', kind: 'ollama', base_url: '', enabled: true, api_key: '', max_concurrent: 0 });
+                         max_concurrent: p.max_concurrent ?? 0, one_model_at_a_time: !!p.one_model_at_a_time }
+                     : { name: '', kind: 'ollama', base_url: '', enabled: true, api_key: '', max_concurrent: 0,
+                         one_model_at_a_time: false });
   }
 
   save() {

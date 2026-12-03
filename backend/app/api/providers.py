@@ -30,6 +30,8 @@ class ProviderIn(BaseModel):
     api_key: str | None = None
     # Slots: most model requests at once across all workers (0 = no limit). None = keep.
     max_concurrent: int | None = None
+    # The server runs one model at a time: slots go to the running model. None = keep.
+    one_model_at_a_time: bool | None = None
     enabled: bool = True
 
 
@@ -40,6 +42,7 @@ class ProviderOut(BaseModel):
     base_url: str | None
     has_api_key: bool
     max_concurrent: int = 0
+    one_model_at_a_time: bool = False
     enabled: bool
     created_at: datetime
     # ChatGPT plan providers only: {connected, account, plan_usage, connected_at}
@@ -50,7 +53,8 @@ class ProviderOut(BaseModel):
 
 def out(p: ModelProvider) -> ProviderOut:
     return ProviderOut(id=p.id, name=p.name, kind=p.kind, base_url=p.base_url,
-                       has_api_key=bool(p.api_key), max_concurrent=p.max_concurrent or 0, enabled=p.enabled, created_at=p.created_at,
+                       has_api_key=bool(p.api_key), max_concurrent=p.max_concurrent or 0,
+                       one_model_at_a_time=bool(p.one_model_at_a_time), enabled=p.enabled, created_at=p.created_at,
                        chatgpt=chatgpt.status(p) if p.kind == ProviderKind.chatgpt else None,
                        grok=grok.status(p) if p.kind == ProviderKind.grok else None)
 
@@ -78,6 +82,8 @@ def _apply(p: ModelProvider, body: ProviderIn) -> None:
         p.api_key = body.api_key.strip() or None
     if body.max_concurrent is not None:
         p.max_concurrent = max(0, body.max_concurrent)
+    if body.one_model_at_a_time is not None:
+        p.one_model_at_a_time = body.one_model_at_a_time
     if p.kind in _SIGN_IN_KINDS:
         p.base_url, p.api_key = None, None  # signs in instead; fixed endpoint
     if p.oauth and (p.kind not in _SIGN_IN_KINDS or p.kind != previous_kind):

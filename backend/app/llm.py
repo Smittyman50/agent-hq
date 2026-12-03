@@ -56,10 +56,11 @@ def build_model_for(provider_id: str | None, model: str, who: str) -> Model:
     built = build_provider_model(provider, model)
     if provider.kind == ProviderKind.openai_compatible:
         built = StreamedRequests(built)
-    if provider.max_concurrent and provider.max_concurrent > 0:
+    if (provider.max_concurrent and provider.max_concurrent > 0) or provider.one_model_at_a_time:
         from .slots import SlotLimitedModel
 
-        return SlotLimitedModel(built, provider.id, provider.max_concurrent)
+        return SlotLimitedModel(built, provider.id, provider.max_concurrent or 0,
+                                model=model if provider.one_model_at_a_time else None)
     return built
 
 

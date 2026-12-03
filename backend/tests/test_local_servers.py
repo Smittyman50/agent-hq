@@ -53,7 +53,7 @@ async def test_a_fixed_limit_is_enforced_by_the_timed_model():
 
 async def test_waiting_for_a_slot_does_not_use_up_the_time_limit(monkeypatch):
     @contextlib.asynccontextmanager
-    async def busy_server(provider_id, limit, timeout=None):
+    async def busy_server(provider_id, limit, timeout=None, **kw):
         await asyncio.sleep(0.5)  # another agent's request holds the only slot
         yield
 
@@ -94,3 +94,87 @@ async def test_giving_up_closes_the_stream():
     with pytest.raises(ModelRequestTimeout):
         await Agent(m).run("go")
     assert log == ["open", "closed"]  # the server sees the client go away
+
+
+# --------------------------------------------------------------------------- one model at a time
+
+async def test_one_model_at_a_time_shares_the_slots_within_a_model(hq):
+    """Basalt on einstein: four slots, but only for the model that's loaded. Gemma's
+    requests run together; Inkling's wait until they're done, then run together."""
+    slots.use(hq.broker.r)
+    log: list[tuple[str, str]] = []
+    active: dict[str, int] = {"gemma": 0, "inkling": 0}
+    peak = {"gemma": 0, "inkling": 0}
+
+    async def job(model: str, delay: float = 0.0):
+        await asyncio.sleep(delay)
+        async with slots.slot("basalt", 4, model=model):
+            assert active["gemma" if model == "inkling" else "inkling"] == 0, "two models at once"
+            active[model] += 1
+            peak[model] = max(peak[model], active[model])
+            log.append(("start", model))
+            await asyncio.sleep(0.4)
+            active[model] -= 1
+
+    await asyncio.gather(job("gemma"), job("gemma"), job("inkling", 0.1), job("inkling", 0.1))
+    assert peak == {"gemma": 2, "inkling": 2}
+    assert [m for _, m in log] == ["gemma", "gemma", "inkling", "inkling"]
+    assert await slots.in_use("basalt") == 0
+
+
+async def test_a_waiting_model_isnt_kept_out_by_a_busy_one(hq):
+    """While Inkling waits, Gemma gets no new slots, even ones that are free."""
+    slots.use(hq.broker.r)
+    order: list[str] = []
+
+    async def job(model: str, delay: float, hold: float):
+        await asyncio.sleep(delay)
+        async with slots.slot("basalt2", 4, model=model):
+            order.append(model)
+            await asyncio.sleep(hold)
+
+    await asyncio.gather(job("gemma", 0.0, 0.6),    # running
+                         job("inkling", 0.1, 0.2),  # waits for it
+                         job("gemma", 0.3, 0.2))    # a free slot, but Inkling is waiting
+    assert order == ["gemma", "inkling", "gemma"]
+
+
+async def test_giving_up_while_waiting_stops_holding_the_running_model_back(hq):
+    slots.use(hq.broker.r)
+
+    async def holder():
+        async with slots.slot("basalt3", 4, model="gemma"):
+            await asyncio.sleep(0.8)
+
+    async def impatient():
+        await asyncio.sleep(0.1)
+        with pytest.raises(TimeoutError):
+            async with slots.slot("basalt3", 4, timeout=0.2, model="inkling"):
+                pass
+
+    async def another_gemma():
+        await asyncio.sleep(0.5)  # after the Inkling request gave up
+        async with asyncio.timeout(0.3):
+            async with slots.slot("basalt3", 4, model="gemma"):
+                pass
+
+    await asyncio.gather(holder(), impatient(), another_gemma())
+
+
+async def test_a_one_model_provider_wraps_its_models(hq):
+    from app.llm import build_model_for
+
+    p = (await hq.http.post("/api/providers", json={
+        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1",
+        "max_concurrent": 4, "one_model_at_a_time": True})).json()
+    assert p["one_model_at_a_time"] is True
+    m = build_model_for(p["id"], "gemma4", "test")
+    assert isinstance(m, slots.SlotLimitedModel) and m.limit == 4 and m.model == "gemma4"
+    assert isinstance(m.wrapped, StreamedRequests)
+    # The timed model goes inside the slot and keeps the model it's for.
+    t = speed.timed(m, redis=FakeRedis(), provider_id=p["id"], model="gemma4", max_output_tokens=None)
+    assert isinstance(t.wrapped, speed.TimedModel) and t.model == "gemma4"
+    # Updating without the field keeps it.
+    p = (await hq.http.put(f"/api/providers/{p['id']}", json={
+        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"})).json()
+    assert p["one_model_at_a_time"] is True

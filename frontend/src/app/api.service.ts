@@ -453,7 +453,7 @@ export interface GrokSignIn {
 
 export interface ProviderInfo {
   id: string; name: string; kind: ProviderKind; base_url: string | null;
-  has_api_key: boolean; max_concurrent: number; enabled: boolean; created_at: string;
+  has_api_key: boolean; max_concurrent: number; one_model_at_a_time: boolean; enabled: boolean; created_at: string;
   chatgpt: ChatGPTStatus | null;   // ChatGPT plan providers only
   grok: GrokStatus | null;         // Grok plan providers only
 }
@@ -461,7 +461,7 @@ export interface ProviderInfo {
 /** What the editor sends. api_key: undefined = keep, '' = clear, value = replace. */
 export interface ProviderIn {
   id?: string; name: string; kind: ProviderKind; base_url: string | null;
-  api_key?: string; max_concurrent: number; enabled: boolean;
+  api_key?: string; max_concurrent: number; one_model_at_a_time: boolean; enabled: boolean;
 }
 
 export interface ModelInfo { id: string; details: string; }
@@ -785,7 +785,7 @@ export class Api {
   clearProviderKey(p: ProviderInfo) {
     return this.http.put<ProviderInfo>(`/api/providers/${p.id}`,
       { name: p.name, kind: p.kind, base_url: p.base_url, enabled: p.enabled, api_key: '',
-        max_concurrent: p.max_concurrent });
+        max_concurrent: p.max_concurrent, one_model_at_a_time: p.one_model_at_a_time });
   }
   deleteProvider(id: string) { return this.http.delete(`/api/providers/${id}`); }
   providerModels(id: string) { return this.http.get<ModelInfo[]>(`/api/providers/${id}/models`); }

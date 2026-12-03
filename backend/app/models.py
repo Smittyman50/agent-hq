@@ -51,6 +51,10 @@ class ModelProvider(SQLModel, table=True):
     # worker (0 = no limit). Extra requests wait their turn. Use it to keep a GPU box from
     # being swamped when several agents and sub-agents run together.
     max_concurrent: int = 0
+    # The server loads one model at a time (one GPU, a model router): its slots all go to
+    # whichever model is running, and a request for another model waits until that model's
+    # requests are done (app/slots.py). Off: any mix of models shares the slots.
+    one_model_at_a_time: bool = False
     enabled: bool = True
     created_at: datetime = Field(default_factory=_now)
 

@@ -192,5 +192,6 @@ def timed(wrapped: Any, /, **kw: Any) -> Any:
     from .slots import SlotLimitedModel
 
     if isinstance(wrapped, SlotLimitedModel):
-        return SlotLimitedModel(TimedModel(wrapped.wrapped, **kw), wrapped.provider_id, wrapped.limit)
+        return SlotLimitedModel(TimedModel(wrapped.wrapped, **kw), wrapped.provider_id, wrapped.limit,
+                                model=wrapped.model)
     return TimedModel(wrapped, **kw)
