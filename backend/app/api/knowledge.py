@@ -65,6 +65,9 @@ class CollectionIn(BaseModel):
     description: str = ""
     agent_ids: list[str] = Field(default_factory=list)
     auto_recall: bool = True
+    # Your own material? None = decided from its sources (web pages and Git repos that aren't
+    # an Obsidian vault are outside content). Only your own collections are auto-recalled.
+    own_content: bool | None = None
     enabled: bool = True
     proposals: str = "off"  # off | all | chosen: which agents may suggest documents here
     proposer_agent_ids: list[str] = Field(default_factory=list)
@@ -80,7 +83,8 @@ def _collection_out(c: KnowledgeCollection) -> dict[str, Any]:
         docs = s.exec(select(func.count()).select_from(KnowledgeDoc).where(KnowledgeDoc.collection_id == c.id)).one()
         chunks = s.exec(select(func.count()).select_from(KnowledgeChunk).where(KnowledgeChunk.collection_id == c.id)).one()
         sources = s.exec(select(func.count()).select_from(KnowledgeSource).where(KnowledgeSource.collection_id == c.id)).one()
-    return {**c.model_dump(), "docs": docs, "chunks": chunks, "sources": sources}
+    return {**c.model_dump(), "docs": docs, "chunks": chunks, "sources": sources,
+            "own": knowledge.is_own(c.id)}
 
 
 @router.get("/api/knowledge/collections")

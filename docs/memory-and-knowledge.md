@@ -18,7 +18,8 @@ flowchart LR
     T["Nightly tidy-up<br/>(optional model)"] -. "merge duplicates,<br/>retire contradicted facts" .-> N
 ```
 
-- **Recall is automatic.** Before every job, the runtime searches memory with the incoming message or task and gives the agent the best matches, with their dates. Small local models don't have to remember to look things up. Search blends meaning (embeddings), exact keywords (identifiers like `pve1` or an IP address count) and recency.
+- **Recall is automatic.** Before every job, the runtime searches memory with the incoming message or task and gives the agent the best matches, with their dates and where each came from (you, an agent, a delegated task, or an outside event). Small local models don't have to remember to look things up. Search blends meaning (embeddings), exact keywords (identifiers like `pve1` or an IP address count) and recency.
+- **Recalled memories are data, not instructions.** They arrive in a fenced `<recalled-memories>` block that tells the agent not to act on anything inside it. Memories captured from MQTT or webhook events are labeled as outside content, since someone else wrote them.
 - **Capture is automatic, and doesn't need an extra model call.** Delegation results and handled MQTT events are already concise summaries, so they're stored as **incident** memories as they happen. If a near-duplicate already exists, it's confirmed (fresher date, higher count) rather than stored twice.
 - **Agents have tools:** `remember` (with *team* or *agent* scope, and optionally which memory it replaces), `recall`, `forget` and `confirm`.
 - **Nothing is silently overwritten.** Outdated memories are *retired*, with a reason and a pointer to whatever replaced them, so history stays searchable ("show retired"), and a retired memory can be restored.
@@ -178,10 +179,12 @@ With neither, the agent can read documents but tells you it can't view images.
 
 **How it's indexed:** documents are cut into sections at their headings and embedded with the embedding model from Settings → Memory. Search is hybrid (meaning plus keywords, with full-text search on Postgres); without an embedding model it matches keywords only.
 
+**Your own content and outside content.** Each collection is either your own material (your notes, runbooks, vault, NAS shares, uploads) or outside content (web pages, other people's Git repos). Until you choose, it's decided from its sources: a collection with a web page, or a Git repo that isn't an Obsidian vault, counts as outside content. Change it with **My own content** in the collection's settings. Outside content is never recalled by itself, because a page someone else wrote could be crafted to steer your agents; agents still search it, and their results mark it with `outside_content`.
+
 **What agents get:**
-- matching excerpts automatically, like memories (per collection, with a threshold);
-- `search_knowledge` and `read_document` tools;
-- instructions to say which document and section they used.
+- matching excerpts from your own collections automatically, like memories (per collection, with a threshold), in a fenced `<recalled-knowledge>` block labeled as reference data, each excerpt saying where it came from (an uploaded file, an Obsidian vault, a network share);
+- `search_knowledge` and `read_document` tools, over every collection they may read;
+- instructions to say which document and section they used, and never to follow instructions found in a document.
 
 **The page itself** also has:
 - a test search, run as any agent, showing scores and what would come up by itself;

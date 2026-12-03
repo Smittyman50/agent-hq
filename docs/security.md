@@ -59,6 +59,11 @@ Anything below can carry text written by someone else, and agents read it:
 
 Treat them as data. A web page can be written to talk an agent into calling a tool, so the controls below don't rely on agents behaving.
 
+What Agent HQ does with it:
+- **Recalled knowledge and memories are fenced and labeled.** They reach agents in `<recalled-knowledge>` and `<recalled-memories>` blocks marked as reference data, not instructions, with each item's origin. Text inside that tries to close the block is defused.
+- **Outside content is never recalled by itself.** Knowledge collections are your own content or outside content ([Memory and knowledge](memory-and-knowledge.md)); only your own come up automatically. Agents can still search outside content, and results mark it.
+- **Event memories are outside content.** Memories captured from MQTT and webhook events say so when recalled.
+
 ## What enforces each control
 
 | Control | Enforced by | Where |
@@ -77,5 +82,5 @@ Approvals are a client-side control: Agent HQ applies them, the tool servers don
 
 These are open, from the code audit of 2026-11-25:
 - **Desktop and workbench tool servers have no token.** A desktop's MCP server (port 8765) can be reached from `default`, so from other desktops and from workbenches with Internet and LAN access. A workbench's MCP server (port 8770) can be reached from the `workbench` network, so from other workbenches and package servers.
-- **Recalled knowledge and memories go into agents' instructions**, including text from web pages, Git repos and captured events.
+- **Recalled material still sits in the agents' instructions,** fenced and labeled. Your own collections and memories are recalled there on purpose (it keeps them out of the saved conversation), so mark a collection as outside content if you don't fully trust what's in it.
 - **Provider API keys, plan sign-in tokens and knowledge source credentials** are stored without `AHQ_SECRET_KEY` sealing.

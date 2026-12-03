@@ -598,6 +598,8 @@ export interface KnowledgeSettings { recall: boolean; recall_count: number; min_
 
 export interface KnowledgeCollection {
   id: string; name: string; description: string; agent_ids: string[]; auto_recall: boolean; enabled: boolean;
+  // own_content: what you set (null = decided from its sources); own: what applies now
+  own_content?: boolean | null; own?: boolean;
   proposals: 'off' | 'all' | 'chosen'; proposer_agent_ids: string[];
   docs?: number; chunks?: number; sources?: number;
 }

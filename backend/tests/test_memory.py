@@ -149,7 +149,7 @@ async def test_scopes(hq, embed_server):
 
 def mem_echo(messages, info: AgentInfo) -> ModelResponse:
     ins = _instructions(messages)
-    recalled = re.findall(r"^- \[\w+ · [\d-]+ · \w+ · \w+\] (.+)$", ins, re.M)
+    recalled = re.findall(r"^- \[\w+ · [\d-]+ · \w+ · \w+ · [^\]]+\] (.+)$", ins, re.M)
     has_tools = {"remember", "recall", "forget", "confirm"} <= {t.name for t in info.function_tools}
     return ModelResponse(parts=[TextPart(json.dumps({"recalled": recalled, "tools": has_tools}))])
 

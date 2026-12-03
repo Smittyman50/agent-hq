@@ -26,7 +26,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
         @if (!editing()) {
           <p class="muted small">
             Readable by: {{ c.agent_ids.length ? names(c.agent_ids) : 'every agent' }}
-            · {{ c.auto_recall ? 'excerpts come up by themselves' : 'search only' }}
+            · {{ c.own === false ? 'outside content, search only' : c.auto_recall ? 'your own, excerpts come up by themselves' : 'your own, search only' }}
             · agents may suggest documents: {{ c.proposals === 'all' ? 'any that can read it' : c.proposals === 'chosen' ? (names(c.proposer_agent_ids) || 'nobody chosen') : 'no' }}
             @if (!c.enabled) { · <strong>switched off</strong> }
           </p>
@@ -66,7 +66,14 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
               <p class="hint inline-hint">Agent Findings takes suggestions from every agent; it's where they go unless an
                 agent is asked to use another collection. Approved documents land in a “Suggested by agents” source.</p>
             </fieldset>
-            <label class="check"><input type="checkbox" name="crecall" [(ngModel)]="c.auto_recall">
+            <label class="check"><input type="checkbox" name="cown" [checked]="c.own !== false"
+              (change)="setOwn(c, $any($event.target).checked)">
+              My own content (my notes, runbooks, vault, shares)</label>
+            <p class="hint inline-hint">Untick for web pages and other people's repos. Agents still search outside
+              content, but it never comes up by itself and is marked as outside, so they treat it as data.
+              @if (c.own_content == null) { Decided from the sources until you change it. }</p>
+            <label class="check"><input type="checkbox" name="crecall" [(ngModel)]="c.auto_recall"
+              [disabled]="c.own === false">
               Excerpts come up by themselves (like memories); otherwise agents search when they need to</label>
             <label class="check"><input type="checkbox" name="cenabled" [(ngModel)]="c.enabled"> Switched on</label>
             <div class="actions">
@@ -427,6 +434,11 @@ export class KnowledgePage implements OnInit, OnDestroy {
   loadDocs() {
     const c = this.current();
     if (c) this.api.knowledgeDocs(c.id, this.docFilter).subscribe(r => { this.docs.set(r.docs); this.docTotal.set(r.total); });
+  }
+
+  setOwn(c: KnowledgeCollection, own: boolean) {
+    c.own_content = own;
+    c.own = own;
   }
 
   newCollection() {

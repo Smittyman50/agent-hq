@@ -408,6 +408,10 @@ class KnowledgeCollection(SQLModel, table=True):
     description: str = Field(default="", sa_column=Column(Text, default=""))
     agent_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     auto_recall: bool = True   # matching excerpts come up by themselves, like memories
+    # Your own material (your notes, runbooks, vault, shares)? Only your own collections come up
+    # by themselves; outside content (web pages, other people's repos) is searched when needed
+    # and marked as outside in results. None = decided from its sources (knowledge.is_own).
+    own_content: bool | None = None
     enabled: bool = True
     # Which agents may suggest documents for this collection (you approve each one):
     # "off", "all" (every agent that can read it) or "chosen" (proposer_agent_ids).

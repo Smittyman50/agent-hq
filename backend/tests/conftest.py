@@ -311,7 +311,7 @@ def reader(messages, info):
     tools = {t.name for t in info.function_tools}
     got = [r for r in _tool_returns(messages) if r.tool_name == "search_knowledge"]
     text = next((m.instructions for m in reversed(messages) if getattr(m, "instructions", None)), "") or ""
-    excerpts = "Excerpts from the knowledge library" in text
+    excerpts = "<recalled-knowledge>" in text
     if "search_knowledge" not in tools:
         return ModelResponse(parts=[TextPart(f"no library; excerpts={excerpts}")])
     if not got:
