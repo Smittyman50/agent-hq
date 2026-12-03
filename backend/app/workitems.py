@@ -607,8 +607,12 @@ def reserve_for_team(goal_id: str, action_id: str, *, actor: str,
             raise WorkError("you have no team for goals (team size 1, or no agents to delegate "
                             "to and sub-agents off)")
         acts = list(s.exec(select(WorkItem).where(WorkItem.parent_id == goal_id)).all())
-        if a.status != WorkStatus.backlog:
-            raise WorkError(f"'{a.title}' is {LABELS[a.status]}; only to-do actions can be assigned")
+        # The lead may hand over an action it started itself (in progress, no team member
+        # on it): it goes to the team member instead of being stuck with the lead.
+        handover = a.status == WorkStatus.in_progress and not a.job_id
+        if a.status != WorkStatus.backlog and not handover:
+            raise WorkError(f"'{a.title}' is {LABELS[a.status]}; only to-do actions, or ones "
+                            "you started yourself, can be assigned")
         waiting_on = unmet(a, acts)
         if waiting_on:
             raise WorkError(f"'{a.title}' comes after " + ", ".join(
@@ -626,6 +630,9 @@ def reserve_for_team(goal_id: str, action_id: str, *, actor: str,
         a.status, a.job_id, a.started_at = WorkStatus.in_progress, PENDING, _now()
         a.assignee_agent_id = member_id
         s.add(a)
+        if handover:
+            _log(s, goal_id, "action", f"Handed over (was started by the lead): {a.title}",
+                 actor, a.id)
         s.commit()
         s.refresh(a)
     return a
@@ -1364,7 +1371,8 @@ def goal_toolset(rt, team: bool = False, *, sub_agents: bool = True,
         action, use delegate_action instead.
 
         Args:
-            action_id: A to-do action with nothing unfinished in its after list.
+            action_id: A to-do action with nothing unfinished in its after list, or one
+                you started yourself and now want to hand over.
             role: Short role name for the sub-agent, e.g. "VLAN auditor".
             why_not_existing_agents: Why none of the existing agents should do this action
                 (required; a sub-agent that duplicates one of them is refused: delegate to
@@ -1414,7 +1422,8 @@ def goal_toolset(rt, team: bool = False, *, sub_agents: bool = True,
         one of your agents fits the action.
 
         Args:
-            action_id: A to-do action with nothing unfinished in its after list.
+            action_id: A to-do action with nothing unfinished in its after list, or one
+                you started yourself and now want to hand over.
             agent_name: Which of your agents should do it.
             instructions: How to do it, what to check, what to bring back.
         """

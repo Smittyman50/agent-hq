@@ -282,6 +282,26 @@ async def test_dependencies_and_team_slots(hq):
     assert _acts(g["id"])["First"].status == WorkStatus.backlog and not _acts(g["id"])["First"].job_id
 
 
+
+async def test_lead_can_hand_over_an_action_it_started(hq):
+    lead = await _lead(hq, goal_team_size=2)
+    g = await _goal(hq, lead["id"])
+    wi.pull(lead["id"])
+    a = wi.new_action(g["id"], "Research engines", actor="x")
+    b = wi.new_action(g["id"], "Inspect lab", actor="x")
+    wi.set_action(g["id"], a.id, WorkStatus.in_progress, actor="x")
+    got = wi.reserve_for_team(g["id"], a.id, actor="x")
+    assert got.status == WorkStatus.in_progress and got.job_id == wi.PENDING
+    assert any(e.text.startswith("Handed over") for e in wi.events(g["id"]))
+    # The lead is free to start another one of its own.
+    wi.set_action(g["id"], b.id, WorkStatus.in_progress, actor="x")
+    # An action a team member is already on can't be handed over again.
+    try:
+        wi.reserve_for_team(g["id"], a.id, actor="x")
+        raise AssertionError("re-assigned a team member's action")
+    except wi.WorkError as e:
+        assert "only to-do actions" in str(e)
+
 async def test_no_team_without_sub_agents(hq):
     agent = await hq.agent(name="Solo", model="fake:team-lead", goal_team_size=3)  # sub-agents off
     from app.runtime import load_agent
