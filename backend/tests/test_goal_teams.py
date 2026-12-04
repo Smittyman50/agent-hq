@@ -621,3 +621,13 @@ async def test_the_board_shows_team_work_in_each_members_lane(hq):
     assert (sub["lane_agent_id"], sub["member_kind"], sub["starting"]) == (lead["id"], "sub-agent", True)
     # Breaker takes no goals of his own but now has a lane for the work.
     assert breaker["id"] in {l["id"] for l in board["agents"]}
+    # Breaker hands his back: it's in his lane (shown in Done) and in Duke's, to re-plan.
+    wi.set_action(g["id"], a.id, WorkStatus.blocked, actor="you", result="couldn't reach it")
+    board = (await hq.http.get("/api/board")).json()
+    back = [(t["role"], t["lane_agent_id"]) for t in board["team_cards"] if t["title"] == "Research engines"]
+    assert sorted(back) == sorted([("member", breaker["id"]), ("lead", lead["id"])])
+    # Dropping the goal: what was finished stays in Done; nothing else is shown any more.
+    r = await hq.http.post(f"/api/work-items/{g['id']}/move", json={"status": "dropped"})
+    assert r.status_code == 200, r.text
+    board = (await hq.http.get("/api/board")).json()
+    assert [t["title"] for t in board["team_cards"]] == ["Inspect the lab"]

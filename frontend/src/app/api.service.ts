@@ -698,6 +698,9 @@ export interface BoardLane { id: string; name: string; goal_wip: number; wip_use
 export interface TeamCard {
   id: string; goal_id: string; goal_title: string; title: string;
   status: WorkStatus; starting: boolean; lane_agent_id: string | null;
+  /** member: in the member's lane. lead: an action the member handed back, in the lead's
+   *  lane until the lead re-plans it. */
+  role: 'member' | 'lead';
   lead_agent_id: string | null; lead_name: string | null;
   member: string; member_kind: 'agent' | 'sub-agent';
   started_at: string | null; finished_at: string | null;

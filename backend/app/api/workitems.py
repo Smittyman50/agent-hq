@@ -119,10 +119,15 @@ def board(agent_id: str | None = None, done_days: int = 14):
     agents = _agents()
     goals_by_id = {g.id: g for g in rows}
     # Being worked by a team member (a sub-agent has no assignee until it's created), or
-    # handed back or finished by one.
-    team = [a for a in acts if wi.on_team(a) or (
-        a.assignee_agent_id and (a.status == WorkStatus.blocked or (
-            a.status == WorkStatus.done and a.finished_at and wi.aware(a.finished_at) >= since)))]
+    # handed back or finished by one. Once the goal is done or dropped, only what a member
+    # finished: nothing is being worked or waiting on the lead any more (seen 2026-12-04:
+    # Mainframe's handed-back actions still in In progress hours after the goal was dropped).
+    closed = {g.id for g in rows if g.status in (WorkStatus.done, WorkStatus.dropped)}
+    team = [a for a in acts
+            if (a.status == WorkStatus.done and a.assignee_agent_id and a.finished_at
+                and wi.aware(a.finished_at) >= since)
+            or (a.parent_id not in closed
+                and (wi.on_team(a) or (a.assignee_agent_id and a.status == WorkStatus.blocked)))]
     members = _names(team)
     team_cards = []
     for a in team:
@@ -130,13 +135,21 @@ def board(agent_id: str | None = None, done_days: int = 14):
         m = members.get(a.assignee_agent_id)
         own_lane = m is not None and not m.is_subagent and m.id in agents
         lead = agents.get(g.owner_agent_id or "")
-        team_cards.append({
+        card = {
             "id": a.id, "goal_id": g.id, "goal_title": g.title, "title": a.title,
-            "status": a.status.value, "starting": a.job_id == wi.PENDING,
+            "status": a.status.value, "starting": a.job_id == wi.PENDING, "role": "member",
             "lane_agent_id": m.id if own_lane else g.owner_agent_id,
             "lead_agent_id": g.owner_agent_id, "lead_name": lead.name if lead else None,
-            "member": m.name if m else "a sub-agent", "member_kind": "agent" if own_lane else "sub-agent",
-            "started_at": _iso(a.started_at), "finished_at": _iso(a.finished_at)})
+            "member": m.name if m else "a sub-agent",
+            "member_kind": "agent" if own_lane else "sub-agent",
+            "started_at": _iso(a.started_at), "finished_at": _iso(a.finished_at)}
+        team_cards.append(card)
+        if a.status == WorkStatus.blocked:
+            # Handed back: the member is finished with it (its card is in its Done) and it's
+            # the lead's to re-plan, so it shows in the lead's lane too until the lead
+            # retries, reassigns or drops it.
+            team_cards.append({**card, "id": f"{a.id}:lead", "role": "lead",
+                               "lane_agent_id": g.owner_agent_id})
     on_team = {c["lane_agent_id"] for c in team_cards}
     lanes = [{"id": a.id, "name": a.name, "goal_wip": a.goal_wip, "wip_used": wi.wip_used(a.id),
               "enabled": a.enabled}

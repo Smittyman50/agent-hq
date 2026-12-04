@@ -14,6 +14,13 @@ const SHOWN_IN: Record<WorkStatus, WorkStatus> = {
   backlog: 'backlog', ready: 'ready', in_progress: 'in_progress', blocked: 'in_progress',
   waiting: 'waiting', review: 'review', done: 'done', dropped: 'done',
 };
+/** Team cards: a member is working it (In progress) or is finished with it, done or handed
+ *  back to the lead (Done). A handed-back one is the lead's to re-plan, so it also shows in
+ *  the lead's lane, In progress, until the lead retries, reassigns or drops it. */
+function teamColumn(t: TeamCard): WorkStatus | undefined {
+  if (t.role === 'lead') return 'in_progress';
+  return ({ in_progress: 'in_progress', blocked: 'done', done: 'done' } as Partial<Record<WorkStatus, WorkStatus>>)[t.status];
+}
 /** Where you may drop a card (Waiting and Review are the agent's). */
 const DROP_TARGETS: WorkStatus[] = ['backlog', 'ready', 'in_progress', 'done'];
 
@@ -89,15 +96,18 @@ function blankGoal(agentId = ''): GoalIn {
                   }
                   @for (t of teamCell(lane.id, c.status); track t.id) {
                     <button class="team-tile" [class.on]="selectedId() === t.goal_id" [class.blocked]="t.status === 'blocked'"
-                            [class.done]="t.status === 'done'" (click)="open(t.goal_id)"
+                            [class.replan]="t.role === 'lead'"
+                            [class.done]="t.status === 'done' || (t.status === 'blocked' && t.role === 'member')" (click)="open(t.goal_id)"
                             [title]="'Next action on ' + (t.lead_name ?? 'a lead') + '’s goal: ' + t.goal_title">
-                      <span class="tile-for"><span class="team-mark">⇉</span> {{ t.lead_name }} · {{ t.goal_title }}</span>
+                      <span class="tile-for">@if (t.role === 'lead') { <span class="team-mark">⇇</span> {{ t.goal_title }} }
+                        @else { <span class="team-mark">⇉</span> {{ t.lead_name }} · {{ t.goal_title }} }</span>
                       <span class="tile-title">{{ t.title }}</span>
                       <span class="tile-meta">
                         @if (t.member_kind === 'sub-agent') { <span class="pill sub">{{ t.member }}</span> }
                         @if (t.starting) { <span class="muted">starting…</span> }
                         @else if (t.status === 'in_progress') { <span class="muted">working · {{ since(t.started_at) }}</span> }
-                        @else if (t.status === 'blocked') { <span class="pill failed">back to {{ t.lead_name }}</span> }
+                        @else if (t.status === 'blocked' && t.role === 'lead') { <span class="pill you">handed back by {{ t.member }}: re-plan</span> }
+                        @else if (t.status === 'blocked') { <span class="pill failed">handed back to {{ t.lead_name }}</span> }
                         @else if (t.status === 'done') { <span class="muted">done</span> }
                       </span>
                     </button>
@@ -313,9 +323,9 @@ export class BoardPage implements OnInit, OnDestroy {
   cell(agentId: string, column: WorkStatus): Goal[] {
     return (this.board()?.goals ?? []).filter(g => g.owner_agent_id === agentId && SHOWN_IN[g.status] === column);
   }
-  /** Team cards in a lane and column: working and handed-back ones in In progress, finished ones in Done. */
+  /** Team cards in a lane and column: ones being worked in In progress; finished or handed-back ones in Done. */
   teamCell(agentId: string, column: WorkStatus): TeamCard[] {
-    return (this.board()?.team_cards ?? []).filter(t => t.lane_agent_id === agentId && SHOWN_IN[t.status] === column);
+    return (this.board()?.team_cards ?? []).filter(t => t.lane_agent_id === agentId && teamColumn(t) === column);
   }
   since(iso: string | null) {
     if (!iso) return '';
