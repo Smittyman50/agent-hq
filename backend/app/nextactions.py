@@ -131,6 +131,11 @@ def wants_plan(agent, job, prompt: str, *, replay: Any = None) -> bool:
         return False
     meta = job.meta or {}
     kind = getattr(job.kind, "value", job.kind)
+    if meta.get("goal_id"):
+        # Anything in a goal's conversation, or delegated from it: the goal's board is the
+        # plan, and work planned here as next actions would be invisible to it (seen
+        # 2026-12-04: "restart the goal" planned as next actions, delegated outside the board).
+        return False
     if kind == "turn":
         if meta.get("kind") in ("goal", "mqtt", "webhook") or meta.get("everyone"):
             return False

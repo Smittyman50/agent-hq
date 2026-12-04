@@ -1404,6 +1404,12 @@ class Runtime:
 
     async def _submit(self, job: Job) -> Job:
         job.trace_parent = job.trace_parent or current_traceparent()
+        if not (job.meta or {}).get("goal_id"):
+            # Work in a goal's conversation, or delegated from it, belongs to the goal:
+            # traced as the goal's (telemetry.job_span) and never planned as next actions.
+            g = workitems.goal_for_thread(job.origin_thread_id)
+            if g is not None:
+                job.meta = {**(job.meta or {}), "goal_id": g.id}
         with db.session() as s:
             s.add(job)
             s.commit()
@@ -3233,6 +3239,14 @@ class Runtime:
                 attachment_ids: Files from this conversation they need, e.g. ["att_ab12cd34ef56"].
             """
             me = load_agent(ctx.deps.agent_id)
+            goal = workitems.goal_for_thread(ctx.deps.thread_id) if ctx.deps.depth == 0 else None
+            if (goal is not None and goal.owner_agent_id == me.id and goal.status in workitems.ACTIVE
+                    and workitems.team_agents(me) and workitems.team_size(me) > 1):
+                # The goal's work goes on its board, so it's tracked, shown in the huddle and
+                # traced as the goal's: hand it out as a next action instead.
+                return {"status": "failed", "summary": "This conversation is your goal's: put the "
+                        "work on the board instead. Add it with add_action (or reuse an open "
+                        "action), then hand it to your agent with delegate_action."}
             target = find_delegate(me, agent_name)
             if target is None:
                 names = ", ".join(a.name for a in allowed_delegates(me)) or "nobody"

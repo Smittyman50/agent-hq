@@ -296,3 +296,22 @@ def test_a_goal_team_members_task_is_a_trace_of_its_own():
     with telemetry.job_span(job({}), "Scout", "w1") as span:
         pass
     assert span.parent.span_id == lead.context.span_id and not span.links
+
+
+def test_any_task_from_a_goal_is_its_own_trace_tagged_with_the_goal():
+    """Work delegated from a goal's conversation is the goal's: its own trace, linked to
+    the turn that handed it out, with agent_hq.goal_id on it (not a next-action trace)."""
+    from types import SimpleNamespace
+
+    from opentelemetry import trace
+
+    tracer = trace.get_tracer("test")
+    with tracer.start_as_current_span("turn Duke") as lead:
+        queued_by = telemetry.current_traceparent()
+    job = SimpleNamespace(origin_thread_id="t1", assignee_agent_id="a1", id="j2", kind="task",
+                          pool="default", attempts=1, depth=1, task="verify",
+                          meta={"goal_id": "g1"}, trace_parent=queued_by)
+    with telemetry.job_span(job, "Scarlett", "w1") as span:
+        pass
+    assert span.attributes["agent_hq.goal_id"] == "g1"
+    assert span.parent is None and [l.context.span_id for l in span.links] == [lead.context.span_id]

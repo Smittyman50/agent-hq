@@ -167,3 +167,33 @@ async def test_agent_turns_in_a_goal_huddle_use_the_goals_turn_limit(hq):
 async def test_an_ordinary_huddle_keeps_its_per_message_cap(hq):
     a = await hq.agent(name="Alpha", model="fake:team-lead")
     assert wi.huddle_turns_left((await hq.thread(a["id"]))["id"]) is None
+
+
+# --------------------------------------------------------------------------- goal work stays the goal's
+
+async def test_work_in_a_goal_conversation_is_tagged_and_never_planned(hq):
+    """Seen 2026-12-04: "restart the goal" in the goal's chat was planned as next actions and
+    its delegations ran outside the board, traced as next actions instead of the goal's."""
+    from app import nextactions
+
+    lead, _, _, g = await _setup(hq)
+    job = await hq.runtime.enqueue_turn(g.thread_id, "Restart the goal. My GPU is back up.")
+    assert job.meta["goal_id"] == g.id
+    assert nextactions.wants_plan(load_lead(lead), job, "Restart the goal. " * 20) is False
+    plain = await hq.runtime.enqueue_turn((await hq.thread(lead["id"]))["id"], "hello")
+    assert "goal_id" not in (plain.meta or {})
+
+
+def load_lead(lead):
+    from app.runtime import load_agent
+    return load_agent(lead["id"])
+
+
+async def test_the_lead_hands_goal_work_out_on_the_board_not_with_delegate(hq):
+    lead, breaker, _, g = await _setup(hq)
+    delegate = hq.runtime._delegation_toolset().tools["delegate"].function
+    ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=g.thread_id, agent_id=lead["id"], depth=0,
+                                               chain=[lead["id"]], job_id=None, cautious=False))
+    out = await delegate(ctx, "Breaker", "Verify Basalt", background=True)
+    assert out["status"] == "failed" and "delegate_action" in out["summary"]
+    assert not [j for j in hq.jobs() if j.kind == JobKind.task]

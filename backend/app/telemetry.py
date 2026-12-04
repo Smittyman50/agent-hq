@@ -13,8 +13,9 @@ Set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://perceptor:4318, OTLP over HTTP) and
   finishes instead of when the whole request does, which can be hours later. It links to
   the turn's trace and carries the same session.id, so the conversation's Phoenix session
   holds the turn and all its steps.
-* A goal team member's task (an action the lead handed out, app/workitems.py) is also a
-  trace of its own, linked to the lead's turn that handed it out. Inside the lead's trace
+* A goal team member's task (an action the lead handed out, app/workitems.py), or any task
+  delegated from a goal's conversation, is also a trace of its own, linked to the turn that
+  handed it out, and every job of a goal carries agent_hq.goal_id. Inside the lead's trace
   it hid under a turn span that had ended minutes or hours before, so Phoenix's trace list
   showed nothing for the team member (seen 2026-12-03: Scarlett's 30 minutes on a goal).
 * Every span inside a job carries session.id = the conversation ID (Phoenix groups
@@ -171,7 +172,13 @@ def job_span(job, agent_name: str, worker: str):
     }
     parent = extract({"traceparent": job.trace_parent}) if job.trace_parent else otel_context.Context()
     links: list[trace.Link] = []
-    if (job.meta or {}).get("goal_action"):
+    meta = job.meta or {}
+    if meta.get("goal_id"):
+        attrs["agent_hq.goal_id"] = meta["goal_id"]
+        if meta.get("goal_action"):
+            attrs["agent_hq.goal_action"] = meta["goal_action"]
+    kind_value = str(getattr(job.kind, "value", job.kind))
+    if meta.get("goal_action") or (meta.get("goal_id") and kind_value == "task"):
         queued_by = trace.get_current_span(parent).get_span_context()
         if queued_by.is_valid:
             links = [trace.Link(queued_by, {"agent_hq.link": "the lead's turn that handed out this action"})]
