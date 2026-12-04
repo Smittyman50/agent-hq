@@ -99,7 +99,9 @@ def _bad(e: Exception) -> HTTPException:
 @router.get("/api/board")
 def board(agent_id: str | None = None, done_days: int = 14):
     """Every goal on the board (done and dropped ones from the last `done_days` days),
-    with each agent's WIP limit and how much of it is used."""
+    with each agent's WIP limit and how much of it is used, and the team cards: each next
+    action a goal's lead handed to a team member, in that member's lane (a sub-agent's in
+    the lead's), so the board shows who is working what for whom."""
     since = datetime.now(timezone.utc) - timedelta(days=max(1, min(done_days, 365)))
     q = select(WorkItem).where(WorkItem.kind == wi.GOAL)
     if agent_id:
@@ -115,15 +117,37 @@ def board(agent_id: str | None = None, done_days: int = 14):
     for a in acts:
         by_goal.setdefault(a.parent_id, []).append(a)
     agents = _agents()
+    goals_by_id = {g.id: g for g in rows}
+    # Being worked by a team member (a sub-agent has no assignee until it's created), or
+    # handed back or finished by one.
+    team = [a for a in acts if wi.on_team(a) or (
+        a.assignee_agent_id and (a.status == WorkStatus.blocked or (
+            a.status == WorkStatus.done and a.finished_at and wi.aware(a.finished_at) >= since)))]
+    members = _names(team)
+    team_cards = []
+    for a in team:
+        g = goals_by_id[a.parent_id]
+        m = members.get(a.assignee_agent_id)
+        own_lane = m is not None and not m.is_subagent and m.id in agents
+        lead = agents.get(g.owner_agent_id or "")
+        team_cards.append({
+            "id": a.id, "goal_id": g.id, "goal_title": g.title, "title": a.title,
+            "status": a.status.value, "starting": a.job_id == wi.PENDING,
+            "lane_agent_id": m.id if own_lane else g.owner_agent_id,
+            "lead_agent_id": g.owner_agent_id, "lead_name": lead.name if lead else None,
+            "member": m.name if m else "a sub-agent", "member_kind": "agent" if own_lane else "sub-agent",
+            "started_at": _iso(a.started_at), "finished_at": _iso(a.finished_at)})
+    on_team = {c["lane_agent_id"] for c in team_cards}
     lanes = [{"id": a.id, "name": a.name, "goal_wip": a.goal_wip, "wip_used": wi.wip_used(a.id),
               "enabled": a.enabled}
              for a in sorted(agents.values(), key=lambda a: a.name.lower())
-             if a.goal_wip > 0 or any(g.owner_agent_id == a.id for g in rows)]
+             if a.goal_wip > 0 or any(g.owner_agent_id == a.id for g in rows) or a.id in on_team]
     return {"columns": [{"status": st.value, "label": wi.COLUMNS[st]} for st in (
                 WorkStatus.backlog, WorkStatus.ready, WorkStatus.in_progress, WorkStatus.waiting,
                 WorkStatus.review, WorkStatus.done)],
             "agents": lanes,
-            "goals": [_goal_out(g, agents, by_goal.get(g.id, [])) for g in rows]}
+            "goals": [_goal_out(g, agents, by_goal.get(g.id, [])) for g in rows],
+            "team_cards": team_cards}
 
 
 @router.get("/api/work-items/attention")

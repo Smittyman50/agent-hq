@@ -2,7 +2,7 @@ import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Api, Board, Goal, GoalDetail, GoalIn, GoalLimits, WorkStatus } from './api.service';
+import { Api, Board, Goal, GoalDetail, GoalIn, GoalLimits, TeamCard, WorkStatus } from './api.service';
 import { Avatar } from './avatar';
 import { GoalCard } from './goal-card';
 import { Icon } from './icon';
@@ -85,6 +85,21 @@ function blankGoal(agentId = ''): GoalIn {
                         @if (g.team_working) { <span class="pill team" [title]="g.team_working + ' team member(s) working'">team ×{{ g.team_working }}</span> }
                       </span>
                       @if (g.current_action) { <span class="tile-now">▸ {{ g.current_action }}</span> }
+                    </button>
+                  }
+                  @for (t of teamCell(lane.id, c.status); track t.id) {
+                    <button class="team-tile" [class.on]="selectedId() === t.goal_id" [class.blocked]="t.status === 'blocked'"
+                            [class.done]="t.status === 'done'" (click)="open(t.goal_id)"
+                            [title]="'Next action on ' + (t.lead_name ?? 'a lead') + '’s goal: ' + t.goal_title">
+                      <span class="tile-for"><span class="team-mark">⇉</span> {{ t.lead_name }} · {{ t.goal_title }}</span>
+                      <span class="tile-title">{{ t.title }}</span>
+                      <span class="tile-meta">
+                        @if (t.member_kind === 'sub-agent') { <span class="pill sub">{{ t.member }}</span> }
+                        @if (t.starting) { <span class="muted">starting…</span> }
+                        @else if (t.status === 'in_progress') { <span class="muted">working · {{ since(t.started_at) }}</span> }
+                        @else if (t.status === 'blocked') { <span class="pill failed">back to {{ t.lead_name }}</span> }
+                        @else if (t.status === 'done') { <span class="muted">done</span> }
+                      </span>
                     </button>
                   }
                 </div>
@@ -297,6 +312,15 @@ export class BoardPage implements OnInit, OnDestroy {
 
   cell(agentId: string, column: WorkStatus): Goal[] {
     return (this.board()?.goals ?? []).filter(g => g.owner_agent_id === agentId && SHOWN_IN[g.status] === column);
+  }
+  /** Team cards in a lane and column: working and handed-back ones in In progress, finished ones in Done. */
+  teamCell(agentId: string, column: WorkStatus): TeamCard[] {
+    return (this.board()?.team_cards ?? []).filter(t => t.lane_agent_id === agentId && SHOWN_IN[t.status] === column);
+  }
+  since(iso: string | null) {
+    if (!iso) return '';
+    const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
   }
   count(column: WorkStatus) {
     return (this.board()?.goals ?? []).filter(g => SHOWN_IN[g.status] === column

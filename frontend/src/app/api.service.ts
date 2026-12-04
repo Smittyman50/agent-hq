@@ -693,7 +693,17 @@ export interface GoalAction { id: string; title: string; details: string; status
 export interface GoalEvent { id: string; at: string; actor: string; kind: string; text: string; action_id: string | null; }
 export interface GoalDetail extends Goal { actions: GoalAction[]; events: GoalEvent[]; requests_used: number; default_limits: GoalLimits; }
 export interface BoardLane { id: string; name: string; goal_wip: number; wip_used: number; enabled: boolean; }
-export interface Board { columns: { status: WorkStatus; label: string }[]; agents: BoardLane[]; goals: Goal[]; }
+/** A next action a goal's lead handed to a team member, shown in that member's lane (a
+ *  sub-agent's in the lead's). Opening it opens the goal. */
+export interface TeamCard {
+  id: string; goal_id: string; goal_title: string; title: string;
+  status: WorkStatus; starting: boolean; lane_agent_id: string | null;
+  lead_agent_id: string | null; lead_name: string | null;
+  member: string; member_kind: 'agent' | 'sub-agent';
+  started_at: string | null; finished_at: string | null;
+}
+export interface Board { columns: { status: WorkStatus; label: string }[]; agents: BoardLane[]; goals: Goal[];
+  team_cards: TeamCard[]; }
 export interface GoalIn {
   title: string; agent_id: string; objective: string; done_criteria: string; status: 'backlog' | 'ready';
   priority: number; limits?: Partial<GoalLimits>; from_thread_id?: string | null; from_message_id?: string | null;

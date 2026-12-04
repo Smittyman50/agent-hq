@@ -585,3 +585,39 @@ async def test_a_duplicate_sub_agent_points_to_delegate_action(hq, monkeypatch):
     assert out["status"] == "refused" and "would duplicate Breaker" in out["summary"]
     assert "delegate_action" in out["summary"]
     assert _acts(g["id"])["Audit the switches"].status == WorkStatus.backlog
+
+
+async def test_the_board_shows_team_work_in_each_members_lane(hq):
+    """Duke hands Scarlett an action: a team card for it shows in Scarlett's lane (In
+    progress), tied to Duke's goal, even though she takes no goals herself; a sub-agent's
+    shows in Duke's lane; a finished one moves to Done."""
+    from app.runtime import load_agent
+
+    breaker, lifeline = await _crew(hq)
+    lead = await hq.agent(name="Duke", model="fake:agent-lead", goal_team_size=4,
+                          subagent_mode="allowed", subagent_limits=LIMITS,
+                          delegates=[breaker["id"], lifeline["id"]])
+    g = await _goal(hq, lead["id"])
+    wi.pull(lead["id"])
+    a = wi.new_action(g["id"], "Research engines", actor="x")
+    b = wi.new_action(g["id"], "Inspect the lab", actor="x")
+    c = wi.new_action(g["id"], "Write the notes", actor="x")
+    wi.reserve_for_team(g["id"], a.id, actor="Duke", member_id=breaker["id"])
+    wi.assigned(g["id"], a.id, load_agent(breaker["id"]), "job-1", actor="Duke")
+    wi.reserve_for_team(g["id"], b.id, actor="Duke", member_id=lifeline["id"])
+    wi.reserve_for_team(g["id"], c.id, actor="Duke")  # a sub-agent being set up
+    wi.set_action(g["id"], b.id, WorkStatus.done, actor="you", result="ok")
+
+    board = (await hq.http.get("/api/board")).json()
+    cards = {t["title"]: t for t in board["team_cards"]}
+    assert set(cards) == {"Research engines", "Inspect the lab", "Write the notes"}
+    r = cards["Research engines"]
+    assert (r["lane_agent_id"], r["status"], r["member"], r["member_kind"]) == \
+        (breaker["id"], "in_progress", "Breaker", "agent")
+    assert (r["goal_id"], r["goal_title"], r["lead_name"], r["starting"]) == (g["id"], g["title"], "Duke", False)
+    done = cards["Inspect the lab"]
+    assert (done["lane_agent_id"], done["status"]) == (lifeline["id"], "done")
+    sub = cards["Write the notes"]
+    assert (sub["lane_agent_id"], sub["member_kind"], sub["starting"]) == (lead["id"], "sub-agent", True)
+    # Breaker takes no goals of his own but now has a lane for the work.
+    assert breaker["id"] in {l["id"] for l in board["agents"]}
