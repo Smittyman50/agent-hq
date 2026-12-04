@@ -216,7 +216,9 @@ const EVERYONE = '__huddle__';
             <div class="msg {{ m.role }}" [id]="'msg-' + m.id">
               @if (m.role === 'agent') {
                 <div class="who"><hq-avatar [agent]="agentById(m.agent_id)" [size]="24" [active]="isActive(m.agent_id)" /> {{ agentName(m.agent_id) }}
-                  @if (m.meta?.['kind'] === 'huddle_finding') { <span class="muted finding-for">· findings for {{ m.meta?.['requester'] ?? 'the huddle' }}</span> }</div>
+                  @if (m.meta?.['kind'] === 'huddle_finding') { <span class="muted finding-for">· findings for {{ m.meta?.['requester'] ?? 'the huddle' }}</span> }
+                  @else if (m.meta?.['kind'] === 'goal_handoff') { <span class="muted finding-for">· hands an action to {{ m.meta?.['assignee'] }}</span> }
+                  @else if (m.meta?.['kind'] === 'huddle_question') { <span class="muted finding-for">· asks {{ m.meta?.['asked'] === 'user' ? 'you' : m.meta?.['asked'] }}, waiting for the answer</span> }</div>
               } @else if (m.role === 'event') { <div class="who">activity</div> }
               @if (m.role === 'agent') {
                 <div class="body rich"><hq-md [text]="m.content" /></div>

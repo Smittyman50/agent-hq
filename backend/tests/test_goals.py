@@ -85,9 +85,10 @@ def delegator(messages, info):
 
     prompt = _last_prompt(messages)
     name, _ = _last_tool(messages)
-    if prompt.startswith("[Background job"):
+    # In the goal's huddle a turn's prompt starts with what the others said (the catch-up).
+    if "[Background job" in prompt:
         return ModelResponse(parts=[TextPart("The teammate reported back.")])
-    if not prompt.startswith("[Goal turn"):
+    if "[Goal turn" not in prompt:
         return ModelResponse(parts=[TextPart("chat")])
     delegated = any(p.part_kind == "tool-call" and p.tool_name == "delegate"
                     for m in messages for p in getattr(m, "parts", []))

@@ -279,6 +279,12 @@ def roster_note(agent: AgentDef, thread: Thread) -> str:
             "under its own name.")
 
 
+# Messages an agent posts outside a turn of its own in the conversation (from a task, or
+# a tool call mid-turn): they aren't in its model history of the huddle, so they don't
+# mark where it last spoke, and it's shown them in its catch-up.
+SIDE_POSTS = ("huddle_finding", "huddle_question", "goal_handoff")
+
+
 def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = None,
              budget_chars: int = 12000) -> str:
     """What was said in the huddle since this agent last spoke, as plain text for the start
@@ -291,7 +297,7 @@ def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = 
         mine = next((m.created_at for m in s.exec(select(Message).where(
             Message.thread_id == thread.id, Message.role == Role.agent,
             Message.agent_id == agent_id).order_by(Message.created_at.desc())).all()
-            if (m.meta or {}).get("kind") != "huddle_finding"), None)
+            if (m.meta or {}).get("kind") not in SIDE_POSTS), None)
         q = select(Message).where(Message.thread_id == thread.id,
                                   Message.role.in_([Role.user, Role.agent]))
         if mine is not None:
@@ -301,12 +307,14 @@ def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = 
     for m in rows:
         if m.id == exclude_message_id:
             continue
-        finding = (m.meta or {}).get("kind") == "huddle_finding"
-        if m.role == Role.agent and m.agent_id == agent_id and not finding:
+        kind = (m.meta or {}).get("kind")
+        if m.role == Role.agent and m.agent_id == agent_id and kind not in SIDE_POSTS:
             continue
         if m.role == Role.agent and m.agent_id == agent_id:
-            who = ("You (findings you posted from a task "
-                   f"{(m.meta or {}).get('requester') or 'another agent'} delegated to you)")
+            who = {"huddle_question": "You (a question you asked while working an action)",
+                   "goal_handoff": "You (handing out an action)"}.get(kind) or (
+                "You (findings you posted from a task "
+                f"{(m.meta or {}).get('requester') or 'another agent'} delegated to you)")
         else:
             who = "The user" if m.role == Role.user else names.get(m.agent_id or "", "An agent")
         text = (m.content or "").strip()

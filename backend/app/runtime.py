@@ -1341,19 +1341,38 @@ class Runtime:
         asked = [x for x in meta.get("asked") or [] if huddles.is_member(thread, x[0])]
         root = meta.get("root") or meta.get("message_id") or job.id
         if reply:
-            limit = int(context.get_settings().get("huddle_agent_turns", 3))
+            # A goal's huddle: agents talk to each other for the goal's whole life, so the
+            # cap is what's left of the goal's turn limit (each such turn counts toward it),
+            # not the per-message huddle_agent_turns meant for chats with you.
+            goal_left = workitems.huddle_turns_left(thread.id)
+            limit = goal_left if goal_left is not None else int(
+                context.get_settings().get("huddle_agent_turns", 3))
             here = [a for a in huddles.candidates() if huddles.is_member(thread, a.id)]
             pending = set(then) | {x[0] for x in asked}
             # @mentions, and members it spoke to by name at the end ("Duke, your view?")
             said = huddles.mentions(reply, here)
             said += [a for a in huddles.addressed(reply, here) if a not in said]
             new = [a for a in said if a != job.assignee_agent_id and a not in pending]
+            if meta.get("asked_by"):
+                # Answering a team member's ask_huddle question: its task is waiting for
+                # this reply and picks it up; mentioning it isn't a turn of its own.
+                new = [a for a in new if _agent_name(a) != meta["asked_by"]]
             # The cap is shared by every turn that follows one message of yours, including
             # agents answering an @huddle at the same time (reserved atomically in Valkey).
-            room = await self.broker.reserve_turns(root, len(new), limit)
+            if goal_left is not None:
+                room = min(len(new), goal_left)
+                workitems.count_huddle_turns(thread.id, room)
+            else:
+                room = await self.broker.reserve_turns(root, len(new), limit)
             me = _agent_name(job.assignee_agent_id)
             asked += [[a, me] for a in new[:room]]
-            if new[room:]:
+            if new[room:] and goal_left is not None:
+                await self.save_message(
+                    thread.id, Role.event,
+                    f"{me} mentioned " + ", ".join(_agent_name(a) or "?" for a in new[room:])
+                    + " but the goal has used its turn limit, so they weren't asked. Raise the "
+                    "goal's turn limit to let the team carry on.", kind="huddle_limit")
+            elif new[room:]:
                 await self.save_message(
                     thread.id, Role.event,
                     f"{me} mentioned " + ", ".join(_agent_name(a) or "?" for a in new[room:])
@@ -1719,7 +1738,8 @@ class Runtime:
             finished_at=_now().isoformat())
         if updated:
             await att.link_outputs(self, job.id, message_id)  # files the assignee made
-        if not updated:  # a job queued before this version: no message yet
+        goal_huddle = bool((job.meta or {}).get("goal_huddle"))
+        if not updated and not goal_huddle:  # a job queued before this version: no message yet
             await self.save_message(
                 job.origin_thread_id, Role.event, text,
                 agent_id=assignee.id, kind="delegation_result", job_id=job.id,
@@ -1729,7 +1749,7 @@ class Runtime:
                 requester=requester.name if requester else None, assignee=assignee.name,
                 background=job.background, depth=job.depth,
                 started_at=job.created_at.isoformat() if job.created_at else None)
-        if (job.meta or {}).get("huddle") and not team:
+        if (job.meta or {}).get("huddle") and (goal_huddle or not team):
             await self._post_finding(job, assignee, result)
         await self._capture_delegation(job, assignee, result)
         if assignee.is_subagent:
@@ -1776,6 +1796,8 @@ class Runtime:
             body = "I couldn't finish this. " + body
         elif result.status == "partial":
             body = "I got partway. " + body
+        if (job.meta or {}).get("goal_huddle") and requester is not None:
+            body = f"@{requester.name} " + body  # a goal action's result, to its lead
         await self.save_message(job.origin_thread_id, Role.agent, body, agent_id=assignee.id,
                                 job_id=job.id, kind="huddle_finding", status=result.status,
                                 requester_id=requester.id if requester else None,
@@ -1888,6 +1910,10 @@ class Runtime:
         if mode != SubagentMode.off:
             instructions.append(subagent_rules(agent, mode))
             toolsets.append((self._subagent_toolset(mode), None))
+        if as_worker and thread_id and workitems.goal_huddle(thread_id) is not None:
+            # A team member working one of the goal's actions: it can ask in the huddle.
+            instructions.append(workitems.ASK_RULES)
+            toolsets.append((workitems.ask_toolset(self), None))
         if not as_worker and not step and thread_id:
             goal = workitems.goal_for_thread(thread_id)
             if goal is not None and goal.owner_agent_id == agent.id:
@@ -3709,6 +3735,21 @@ class Runtime:
             assignee_agent_id=target.id, parent_job_id=getattr(deps, "job_id", None), task=task,
             background=True, depth=depth, chain=[*chain, target.id], pool=target.pool,
             meta={**extra_meta, **({"cautious": True} if getattr(deps, "cautious", False) else {})})
+        if workitems.goal_huddle(deps.thread_id) is not None:
+            # The goal's huddle: the hand-off is the lead's message to the member, who joins
+            # and later posts its result there itself; no delegation card.
+            try:
+                thread, joined = huddles.add_member(deps.thread_id, target.id)
+                if joined:
+                    await self.member_joined(thread, target.id)
+            except huddles.HuddleError:
+                pass
+            await self.save_message(deps.thread_id, Role.agent, f"@{target.name} {shown}",
+                                    agent_id=me.id, kind="goal_handoff", job_id=job.id,
+                                    assignee=target.name, **{k: v for k, v in extra_meta.items()
+                                                             if k in ("goal_id", "goal_action")})
+            job.meta = {**(job.meta or {}), "huddle": True, "goal_huddle": True}
+            return await self._submit(job)
         msg = await self.save_message(
             deps.thread_id, Role.event, f"{me.name} → {target.name}: {shown}",
             agent_id=target.id, kind="delegation_result", job_id=job.id, status="queued",

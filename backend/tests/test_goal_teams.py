@@ -477,9 +477,15 @@ async def test_existing_agents_work_actions_in_parallel(hq):
     assert all(j.kind == JobKind.task and j.background and j.requester_agent_id == lead["id"] for j in jobs)
     core_job = next(j for j in jobs if j.assignee_agent_id == breaker["id"])
     assert "Your action: Audit core switch" in core_job.task and "Use SNMP." in core_job.task
-    # The conversation shows the hand-over as a delegation card with the short version.
-    cards = [m for m in hq.messages(_g(g["id"]).thread_id) if (m.meta or {}).get("kind") == "delegation_result"]
-    assert any((m.meta or {}).get("task") == "Audit core switch\n\nUse SNMP." for m in cards)
+    # The goal's huddle shows the hand-over as the lead's message to Breaker, who joined it;
+    # no delegation card.
+    thread_id = _g(g["id"]).thread_id
+    said = hq.messages(thread_id)
+    handoffs = [m for m in said if (m.meta or {}).get("kind") == "goal_handoff"]
+    assert any(m.content == "@Breaker Audit core switch\n\nUse SNMP." and m.agent_id == lead["id"]
+               for m in handoffs)
+    assert not [m for m in said if (m.meta or {}).get("kind") == "delegation_result"]
+    assert any(m.content == "Breaker joined the huddle." for m in said)
     # Results land, the lead finishes the notes and claims done; no report turns.
     await run_until(hq, lambda: _g(g["id"]).status == WorkStatus.review)
     acts = _acts(g["id"])
@@ -491,6 +497,11 @@ async def test_existing_agents_work_actions_in_parallel(hq):
     assert any(e.text == "Assigned to Breaker: Audit core switch" for e in wi.events(g["id"]))
     reports = [j for j in hq.jobs() if j.kind == JobKind.turn and (j.meta or {}).get("report_for")]
     assert reports == []
+    # Each member posted its result in the huddle under its own name, to the lead.
+    findings = [m for m in hq.messages(thread_id) if (m.meta or {}).get("kind") == "huddle_finding"]
+    assert {m.agent_id for m in findings} == {breaker["id"], lifeline["id"]}
+    assert all(m.content.startswith("@Mainframe found 3 VLANs") for m in findings)
+    assert not [m for m in hq.messages(thread_id) if (m.meta or {}).get("kind") == "delegation_result"]
     d = (await hq.http.get(f"/api/work-items/{g['id']}")).json()
     by_title = {a["title"]: a for a in d["actions"]}
     assert by_title["Audit core switch"]["assignee"] == "Breaker"

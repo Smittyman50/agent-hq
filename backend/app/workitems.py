@@ -341,14 +341,62 @@ def update_goal(goal_id: str, data: dict[str, Any], *, actor: str = "you") -> Wo
 
 
 def _ensure_thread(s, g: WorkItem) -> str:
+    """The goal's conversation: a huddle its lead leads. Team members join it when they're
+    handed an action, post what they find and ask what they need there, and the lead's
+    questions for you go there too: one standing record of the goal's conversation."""
     thread = s.get(Thread, g.thread_id) if g.thread_id else None
     if thread is not None and thread.agent_id == g.owner_agent_id and thread.deleted_at is None:
+        _as_huddle(s, thread)
         return thread.id
-    thread = Thread(agent_id=g.owner_agent_id, title=f"Goal: {g.title}"[:120])
+    thread = Thread(agent_id=g.owner_agent_id, title=f"Goal: {g.title}"[:120], huddle=True,
+                    members=[g.owner_agent_id], lead_agent_id=g.owner_agent_id)
     s.add(thread)
     s.flush()
     g.thread_id = thread.id
     return thread.id
+
+
+def _as_huddle(s, thread: Thread) -> None:
+    """A goal conversation from before goal huddles becomes one, keeping its history (its
+    lead's checkpoint is the conversation's own key either way)."""
+    if thread.huddle:
+        return
+    thread.members = list(thread.members or []) or [thread.agent_id]
+    thread.huddle = True
+    thread.lead_agent_id = thread.agent_id
+    s.add(thread)
+
+
+def goal_huddle(thread_id: str | None) -> WorkItem | None:
+    """The goal whose huddle this conversation is, if it is one."""
+    g = goal_for_thread(thread_id)
+    if g is None:
+        return None
+    with db.session() as s:
+        t = s.get(Thread, thread_id)
+    return g if t is not None and t.huddle else None
+
+
+def huddle_turns_left(thread_id: str | None) -> int | None:
+    """Agent turns a goal huddle may still take: what's left of the goal's turn limit.
+    None: not a goal huddle (the conversations setting huddle_agent_turns applies)."""
+    g = goal_huddle(thread_id)
+    if g is None:
+        return None
+    return max(0, limits_of(g)["max_turns"] - g.turns)
+
+
+def count_huddle_turns(thread_id: str | None, n: int = 1) -> None:
+    """Agent turns in a goal's huddle (a member answering a mention or a question) count
+    toward the goal's turn limit, like the lead's goal turns."""
+    g = goal_for_thread(thread_id)
+    if g is None or n <= 0:
+        return
+    with db.session() as s:
+        row = s.get(WorkItem, g.id)
+        row.turns += n
+        s.add(row)
+        s.commit()
 
 
 def set_status(goal_id: str, status: WorkStatus, *, actor: str = "you", why: str = "",
@@ -679,7 +727,9 @@ def team_task(g: WorkItem, a: WorkItem, lead: AgentDef, instructions: str) -> st
         + (f"\nHow to do it ({lead.name}'s instructions):\n{instructions.strip()}\n" if instructions.strip() else "")
         + (f"\nWhat the team has found so far:\n{found}\n" if found else "")
         + "\nDo only this action; other team members are working on other parts of the goal at "
-        "the same time, so don't change anything outside it. Return a WorkResult: status done "
+        "the same time, so don't change anything outside it. If you need something from "
+        f"{lead.name}, another team member or the user, ask in the goal's huddle with "
+        "ask_huddle. Return a WorkResult: status done "
         "if you finished it, partial or failed with the reason if not. Put what you found or did "
         "in summary (it goes on the board) and supporting detail in details.")
 
@@ -868,7 +918,20 @@ GOAL_RULES = (
     "This conversation belongs to a standing goal on the board. Work it one next action at a "
     "time with the goal tools (board_view, add_action, start_action, complete_action, "
     "block_action, drop_action, log_note, wait_for, claim_done). The board, not this "
-    "conversation, is the record: put results there, so the next turn knows what happened.")
+    "conversation, is the record: put results there, so the next turn knows what happened.\n"
+    "This conversation is the goal's huddle. When you hand an action to one of your agents, "
+    "that hand-off is posted here as your message to them, they join, and they post what they "
+    "find here under their own name. They may also ask you something while they work: "
+    "answer it here, briefly, since they are waiting. To ask a team member something, "
+    "@mention them (@Name) in your reply; to ask the user, use wait_for with kind \"user\".")
+
+ASK_RULES = (
+    "## The goal's huddle\n"
+    "You are working one next action of a goal; the goal's lead, its team and the user share "
+    "a huddle for it. If you need a decision or a fact from someone to do your action well, "
+    "ask with ask_huddle and wait for the answer, rather than guessing. Ask the lead unless "
+    "another team member or the user is clearly the one who knows. Keep questions short and "
+    "only ask what you need; your result is posted in the huddle when you finish.")
 
 PROPOSE_RULES = (
     "## Proposing goals\n"
@@ -1029,10 +1092,12 @@ async def _queue_turn(rt, g: WorkItem) -> Job:
 
 async def advance(rt, g: WorkItem) -> str:
     """One look at one active goal. Returns what happened (for tests and logs)."""
-    if g.thread_id is None:
+    with db.session() as s:
+        t = s.get(Thread, g.thread_id) if g.thread_id else None
+    if g.thread_id is None or (t is not None and not t.huddle):
         with db.session() as s:
             row = s.get(WorkItem, g.id)
-            _ensure_thread(s, row)
+            _ensure_thread(s, row)  # a goal conversation from before huddles becomes one
             s.add(row)
             s.commit()
             s.refresh(row)
@@ -1519,3 +1584,92 @@ def propose_toolset(rt) -> FunctionToolset:
 
 def takes_goals(agent: AgentDef) -> bool:
     return not agent.is_subagent and (agent.goal_wip or 0) > 0
+
+
+# --------------------------------------------------------------------------- asking the huddle
+
+ASK_WAIT_MINUTES = 30
+ASK_POLL_SECONDS = 2.0
+MINUTE = 60.0  # seconds (tests shorten it)
+USER_WORDS = {"user", "you", "the user", "human", "me"}
+
+
+def ask_toolset(rt) -> FunctionToolset:
+    """For a team member working a goal action: ask in the goal's huddle and wait."""
+    from . import huddles
+    from .runtime import load_agent, load_job
+
+    async def ask_huddle(ctx: RunContext, question: str, to: str = "",
+                         wait_minutes: int = ASK_WAIT_MINUTES) -> dict:
+        """Ask a question in the goal's huddle and wait for the answer.
+
+        Args:
+            question: What you need to know, in a sentence or two.
+            to: Who should answer: the lead (default), another team member's name, or
+                "user" for the user.
+            wait_minutes: How long to wait for the answer (1 to 120, default 30).
+        """
+        job = load_job(ctx.deps.job_id) if ctx.deps.job_id else None
+        meta = (job.meta or {}) if job else {}
+        g = get(meta.get("goal_id") or "")
+        if not meta.get("goal_action") or g is None or not g.thread_id:
+            return {"error": "you aren't working a goal action, so there's no goal huddle to ask"}
+        question = (question or "").strip()
+        if not question:
+            return {"error": "say what you want to know in question"}
+        me = load_agent(ctx.deps.agent_id)
+        with db.session() as s:
+            thread = s.get(Thread, g.thread_id)
+            action = s.get(WorkItem, meta["goal_action"])
+        here = [a for a in huddles.candidates() if huddles.is_member(thread, a.id) and a.id != me.id]
+        who = (to or "").strip().lstrip("@")
+        target: AgentDef | None = None
+        if who.lower() not in USER_WORDS:
+            if not who:
+                target = load_agent(g.owner_agent_id)
+            else:
+                want = huddles._norm(who)
+                target = next((a for a in here if huddles._norm(a.name) == want), None)
+                if target is None:
+                    names = ", ".join(a.name for a in here) or "nobody"
+                    return {"error": f"'{who}' isn't in the goal's huddle. You can ask: {names}, "
+                            "or \"user\"."}
+            left = huddle_turns_left(g.thread_id)
+            if left is not None and left <= 0:
+                return {"error": "the goal has used its turn limit, so nobody can be asked to "
+                        "answer now. Carry on with what you have, or say what's missing in "
+                        "your result."}
+        text = (f"@{target.name} {question}" if target else
+                f"A question for you from {me.name}: {question}")
+        msg = await rt.save_message(g.thread_id, Role.agent, text, agent_id=me.id,
+                                    kind="huddle_question", goal_id=g.id, action_id=meta["goal_action"],
+                                    asked=target.name if target else "user")
+        if target is not None:
+            count_huddle_turns(g.thread_id)
+            await rt.enqueue_turn(
+                g.thread_id,
+                f"[{me.name} is working '{action.title if action else 'an action'}' on this goal and "
+                f"asked you in the huddle, and is waiting for your answer.]\n{question}\n\n"
+                f"Answer {me.name} directly and briefly.",
+                from_user=False, agent_id=target.id, kind="huddle_question", asked_by=me.name)
+        else:
+            await _notify(rt, "goal_question", g, question=f"{me.name}: {question}")
+        minutes = max(1, min(int(wait_minutes or ASK_WAIT_MINUTES), 120))
+        deadline = asyncio.get_running_loop().time() + minutes * MINUTE
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(ASK_POLL_SECONDS)
+            with db.session() as s:
+                q = select(Message).where(Message.thread_id == g.thread_id,
+                                          Message.created_at > msg.created_at)
+                q = (q.where(Message.role == Role.agent, Message.agent_id == target.id)
+                     if target else q.where(Message.role == Role.user))
+                found = [m for m in s.exec(q.order_by(Message.created_at)).all()
+                         if (m.meta or {}).get("kind") not in huddles.SIDE_POSTS and (m.content or "").strip()]
+            if found:
+                return {"answer": found[0].content.strip(),
+                        "from": target.name if target else "the user"}
+        return {"status": "no answer", "summary": f"No answer after {minutes} minutes. Carry on "
+                "with your best judgment and say in your result what you assumed."}
+
+    return FunctionToolset([ask_huddle], id="goal_huddle")
+
