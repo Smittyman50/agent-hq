@@ -46,6 +46,10 @@ class Worker:
         self.sem = asyncio.Semaphore(concurrency)
         self._loops: list[asyncio.Task] = []
         self._jobs: set[asyncio.Task] = set()
+        self._entries: set[str] = set()  # stream entries this worker is running right now
+        # How long one stream read blocks: short enough to check for stale entries on time.
+        self._every = max(self.claim_idle_ms / 2000, 0.1)
+        self._block_ms = int(min(2000, self._every * 1000))
         self._running = False   # taking new jobs
         self._draining = False  # stopping: finishing the jobs it has, taking no more
 
@@ -67,6 +71,13 @@ class Worker:
         at once without acking (simulates a crash)."""
         self._running = False
         self._draining = True
+        # Let the read in progress finish rather than cancel it: cancelling doesn't cancel it in
+        # Valkey, so a job arriving meanwhile would be delivered to this worker and never run.
+        # A job it does deliver is run with the rest. (It may be waiting for a free slot instead;
+        # then it holds nothing and is safe to cancel.)
+        if graceful:
+            with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(self._reader), self._block_ms / 1000 + 1)
         self._reader.cancel()  # no new or reclaimed jobs from here on; the registry keeps reporting busy
         if graceful and self._jobs:
             log.info("worker %s finishing %d running job(s)%s", self.name, len(self._jobs),
@@ -92,15 +103,21 @@ class Worker:
         here rather than in a loop of its own means a worker with one slot reclaims too: the
         slot is never held by a blocked read when it's time to check."""
         loop = asyncio.get_running_loop()
-        every = max(self.claim_idle_ms / 2000, 0.1)
-        block_ms = int(min(2000, every * 1000))
+        every, block_ms = self._every, self._block_ms
         next_reclaim = 0.0
         while self._running:
             await self.sem.acquire()
+            if not self._running:  # stopped while it waited for a slot: take nothing more
+                self.sem.release()
+                return
             try:
                 if loop.time() >= next_reclaim:
                     next_reclaim = loop.time() + every
                     claimed = await self._claim_stale()
+                    if claimed and claimed[1] in self._entries:
+                        # Its heartbeat was late, but this worker is running it already: claiming
+                        # it again just reset its idle time. Running it twice would repeat its work.
+                        claimed = None
                     if claimed:
                         log.warning("reclaimed job %s from a dead worker", claimed[2])
                         self._spawn(*claimed)
@@ -146,7 +163,9 @@ class Worker:
     def _spawn(self, pool: str, entry_id: str, job_id: str) -> None:
         task = asyncio.create_task(self._handle(pool, entry_id, job_id))
         self._jobs.add(task)
+        self._entries.add(entry_id)
         task.add_done_callback(self._jobs.discard)
+        task.add_done_callback(lambda _t: self._entries.discard(entry_id))
 
     async def _handle(self, pool: str, entry_id: str, job_id: str) -> None:
         slot_var.set(self.sem)
