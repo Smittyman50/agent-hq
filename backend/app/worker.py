@@ -10,6 +10,10 @@ Reliability:
   the entry every AHQ_WORKER_HEARTBEAT seconds.
 * If a worker dies, its entries go idle; any live worker on that pool reclaims them
   after AHQ_CLAIM_IDLE_MS and runs them again (up to AHQ_MAX_ATTEMPTS times).
+* Stopping (SIGTERM, e.g. a deploy) drains: the worker stops taking new jobs, lets the ones
+  it is running finish, and after AHQ_WORKER_STOP_DEADLINE seconds hands back whatever is
+  still running, unacknowledged, for a live worker to reclaim. Keep that deadline under the
+  container's stop_grace_period (docker-compose.yml), or Docker kills it mid-job first.
 """
 
 from __future__ import annotations
@@ -42,7 +46,8 @@ class Worker:
         self.sem = asyncio.Semaphore(concurrency)
         self._loops: list[asyncio.Task] = []
         self._jobs: set[asyncio.Task] = set()
-        self._running = False
+        self._running = False   # taking new jobs
+        self._draining = False  # stopping: finishing the jobs it has, taking no more
 
     # ------------------------------------------------------------ lifecycle
 
@@ -50,22 +55,31 @@ class Worker:
         for p in self.pools:
             await self.broker.ensure_group(p)
         self._running = True
-        self._loops = [asyncio.create_task(self._read_loop()),
-                       asyncio.create_task(self._reclaim_loop()),
-                       asyncio.create_task(self._registry_loop())]
+        self._reader = asyncio.create_task(self._read_loop())
+        self._registry = asyncio.create_task(self._registry_loop())
+        self._loops = [self._reader, self._registry]
         log.info("worker %s started: pools=%s concurrency=%s", self.name, self.pools, self.concurrency)
 
-    async def stop(self, *, graceful: bool = True) -> None:
-        """graceful=False abandons in-flight jobs without acking (simulates a crash)."""
+    async def stop(self, *, graceful: bool = True, deadline: float | None = None) -> None:
+        """Stop taking jobs, then wait for the running ones to finish: at most `deadline`
+        seconds (None = as long as they take). Jobs still running then are cancelled and left
+        unacknowledged, so a live worker reclaims them. graceful=False abandons in-flight jobs
+        at once without acking (simulates a crash)."""
         self._running = False
-        for t in self._loops:
+        self._draining = True
+        self._reader.cancel()  # no new or reclaimed jobs from here on; the registry keeps reporting busy
+        if graceful and self._jobs:
+            log.info("worker %s finishing %d running job(s)%s", self.name, len(self._jobs),
+                     f" (up to {deadline:g}s)" if deadline is not None else "")
+            _, left = await asyncio.wait(set(self._jobs), timeout=deadline)
+            if left:
+                log.warning("worker %s handing back %d job(s) still running after %gs; a live "
+                            "worker will reclaim them", self.name, len(left), deadline)
+        for t in self._jobs:
             t.cancel()
-        if graceful:
-            await asyncio.gather(*self._jobs, return_exceptions=True)
-        else:
-            for t in self._jobs:
-                t.cancel()
-            await asyncio.gather(*self._jobs, return_exceptions=True)
+        await asyncio.gather(*self._jobs, return_exceptions=True)
+        self._draining = False
+        self._registry.cancel()
         await asyncio.gather(*self._loops, return_exceptions=True)
         with contextlib.suppress(Exception):
             await self.broker.remove_worker(self.name)
@@ -73,10 +87,26 @@ class Worker:
     # ------------------------------------------------------------ loops
 
     async def _read_loop(self) -> None:
+        """Take one job per free slot: first any stale entry a dead (or stopped) worker left
+        unacknowledged, checked every half AHQ_CLAIM_IDLE_MS, else the next new one. Reclaiming
+        here rather than in a loop of its own means a worker with one slot reclaims too: the
+        slot is never held by a blocked read when it's time to check."""
+        loop = asyncio.get_running_loop()
+        every = max(self.claim_idle_ms / 2000, 0.1)
+        block_ms = int(min(2000, every * 1000))
+        next_reclaim = 0.0
         while self._running:
             await self.sem.acquire()
             try:
-                entries = await self.broker.read(self.pools, self.name, block_ms=2000)
+                if loop.time() >= next_reclaim:
+                    next_reclaim = loop.time() + every
+                    claimed = await self._claim_stale()
+                    if claimed:
+                        log.warning("reclaimed job %s from a dead worker", claimed[2])
+                        self._spawn(*claimed)
+                        next_reclaim = 0.0  # there may be more: look again at the next free slot
+                        continue
+                entries = await self.broker.read(self.pools, self.name, block_ms=block_ms)
             except asyncio.CancelledError:
                 self.sem.release()
                 raise
@@ -90,29 +120,25 @@ class Worker:
                 continue
             self._spawn(*entries[0])
 
-    async def _reclaim_loop(self) -> None:
-        while self._running:
-            await asyncio.sleep(max(self.claim_idle_ms / 2000, 0.1))
-            for pool in self.pools:
-                while self._running and not self.sem.locked():
-                    await self.sem.acquire()
-                    try:
-                        claimed = await self.broker.claim_stale(pool, self.name, self.claim_idle_ms)
-                    except Exception:
-                        self.sem.release()
-                        log.exception("reclaim failed")
-                        break
-                    if not claimed:
-                        self.sem.release()
-                        break
-                    log.warning("reclaimed job %s from a dead worker", claimed[0][2])
-                    self._spawn(*claimed[0])
+    async def _claim_stale(self) -> tuple[str, str, str] | None:
+        for pool in self.pools:
+            try:
+                claimed = await self.broker.claim_stale(pool, self.name, self.claim_idle_ms)
+            except Exception:
+                log.exception("reclaim failed")
+                continue
+            if claimed:
+                return claimed[0]
+        return None
 
     async def _registry_loop(self) -> None:
-        while self._running:
-            await self.broker.heartbeat_worker(self.name, {
-                "name": self.name, "pools": self.pools, "concurrency": self.concurrency,
-                "busy": len(self._jobs)}, ttl=int(self.heartbeat * 3) + 1)
+        while self._running or self._draining:
+            try:
+                await self.broker.heartbeat_worker(self.name, {
+                    "name": self.name, "pools": self.pools, "concurrency": self.concurrency,
+                    "busy": len(self._jobs), "draining": self._draining}, ttl=int(self.heartbeat * 3) + 1)
+            except Exception:  # a Valkey blip mustn't drop the worker from the registry for good
+                log.exception("worker registry heartbeat failed; retrying")
             await asyncio.sleep(self.heartbeat)
 
     # ------------------------------------------------------------ jobs
@@ -160,7 +186,7 @@ async def run_worker(name: str, pools: list[str], concurrency: int) -> None:
             await stop.wait()
         finally:
             log.info("shutting down; finishing in-flight jobs")
-            await worker.stop(graceful=True)
+            await worker.stop(graceful=True, deadline=settings.worker_stop_deadline)
             await broker.close()
 
 

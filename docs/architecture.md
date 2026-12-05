@@ -125,6 +125,8 @@ sequenceDiagram
 
 A rerun starts the job from the beginning. Tools that change systems should therefore be safe to repeat, or should go behind an approval step (see [Tool approvals](tools.md#tool-approvals)).
 
+**Deploys and restarts drain instead of crashing.** When a worker is told to stop (SIGTERM, which every `docker compose up -d` and auto-deploy sends), it stops taking new jobs and lets the ones it's running finish, so a deploy doesn't rerun them. Queued work waits in the stream for the new workers. A job still running after `AHQ_WORKER_STOP_DEADLINE` (570 seconds) is handed back unacknowledged, and a live worker reclaims it like a crashed one, from the beginning (a planned request carries on from its interrupted step; see [Next actions](agents.md#next-actions-big-requests-worked-one-step-at-a-time)). The worker services' `stop_grace_period: 10m` in `docker-compose.yml` gives them that long before Docker kills them, so a deploy can take up to ten minutes when a long turn is running. Keep the deadline under the grace period if you change either. While draining, a worker reports `draining` with its busy count in the worker registry. Every worker checks for stale entries before each read (every half `AHQ_CLAIM_IDLE_MS`), so a worker with one slot, like `worker-desktop`, reclaims too.
+
 ### Stopping a conversation's work
 
 While anything in a conversation is still running, a **Stop** button sits next to Send. It stops the turn and every task delegated from it (background ones included), on whichever workers they run (`POST /api/threads/{id}/stop`).

@@ -201,7 +201,7 @@ elif [ "${pending:-0}" -gt 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------- 4. start
-log "Starting the new version"
+log "Starting the new version (workers finish the turns they're running first, up to 10 min)"
 started=1
 docker compose up -d
 

@@ -45,6 +45,10 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "app.worker", "--pools", "default", "--concurrency", "4"]
+    # On a deploy or restart a worker stops taking jobs and finishes the turns it's running
+    # (handing back any still going after AHQ_WORKER_STOP_DEADLINE, 9.5 min), so Docker
+    # waits for it instead of killing it after 10 s and rerunning those turns from scratch.
+    stop_grace_period: 10m
     # No fixed AHQ_WORKER_NAME, so replicas stay unique: each is named
     # worker-<host>-<last 4 of its container ID>, e.g. worker-shockwave-7090.
     environment:
@@ -57,6 +61,7 @@ services:
   worker-desktop:
     <<: *app
     command: ["python", "-m", "app.worker", "--pools", "desktop", "--concurrency", "1"]
+    stop_grace_period: 10m   # see worker above
     environment:
       AHQ_WORKER_NAME: worker-desktop
 

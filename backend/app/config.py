@@ -172,6 +172,9 @@ class Settings:
     # Worker reliability knobs.
     worker_heartbeat: float = field(default_factory=lambda: float(_env("WORKER_HEARTBEAT", "15")))
     claim_idle_ms: int = field(default_factory=lambda: int(_env("CLAIM_IDLE_MS", "60000")))
+    # How long a stopping worker waits for its running jobs before handing them back (seconds).
+    # Keep it under the worker containers' stop_grace_period (10m in docker-compose.yml).
+    worker_stop_deadline: float = field(default_factory=lambda: float(_env("WORKER_STOP_DEADLINE", "570")))
     max_attempts: int = field(default_factory=lambda: int(_env("MAX_ATTEMPTS", "3")))
     # How often a running job checks whether you pressed Stop, in seconds.
     stop_poll: float = field(default_factory=lambda: float(_env("STOP_POLL", "1")))
