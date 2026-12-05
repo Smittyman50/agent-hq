@@ -97,6 +97,8 @@ backend/app/
   mqtt_bridge.py     MQTT subscriptions -> turn jobs (also routes webhook events)
   webhooks.py        inbound webhooks: sender checks (Gitea HMAC, token), allowed networks, rate
                      limits, secrets encrypted at rest, event topics
+  sealing.py         column types that keep provider keys, plan sign-ins and source credentials
+                     encrypted at rest (AHQ_SECRET_KEY)
   vision.py          look / locate / click_on via a per-agent vision model; questions about attached images
   attachments.py     chat attachments: storage, text, manifests, images to models, workbench transfer
   memory.py          long-term memory: storage, embeddings, hybrid search, capture, tidy-up

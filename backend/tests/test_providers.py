@@ -87,6 +87,76 @@ async def test_provider_crud_keeps_key_write_only(hq):
     assert bad.status_code == 422
 
 
+def _stored(table: str, col: str, row_id: str):
+    """A column as it sits in the database, before any unsealing."""
+    from sqlalchemy import text
+
+    from app import db
+
+    with db.session() as s:
+        v = s.connection().execute(text(f'SELECT "{col}" FROM "{table}" WHERE id = :i'), {"i": row_id}).scalar()
+    return json.loads(v) if isinstance(v, str) and v.startswith("{") else v
+
+
+async def test_provider_keys_sign_ins_and_source_credentials_are_encrypted_at_rest(hq, monkeypatch):
+    from app import db
+    from app import webhooks as wh
+    from app.config import settings
+    from app.models import KnowledgeSource
+
+    prov, src = ModelProvider.__table__.name, KnowledgeSource.__table__.name
+    p = (await hq.http.post("/api/providers", json={
+        "name": "OpenAI", "kind": "openai", "api_key": "sk-before-the-key"})).json()
+    with db.session() as s:
+        row = s.get(ModelProvider, p["id"])
+        row.oauth = {"access_token": "plan-token", "refresh_token": "plan-refresh"}
+        s.add(row)
+        ks = KnowledgeSource(collection_id="c1", kind="git", url="https://git.example/r.git",
+                             username="me", token="git-token")
+        s.add(ks)
+        s.commit()
+        sid = ks.id
+    # No AHQ_SECRET_KEY: stored as they are, like every other secret.
+    assert _stored(prov, "api_key", p["id"]) == "sk-before-the-key"
+    assert _stored(prov, "oauth", p["id"])["refresh_token"] == "plan-refresh"
+    assert _stored(src, "token", sid) == "git-token"
+
+    # The key is set: the next start encrypts them, once.
+    monkeypatch.setattr(settings, "secret_key", "a long passphrase for tests")
+    assert wh.seal_existing() == 2
+    assert wh.seal_existing() == 0
+    key, oauth, tok = _stored(prov, "api_key", p["id"]), _stored(prov, "oauth", p["id"]), _stored(src, "token", sid)
+    assert key.startswith(wh.SEALED) and "sk-before" not in key
+    assert set(oauth) == {"sealed"} and "plan-refresh" not in json.dumps(oauth)
+    assert tok.startswith(wh.SEALED) and "git-token" not in tok
+    # The code that uses them still sees the plain values.
+    with db.session() as s:
+        row = s.get(ModelProvider, p["id"])
+        assert row.api_key == "sk-before-the-key" and row.oauth["refresh_token"] == "plan-refresh"
+        assert s.get(KnowledgeSource, sid).token == "git-token"
+    assert build_provider_model(row, "gpt-x") is not None
+
+    # New values are encrypted as they're saved.
+    await hq.http.put(f"/api/providers/{p['id']}", json={"name": "OpenAI", "kind": "openai", "api_key": "sk-new"})
+    key = _stored(prov, "api_key", p["id"])
+    assert key.startswith(wh.SEALED) and "sk-new" not in key
+    with db.session() as s:
+        assert s.get(ModelProvider, p["id"]).api_key == "sk-new"
+
+    # A different key can't read them: they read as missing (enter them again), nothing breaks.
+    monkeypatch.setattr(settings, "secret_key", "someone changed it")
+    listed = {x["id"]: x for x in (await hq.http.get("/api/providers")).json()}
+    assert listed[p["id"]]["has_api_key"] is False
+    with db.session() as s:
+        row = s.get(ModelProvider, p["id"])
+        assert row.api_key is None and row.oauth is None
+        assert s.get(KnowledgeSource, sid).token is None
+    assert wh.seal_existing() == 0  # still sealed (under the old key), left alone
+    await hq.http.put(f"/api/providers/{p['id']}", json={"name": "OpenAI", "kind": "openai", "api_key": "sk-again"})
+    with db.session() as s:
+        assert s.get(ModelProvider, p["id"]).api_key == "sk-again"
+
+
 async def test_lists_models_for_each_kind(hq, fake_server):
     async def models(**kw):
         p = (await hq.http.post("/api/providers", json=kw)).json()

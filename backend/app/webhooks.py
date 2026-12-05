@@ -136,10 +136,48 @@ def seal_existing() -> int:
                 c.config = {**c.config, "token": seal(tok)}
                 s.add(c)
                 n += 1
+        n += _seal_columns(s)
         if n:
             s.commit()
     if n:
-        log.info("encrypted the secrets of %d webhook(s), tool server(s) and channel(s)", n)
+        log.info("encrypted the secrets of %d webhook(s), tool server(s), channel(s), provider(s) "
+                 "and knowledge source(s)", n)
+    return n
+
+
+def _seal_columns(s) -> int:
+    """Provider API keys and sign-ins and knowledge source credentials (app/sealing.py) seal
+    themselves when written; rewrite the rows that still hold a plain value."""
+    from sqlalchemy import JSON, String, select as sa_select, type_coerce
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from .models import KnowledgeSource, ModelProvider
+    from .sealing import is_sealed_json
+
+    def raw(col, kind):  # the value as stored, without unsealing it
+        return type_coerce(col, kind)
+
+    n = 0
+    t = ModelProvider.__table__
+    rows = s.connection().execute(sa_select(t.c.id, raw(t.c.api_key, String()), raw(t.c.oauth, JSON())))
+    for pid, key, oauth in rows.all():
+        if isinstance(oauth, str):  # SQLite may hand back the JSON text
+            oauth = json.loads(oauth)
+        fields = (["api_key"] if key and not key.startswith(SEALED) else []) + \
+                 (["oauth"] if oauth and not is_sealed_json(oauth) else [])
+        if fields:
+            p = s.get(ModelProvider, pid)
+            for f in fields:
+                flag_modified(p, f)
+            s.add(p)
+            n += 1
+    t = KnowledgeSource.__table__
+    for sid, tok in s.connection().execute(sa_select(t.c.id, raw(t.c.token, String()))).all():
+        if tok and not tok.startswith(SEALED):
+            src = s.get(KnowledgeSource, sid)
+            flag_modified(src, "token")
+            s.add(src)
+            n += 1
     return n
 
 

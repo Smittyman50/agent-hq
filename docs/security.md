@@ -74,7 +74,7 @@ What Agent HQ does with it:
 | Package servers answer only Agent HQ | their own bearer token, checked by `mcp-proxy` | `mcp-runner/run.sh` |
 | Workbench and package server network access | the egress proxy's rules | `deploy/egress` |
 | Only `hq` can use Docker | the internal `docker-api` network | `docker-compose.yml` |
-| Secrets at rest | `AHQ_SECRET_KEY` sealing (webhook secrets, channel tokens, tool server headers) | `backend/app/webhooks.py` |
+| Secrets at rest | `AHQ_SECRET_KEY` sealing (webhook secrets, channel tokens, tool server headers, provider API keys, plan sign-ins, knowledge source credentials) | `backend/app/webhooks.py`, `backend/app/sealing.py` |
 
 Approvals are a client-side control: Agent HQ applies them, the tool servers don't. A path that lets an agent's own code reach a tool server directly gets around them, which is why the network and the tokens matter.
 
@@ -83,4 +83,3 @@ Approvals are a client-side control: Agent HQ applies them, the tool servers don
 These are open, from the code audit of 2026-11-25:
 - **Desktop and workbench tool servers have no token.** A desktop's MCP server (port 8765) can be reached from `default`, so from other desktops and from workbenches with Internet and LAN access. A workbench's MCP server (port 8770) can be reached from the `workbench` network, so from other workbenches and package servers.
 - **Recalled material still sits in the agents' instructions,** fenced and labeled. Your own collections and memories are recalled there on purpose (it keeps them out of the saved conversation), so mark a collection as outside content if you don't fully trust what's in it.
-- **Provider API keys, plan sign-in tokens and knowledge source credentials** are stored without `AHQ_SECRET_KEY` sealing.

@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import JSON, Column, LargeBinary, Text
 from sqlmodel import Field, SQLModel
 
+from .sealing import SealedJSON, SealedStr
+
 
 def _id() -> str:
     return uuid.uuid4().hex[:12]
@@ -42,11 +44,11 @@ class ModelProvider(SQLModel, table=True):
     # Ollama: http://host:11434   OpenAI-compatible: http://host:8000/v1   Others: optional override
     base_url: str | None = None
     # Optional. Empty = workers use the provider's usual environment variable
-    # (OPENAI_API_KEY, ANTHROPIC_API_KEY). Never returned by the API.
-    api_key: str | None = None
+    # (OPENAI_API_KEY, ANTHROPIC_API_KEY). Never returned by the API; encrypted at rest.
+    api_key: str | None = Field(default=None, sa_column=Column(SealedStr))
     # ChatGPT and Grok plan providers: the sign-in's tokens (and for ChatGPT, its client
-    # registration and granted scopes). Never returned by the API.
-    oauth: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    # registration and granted scopes). Never returned by the API; encrypted at rest.
+    oauth: dict[str, Any] | None = Field(default=None, sa_column=Column(SealedJSON))
     # Slots: at most this many model requests to this provider at once, across every
     # worker (0 = no limit). Extra requests wait their turn. Use it to keep a GPU box from
     # being swamped when several agents and sub-agents run together.
@@ -437,7 +439,8 @@ class KnowledgeSource(SQLModel, table=True):
     url: str | None = None          # web page, the repo's clone URL, or the share (smb://… or /shares/…)
     branch: str = ""                # git: blank = the repo's default branch
     username: str = ""              # git: the account the token belongs to; share: the SMB user
-    token: str | None = None        # git: access token; share: SMB password (never sent back to the browser)
+    # git: access token; share: SMB password (never sent back to the browser; encrypted at rest)
+    token: str | None = Field(default=None, sa_column=Column(SealedStr))
     include: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     exclude: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     obsidian: bool = False          # understand frontmatter, #tags, [[links]]; obsidian:// links
