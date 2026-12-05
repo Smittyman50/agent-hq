@@ -78,6 +78,11 @@ async def lifespan(app: FastAPI):
 
         webhooks_mod.seal_existing()
         background.append(asyncio.create_task(webhooks_api.cleanup_loop()))
+        # Jobs whose queue entry was lost (a crash mid-enqueue, Valkey losing writes) go back
+        # on the queue, so a schedule or goal isn't stuck behind them for ever.
+        from . import reconcile
+
+        background.append(asyncio.create_task(reconcile.loop(broker)))
         # Workbenches and package servers move to a rebuilt image once they're idle.
         background.append(asyncio.create_task(_resources.auto_recreate_loop(broker.r)))
         # The local embedder (Settings -> Memory): kept deployed and checked while it's enabled.

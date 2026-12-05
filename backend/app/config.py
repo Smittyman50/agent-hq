@@ -172,6 +172,10 @@ class Settings:
     # Worker reliability knobs.
     worker_heartbeat: float = field(default_factory=lambda: float(_env("WORKER_HEARTBEAT", "15")))
     claim_idle_ms: int = field(default_factory=lambda: int(_env("CLAIM_IDLE_MS", "60000")))
+    # Jobs the queue lost (app/reconcile.py): how often to look, and how old a queued or running
+    # job must be before it counts as lost when its stream entry is missing (seconds).
+    reconcile_interval: float = field(default_factory=lambda: float(_env("RECONCILE_INTERVAL", "60")))
+    reconcile_after: float = field(default_factory=lambda: float(_env("RECONCILE_AFTER", "300")))
     # How long a stopping worker waits for its running jobs before handing them back (seconds).
     # Keep it under the worker containers' stop_grace_period (10m in docker-compose.yml).
     worker_stop_deadline: float = field(default_factory=lambda: float(_env("WORKER_STOP_DEADLINE", "570")))

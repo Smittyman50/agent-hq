@@ -106,6 +106,19 @@ class Broker:
         """Heartbeat: reset an entry's idle time so nobody else claims it."""
         await self.r.xclaim(self.stream(pool), GROUP, consumer, 0, [entry_id], justid=True)
 
+    async def stream_job_ids(self, pool: str) -> set[str]:
+        """Job IDs with an entry in the pool's stream: waiting, or delivered and not yet
+        acknowledged (acknowledged entries are deleted)."""
+        ids: set[str] = set()
+        start = "-"
+        while True:
+            batch = await self.r.xrange(self.stream(pool), min=start, count=500)
+            for _, fields in batch:
+                ids.add(fields.get("job_id", ""))
+            if len(batch) < 500:
+                return ids
+            start = "(" + batch[-1][0]
+
     async def ack(self, pool: str, entry_id: str) -> None:
         await self.r.xack(self.stream(pool), GROUP, entry_id)
         await self.r.xdel(self.stream(pool), entry_id)
@@ -259,6 +272,9 @@ class Broker:
 
     async def heartbeat_worker(self, name: str, info: dict, ttl: int) -> None:
         await self.r.set(f"ahq:worker:{name}", json.dumps({**info, "seen": _ts()}), ex=ttl)
+
+    async def worker_alive(self, name: str) -> bool:
+        return bool(await self.r.exists(f"ahq:worker:{name}"))
 
     async def remove_worker(self, name: str) -> None:
         await self.r.delete(f"ahq:worker:{name}")
