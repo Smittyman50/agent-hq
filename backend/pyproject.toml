@@ -4,39 +4,41 @@ version = "0.1.0"
 description = "Self-hosted multi-agent system: data-defined agents, MCP tools, reliable delegation"
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.115",
-  "uvicorn[standard]>=0.30",     # [standard] also brings websockets: the Discord Gateway
-  "sqlmodel>=0.0.22",
-  "alembic>=1.13",              # schema migrations (app/migrations, app/migrate.py)
-  "pydantic-ai-slim[openai,anthropic,mcp]>=2.66",
-  "fastmcp>=2.0",
-  "langgraph>=0.6",
-  "langgraph-checkpoint-sqlite>=2.0",
-  "aiosqlite>=0.20",
-  "langgraph-checkpoint-postgres>=2.0",
-  "psycopg[binary,pool]>=3.2",
-  "redis>=5.2",
-  "croniter>=6",                # schedules
+  "fastapi>=0.165.2",
+  "uvicorn[standard]>=0.55.0",     # [standard] also brings websockets: the Discord Gateway
+  "sqlmodel>=0.0.50",
+  "alembic>=1.20",              # schema migrations (app/migrations, app/migrate.py)
+  # <2.77: on 2.77 a worker's kept-alive stdio MCP connection can hang its event loop at shutdown
+  # (the deploy tests stall in teardown). Lift the cap once that's fixed upstream or worked around.
+  "pydantic-ai-slim[openai,anthropic,mcp]>=2.74,<2.77",
+  "fastmcp>=4.2",
+  "langgraph>=1.2",
+  "langgraph-checkpoint-sqlite>=3.1",
+  "aiosqlite>=0.22.1",
+  "langgraph-checkpoint-postgres>=3.2",
+  "psycopg[binary,pool]>=3.3",
+  "redis>=8.2",
+  "croniter>=7.0",                # schedules
   "tzdata",                     # time zones for schedules, even on slim images
-  "aiomqtt>=2.3",
-  "pillow>=10",
-  "argon2-cffi>=23",            # password hashing
+  "aiomqtt>=2.5",
+  "pillow>=13.0",
+  "argon2-cffi>=25.1",            # password hashing
   "segno>=1.6",                 # QR code for setting up two-factor sign-in
-  "python-multipart>=0.0.9",
-  "opentelemetry-sdk>=1.25",
-  "opentelemetry-exporter-otlp-proto-http>=1.25",
-  "openinference-instrumentation-pydantic-ai>=0.1.30",
+  "python-multipart>=0.0.34",
+  "opentelemetry-sdk>=1.46",
+  "opentelemetry-exporter-otlp-proto-http>=1.46",
+  "openinference-instrumentation-pydantic-ai>=0.1.41",
   # Knowledge library: PDF, Word, PowerPoint, Excel and HTML to Markdown; note frontmatter
-  "markitdown[pdf,docx,pptx,xlsx]>=0.1.2",
-  "pyyaml>=6",
-  "smbprotocol>=1.15",          # knowledge library: SMB shares on your NAS, read without a mount
-  "cryptography>=42",           # webhook secrets encrypted at rest (AHQ_SECRET_KEY)
+  "markitdown[pdf,docx,pptx,xlsx]>=0.1.10",
+  "pyyaml>=6.0",
+  "smbprotocol>=1.17",          # knowledge library: SMB shares on your NAS, read without a mount
+  "cryptography>=51.0",           # webhook secrets encrypted at rest (AHQ_SECRET_KEY)
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27", "amqtt>=0.11",
+dev = ["pytest>=9.2", "pytest-asyncio>=1.5", "httpx>=0.29.0", "amqtt>=0.12.2",
        # for tests/test_webreader.py (the web-reader server runs in its own container)
-       "fastmcp>=2", "feedparser", "trafilatura",
+       "fastmcp>=4.2", "feedparser", "trafilatura",
        # for tests/test_ocr.py (builds scanned PDFs to read back)
        "fpdf2"]
 

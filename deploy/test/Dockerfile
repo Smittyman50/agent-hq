@@ -19,12 +19,13 @@ RUN apt-get update \
 RUN npm cache add @playwright/mcp@0.0.84 @electric-sql/pglite@0.5.15 \
       @electric-sql/pglite-socket@0.2.18 @electric-sql/pglite-pgvector@0.0.16
 
-# Dependencies first, from pyproject.toml alone: this layer is reused until they change.
+# Dependencies first, exactly as locked in backend/uv.lock, the same versions the app image
+# installs (plus the dev extras): this layer is reused until the lock changes.
 WORKDIR /src/backend
-COPY backend/pyproject.toml ./
-RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
-print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev']))" > /tmp/requirements.txt \
- && pip install --no-cache-dir --root-user-action=ignore -r /tmp/requirements.txt
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN pip install --no-cache-dir --root-user-action=ignore uv==0.13.13 \
+ && uv export --locked --extra dev --no-emit-project --format requirements-txt -o /tmp/requirements.txt \
+ && uv pip install --system --no-cache -r /tmp/requirements.txt
 
 # The source last: only this layer changes from commit to commit.
 COPY . /src/

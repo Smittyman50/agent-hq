@@ -27,7 +27,7 @@ Backend (one shell for the API, one for a worker):
 ```bash
 cd backend
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -e ".[dev]"     # or, for the exact versions production runs: uv sync --extra dev
 cp ../.env.example ../.env                         # point AHQ_* at your infra; export it
 uvicorn app.main:app --reload --port 8000          # API + UI + MQTT bridge
 python -m app.worker --pools default               # a worker (any number, any machine)

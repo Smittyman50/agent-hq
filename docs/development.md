@@ -65,6 +65,22 @@ They cover:
 - long conversations: cutting only between turns, summarising older turns (and folding an old summary into a new one), dropping them when the summary fails, compaction in a real conversation, trimming tool results within a turn (calibrated against the token counts the model reports), the warning when instructions don't fit, and reading the window from Ollama (loaded model, Modelfile, or the default)
 - evals: cases from replies and feedback, replaying recorded tool calls, read-only tools running for real only when allowed, Ask/Block tools never running, the judge, and skill changes tested without and with (Auto-mode changes held when they make things worse)
 
+## Dependencies
+
+The backend's libraries are locked in `backend/uv.lock`: the exact version of every package, with hashes. Both the app image (`Dockerfile`) and the test image (`deploy/test/Dockerfile`) install from it, so the deploy tests run on exactly what production will run, and a push only changes library versions when the lock changes. Docker reuses the installed layer until then, so a code-only push doesn't download any packages.
+
+To update, with [uv](https://docs.astral.sh/uv/) installed:
+
+```bash
+cd backend
+uv lock --upgrade                       # everything to the newest versions pyproject.toml allows
+uv lock --upgrade-package pydantic-ai-slim   # or just one package
+```
+
+Commit the new `uv.lock`; the deploy tests check the upgrade like any other change. After editing `pyproject.toml` (a new library, a different floor), run `uv lock` and commit both files: the image builds use `uv export --locked`, which refuses a lock that doesn't match `pyproject.toml`. The floors in `pyproject.toml` are the versions the suite has been run on, so an install outside the lock doesn't get older ones.
+
+The tool server images (`webreader/`, `mqttpublisher/`, `labtools/`, `desktop/`, `workbench/`) aren't locked yet: they install their few libraries at build time.
+
 ## Layout
 
 ```

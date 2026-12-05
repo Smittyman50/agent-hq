@@ -15,9 +15,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
         $(for l in $OCR_LANGS; do echo tesseract-ocr-$l; done) \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY backend/pyproject.toml ./
+# The libraries first, exactly as locked in backend/uv.lock (the versions the deploy tests ran
+# on), in a layer Docker reuses until the lock changes: a push that only changes code installs
+# nothing. --locked fails the build if pyproject.toml changed without re-running `uv lock`.
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN pip install --no-cache-dir uv==0.13.13 \
+ && uv export --locked --no-emit-project --format requirements-txt -o /tmp/requirements.txt \
+ && uv pip install --system --no-cache -r /tmp/requirements.txt
 COPY backend/app ./app
-RUN pip install --no-cache-dir .
+RUN uv pip install --system --no-cache --no-deps .
 COPY --from=ui /ui/dist/frontend/browser ./static
 ENV AHQ_DATA_DIR=/data
 VOLUME /data
