@@ -455,6 +455,7 @@ export interface ProviderInfo {
   id: string; name: string; kind: ProviderKind; base_url: string | null;
   has_api_key: boolean; max_concurrent: number; one_model_at_a_time: boolean; enabled: boolean; created_at: string;
   model_max_concurrent: Record<string, number>;   // a model's own slots, replacing max_concurrent
+  model_context_windows: Record<string, number>;  // the context window the server holds per model
   chatgpt: ChatGPTStatus | null;   // ChatGPT plan providers only
   grok: GrokStatus | null;         // Grok plan providers only
 }
@@ -464,6 +465,7 @@ export interface ProviderIn {
   id?: string; name: string; kind: ProviderKind; base_url: string | null;
   api_key?: string; max_concurrent: number; one_model_at_a_time: boolean; enabled: boolean;
   model_max_concurrent?: Record<string, number>;  // undefined = keep
+  model_context_windows?: Record<string, number>; // undefined = keep
 }
 
 export interface ModelInfo { id: string; details: string; }

@@ -182,3 +182,33 @@ def test_file_path_links_are_caught():
     assert d("see [out](/work/out.csv) and [x](file:///tmp/x)") == ["/work/out.csv", "file:///tmp/x"]
     assert d("Docs: [Zork](https://en.wikipedia.org/wiki/Zork), [me](mailto:a@b.c), [top](#top)") == []
     assert d("Sent game.py and test_game.py.") == []
+
+
+TOO_LONG = {"calls": 0}
+
+
+def too_long_once(messages, info: AgentInfo) -> ModelResponse:
+    # 2026-12-07: Basalt refused a prompt planned for the 128K default; its window is 65,536.
+    from pydantic_ai.exceptions import ModelHTTPError
+    TOO_LONG["calls"] += 1
+    if TOO_LONG["calls"] == 1:
+        raise ModelHTTPError(status_code=400, model_name="qwen4", body={
+            "type": "invalid_request_error",
+            "message": "request exceeds the context window: prompt (49512 tokens) + max tokens "
+                       "(16384) exceeds the context (65536); requests are never truncated."})
+    return ModelResponse(parts=[TextPart("answered after trimming")])
+
+
+SCRIPTS["too_long_once"] = too_long_once
+
+
+async def test_a_too_long_prompt_retries_on_the_same_model(hq):
+    TOO_LONG["calls"] = 0
+    await hq.start_worker()
+    a = await hq.agent(name="Local", model="fake:too_long_once", fallback_model="fake:strong")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "hello")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["answered after trimming"]
+    events = [m for m in hq.messages(t["id"]) if m.role == Role.event]
+    assert [e.meta["kind"] for e in events] == ["context_learned"]
+    assert "65,536" in events[0].content

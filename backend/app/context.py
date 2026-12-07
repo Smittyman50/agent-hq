@@ -18,9 +18,11 @@ and fits the conversation into it:
   memories, knowledge excerpts) leave too little room, which means Ollama is already
   cutting them.
 
-The window: the agent's own setting (Settings → Agents), else what the provider reports
-(Ollama: the loaded model's context, else the Modelfile's num_ctx; vLLM: max_model_len),
-else a default (4,096 for Ollama, the smallest it picks; 128K for cloud providers).
+The window: the agent's own setting (Settings → Agents), else the provider's window for
+that model (Models page; saved there too when a server's refusal states it), else what the
+provider reports (Ollama: the loaded model's context, else the Modelfile's num_ctx; vLLM:
+max_model_len), else a default (4,096 for Ollama, the smallest it picks; 128K for cloud
+providers). A limit a server has stated in a refusal wins over anything larger.
 """
 
 from __future__ import annotations
@@ -213,18 +215,108 @@ async def detect_window(p: ModelProvider, model: str) -> tuple[int | None, str]:
     return found, source
 
 
+# --------------------------------------------------------------------------- learned limits
+# Seen 2026-12-07: Hi-Tech's window was blank, Basalt's model list didn't report one, and
+# the 128K cloud default stood in for a server that holds 65,536. Nothing was trimmed and
+# the run failed with "request exceeds the context window: prompt (49512 tokens) + max
+# tokens (16384) exceeds the context (65536)". A refusal like that states the real limit,
+# so remember it per provider and model: saved on the provider (model_context_windows, so
+# it outlasts a restart and reaches every worker) and kept here for this process, used
+# whenever it's smaller than the window worked out otherwise.
+
+_learned: dict[tuple[str, str], int] = {}
+
+_LIMIT_PATTERNS = (
+    re.compile(r"exceeds the context(?: window)? \((\d+)\)", re.I),       # llama.cpp style (Basalt)
+    re.compile(r"maximum context length is (\d+)", re.I),                 # vLLM, OpenAI
+    re.compile(r"context (?:window|length|size) (?:of|is) (\d+)", re.I),
+    re.compile(r"\bn_ctx(?:_slot)?\s*[=:]?\s*(\d+)", re.I),
+)
+_OVERFLOW = re.compile(r"context (?:window|length)|exceeds the context|n_ctx", re.I)
+
+
+def _chain(exc: BaseException | None):
+    seen: set[int] = set()
+    stack = [exc]
+    while stack:
+        e = stack.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        yield e
+        stack += [e.__cause__, e.__context__, *getattr(e, "exceptions", ())]
+
+
+def overflow_limit(exc: BaseException | None) -> int | None:
+    """The context window a model server's refusal names, if the error is one."""
+    from pydantic_ai.exceptions import ModelContextWindowExceededError
+
+    for e in _chain(exc):
+        text = f"{e} {getattr(e, 'body', '') or ''} {getattr(e, 'message', '') or ''}"
+        if not (isinstance(e, ModelContextWindowExceededError) or _OVERFLOW.search(text)):
+            continue
+        for pat in _LIMIT_PATTERNS:
+            m = pat.search(text)
+            if m and int(m.group(1)) >= 1024:
+                return int(m.group(1))
+    return None
+
+
+def learn_window(provider_id: str | None, model: str | None, window: int) -> None:
+    """Remember a model's window for this process."""
+    if provider_id and model:
+        _learned[(provider_id, model)] = int(window)
+
+
+def remember_window(provider_id: str | None, model: str | None, window: int) -> str | None:
+    """Remember a model's window and save it on its provider. Returns the provider's name
+    when it was saved there."""
+    learn_window(provider_id, model, window)
+    if not (provider_id and model):
+        return None
+    try:
+        with db.session() as s:
+            p = s.get(ModelProvider, provider_id)
+            if p is None:
+                return None
+            p.model_context_windows = {**(p.model_context_windows or {}), model: int(window)}
+            s.add(p)
+            s.commit()
+            return p.name
+    except Exception as e:  # the process still knows it
+        log.warning("couldn't save the %s window for %s: %s", model, provider_id, e)
+        return None
+
+
+def learned_window(provider_id: str | None, model: str | None) -> int | None:
+    return _learned.get((provider_id or "", model or ""))
+
+
 async def window_for(agent: AgentDef, *, on_fallback: bool = False) -> tuple[int, str]:
-    """The agent's context window in tokens, and where the number came from."""
+    """The agent's context window in tokens, and where the number came from. A limit the
+    model server has stated in a refusal wins over anything larger."""
+    pid, model = ((agent.fallback_provider_id, agent.fallback_model) if on_fallback
+                  else (agent.provider_id, agent.model))
+    window, source = await _window_for(agent, pid, model, on_fallback)
+    learned = learned_window(pid, model)
+    if learned and learned < window:
+        return learned, "the model server's own limit, from its refusal (set it on the agent to keep it)"
+    return window, source
+
+
+async def _window_for(agent: AgentDef, pid: str | None, model: str | None,
+                      on_fallback: bool) -> tuple[int, str]:
     if agent.context_window and not on_fallback:
         return int(agent.context_window), "set on the agent"
     cfg = get_settings()
-    pid, model = ((agent.fallback_provider_id, agent.fallback_model) if on_fallback
-                  else (agent.provider_id, agent.model))
     p = None
     if pid:
         with db.session() as s:
             p = s.get(ModelProvider, pid)
     if p is not None:
+        own = (p.model_context_windows or {}).get(model or "")
+        if own:
+            return int(own), f"set for {model} on the {p.name} provider"
         found, source = await detect_window(p, model)
         if found:
             return found, source

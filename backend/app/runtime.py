@@ -700,6 +700,14 @@ def server_failed(e: BaseException) -> bool:
     return err is not None and err.status_code >= 500
 
 
+# Seen 2026-12-07: the server refused a prompt longer than its window (see
+# context.overflow_limit). Older tool results are shortened for the retry.
+CONTEXT_OVERFLOW_NOTE = (
+    "[Your last request was too long for the model's context window, so older tool results "
+    "have been shortened. Re-read anything you still need with a narrow read (a line range or "
+    "a search), then carry on with the task.]")
+
+
 # Seen 2026-11-18: Qwen started writing a whole game file in one write_file call, hit its
 # 8,192-token limit after 5 minutes at 25 tokens a second, and Ollama, unable to parse the
 # cut-off call, answered 500. It happened three times in one run.
@@ -2255,6 +2263,29 @@ class Runtime:
                         raise
                     except Exception as again:
                         err = again
+                # The server refused a prompt too long for its window, and said how long
+                # that is: learn it, so the trim fits the real window, and try once more on
+                # the same model, where trimming now has room to work.
+                limit = context.overflow_limit(err)
+                if limit is not None:
+                    used_window, _ = await context.window_for(agent)
+                    if limit < used_window:
+                        saved = context.remember_window(agent.provider_id, agent.model, limit)
+                        where = (f" Saved as {agent.model}'s context window on the {saved} provider "
+                                 f"(Models page)." if saved else "")
+                        await self.save_message(
+                            deps.thread_id, Role.event,
+                            f"{agent.name}'s model server holds {limit:,} tokens for {agent.model}, not the "
+                            f"{used_window:,} Agent HQ was planning for, and refused a request that didn't "
+                            f"fit. Trimming to {limit:,} and trying again on the same model.{where}",
+                            agent_id=agent.id, kind="context_learned", window=limit)
+                        text, resume = resume_from(CONTEXT_OVERFLOW_NOTE)
+                        try:
+                            return await attempt(False, text, resume)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as again:
+                            err = again
                 # A local model that thought itself past its output or time limit usually
                 # does fine with less thinking: try that once before paying for the fallback.
                 why = ran_out(err)

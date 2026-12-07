@@ -204,6 +204,39 @@ async def test_each_model_gets_its_own_slots_on_a_one_model_provider(hq):
     assert bad.status_code == 422
 
 
+async def test_each_model_has_its_own_context_window_on_the_provider(hq):
+    """Basalt runs qwen4 at 65,536; an agent on it with a blank window uses that, and a
+    refusal that states a smaller limit is saved there for every worker and restart."""
+    from types import SimpleNamespace
+
+    from app import context
+
+    p = (await hq.http.post("/api/providers", json={
+        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1",
+        "model_context_windows": {"qwen4": 65536, "inkling": 131072, "dropped": 0}})).json()
+    assert p["model_context_windows"] == {"qwen4": 65536, "inkling": 131072}
+    base = {"name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"}
+    assert (await hq.http.put(f"/api/providers/{p['id']}", json=base)).json()["model_context_windows"]["qwen4"] == 65536
+    bad = await hq.http.put(f"/api/providers/{p['id']}", json={**base, "model_context_windows": {"qwen4": 500}})
+    assert bad.status_code == 422
+
+    def on(model, window=None):
+        return SimpleNamespace(context_window=window, provider_id=p["id"], model=model,
+                               fallback_provider_id=None, fallback_model=None)
+
+    window, source = await context.window_for(on("qwen4"))
+    assert window == 65536 and "qwen4" in source and "Basalt" in source
+    assert (await context.window_for(on("inkling")))[0] == 131072
+    assert (await context.window_for(on("qwen4", window=32768)))[0] == 32768  # the agent's own wins
+
+    context._learned.clear()
+    assert context.remember_window(p["id"], "gemma", 49152) == "Basalt"
+    context._learned.clear()  # a restarted worker: only the database knows
+    assert (await context.window_for(on("gemma")))[0] == 49152
+    got = (await hq.http.get("/api/providers")).json()
+    assert next(x for x in got if x["id"] == p["id"])["model_context_windows"]["gemma"] == 49152
+
+
 async def test_the_running_model_is_held_to_its_own_limit(hq):
     """Qwen4 takes over from Gemma, then runs one request at a time."""
     slots.use(hq.broker.r)

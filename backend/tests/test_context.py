@@ -159,6 +159,39 @@ def test_reply_room():
     assert context.reply_room(None, 32_768) == 3_276
 
 
+def _refusal(message: str):
+    from pydantic_ai.exceptions import ModelHTTPError
+    return ModelHTTPError(status_code=400, model_name="qwen4",
+                          body={"type": "invalid_request_error", "message": message})
+
+
+def test_a_refusal_names_the_servers_window():
+    # 2026-12-07: Basalt's exact words, from a run planned for the 128K default.
+    basalt = _refusal("request exceeds the context window: prompt (49512 tokens) + max tokens "
+                      "(16384) exceeds the context (65536); requests are never truncated.")
+    assert context.overflow_limit(basalt) == 65536
+    wrapped = RuntimeError("run failed")
+    wrapped.__cause__ = basalt
+    assert context.overflow_limit(wrapped) == 65536
+    vllm = _refusal("This model's maximum context length is 32768 tokens. However, you requested 40000.")
+    assert context.overflow_limit(vllm) == 32768
+    assert context.overflow_limit(_refusal("invalid tool schema")) is None
+    assert context.overflow_limit(ValueError("prompt (500 tokens)")) is None
+
+
+async def test_a_learned_window_wins_when_smaller(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(context, "_learned", {})
+    agent = SimpleNamespace(context_window=131072, provider_id="basalt", model="qwen4",
+                            fallback_provider_id=None, fallback_model=None)
+    assert (await context.window_for(agent))[0] == 131072
+    context.learn_window("basalt", "qwen4", 65536)
+    window, source = await context.window_for(agent)
+    assert window == 65536 and "refusal" in source
+    context.learn_window("basalt", "qwen4", 262144)  # never raises the window
+    assert (await context.window_for(agent))[0] == 131072
+
+
 def test_a_result_bigger_than_the_window_is_cut_to_fit():
     # A full snapshot of a long web page: sent whole, the model server would drop the start
     # of the prompt (the user's request) instead.

@@ -82,9 +82,12 @@ This is OAuth's device flow, so it works even though Agent HQ runs on a differen
 Every model call has to fit the agent's **context window**, and Ollama silently drops whatever doesn't. Agent HQ works out each agent's window and fits the conversation into it.
 
 **The window comes from, in order:**
-1. the agent's own **Context window** setting (Settings → Agents);
-2. what the provider reports: for Ollama, the loaded model's context (`/api/ps`), else a Modelfile's `num_ctx` (`/api/show`); for vLLM-style servers, `max_model_len`;
-3. a default: 4,096 for Ollama (the smallest it picks), 128K for cloud models.
+1. the agent's own **Context window** setting (Settings → Agents), for a deliberately smaller window;
+2. the provider's **Per-model context windows** (Settings → Model providers), for a server whose models each run with their own size (Basalt: qwen4 65,536). Leave the agent's field blank to use it;
+3. what the provider reports: for Ollama, the loaded model's context (`/api/ps`), else a Modelfile's `num_ctx` (`/api/show`); for vLLM-style servers, `max_model_len`;
+4. a default: 4,096 for Ollama (the smallest it picks), 128K for cloud models.
+
+**A server's refusal wins.** When a server refuses a request as too long and says its limit (Basalt: "exceeds the context (65536)"; vLLM: "maximum context length is N"), Agent HQ saves that limit as the model's window on the provider, notes it in the conversation, trims to it and tries again on the same model before falling back. A stated limit smaller than any of the above replaces it.
 
 The agent editor shows the window it's using, where the number came from, how many tokens the agent's instructions take, and how much room that leaves for the conversation.
 
@@ -96,6 +99,8 @@ The agent editor shows the window it's using, where the number came from, how ma
   - **Contents:** what you want, decisions and results, open work, and facts found with tools, with exact hostnames, IDs and paths.
   - **In the conversation:** a note says what was summarised, with the summary itself one click away.
   - **If the summary can't be written,** the older turns are dropped instead, and the agent is told.
+- **Leaving out old thinking.** Only the model's latest thinking is sent back; earlier reasoning stays in the saved conversation but isn't resent, since it can fill most of a prompt and can't be shortened.
+- **Room for the reply.** The budget keeps the agent's **Max output tokens** free (at most half the window): a server refuses a prompt plus max output tokens that's over its window.
 - **Trimming, within a turn.** During a long run of tool calls, older tool results are shortened, harder as the run nears the window. The size estimate is self-correcting: each model response reports how many tokens its request really took (tool definitions included, and models such as Qwen count code and JSON at about 3 characters a token, not 3.5), so the trimmer compares that with its own estimate and trims to the real figure. Without this, a long coding run could look 24k tokens to Agent HQ while the model received 32k, and the next tool call came back cut off.
 - **A warning,** once a day per conversation, when an agent's instructions alone don't fit its window. The instructions include its prompt, your profile, skills, memories, knowledge excerpts and tools. When that happens, Ollama is already cutting them.
 

@@ -61,6 +61,11 @@ class ModelProvider(SQLModel, table=True):
     # Inkling 4, Gemma 2, Qwen4 1). With one model at a time, the running model gets its own
     # number; otherwise a model's requests are held to n, within the provider's limit.
     model_max_concurrent: dict[str, int] | None = Field(default=None, sa_column=Column(JSON))
+    # Per-model context windows: {model: tokens}, what the server holds for each model (a
+    # router whose models each run with their own context size: Basalt's qwen4 65,536).
+    # Set on the Models page, or saved by Agent HQ from a refusal that states the limit
+    # (app/context.py). Used for any agent on that model whose own window is blank.
+    model_context_windows: dict[str, int] | None = Field(default=None, sa_column=Column(JSON))
     enabled: bool = True
     created_at: datetime = Field(default_factory=_now)
 

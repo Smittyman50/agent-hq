@@ -87,6 +87,20 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
           <button type="button" class="ghost" (click)="modelLimits.push({ model: '', n: 1 })">+ Add model limit</button>
           @if (d.id && !models().length) { <button type="button" class="ghost" (click)="test()">List models</button> }
         </div>
+        <h3>Per-model context windows</h3>
+        <p class="hint inline-hint">The context window the server holds for each model, in tokens, for a server whose
+          models run with different sizes. Agents on that model use it unless their own Context window is set. When the
+          server refuses a request that's too long and says its limit, Agent HQ saves that limit here.</p>
+        @for (r of modelWindows; track $index) {
+          <div class="actions">
+            <input [name]="'wm' + $index" [(ngModel)]="r.model" placeholder="model name" list="provider-models">
+            <input [name]="'wn' + $index" type="number" min="1024" step="1024" [(ngModel)]="r.n" style="width: 7em">
+            <button type="button" class="ghost" (click)="modelWindows.splice($index, 1)">Remove</button>
+          </div>
+        }
+        <div class="actions">
+          <button type="button" class="ghost" (click)="modelWindows.push({ model: '', n: 32768 })">+ Add model window</button>
+        </div>
         @if (d.id && current()?.kind === 'chatgpt') {
           <div class="signin">
             @if (current()?.chatgpt?.connected) {
@@ -176,6 +190,7 @@ export class ModelsPage implements OnInit, OnDestroy {
   callback = '';
   grokSignIn = signal<GrokSignIn | null>(null);
   modelLimits: { model: string; n: number }[] = [];
+  modelWindows: { model: string; n: number }[] = [];
   private grokTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit() { this.load(); }
@@ -193,6 +208,7 @@ export class ModelsPage implements OnInit, OnDestroy {
     this.stopGrokPolling(); this.grokSignIn.set(null);
     this.current.set(p);
     this.modelLimits = Object.entries(p?.model_max_concurrent ?? {}).map(([model, n]) => ({ model, n }));
+    this.modelWindows = Object.entries(p?.model_context_windows ?? {}).map(([model, n]) => ({ model, n }));
     this.draft.set(p ? { id: p.id, name: p.name, kind: p.kind, base_url: p.base_url, enabled: p.enabled, api_key: '',
                          max_concurrent: p.max_concurrent ?? 0, one_model_at_a_time: !!p.one_model_at_a_time }
                      : { name: '', kind: 'ollama', base_url: '', enabled: true, api_key: '', max_concurrent: 0,
@@ -204,7 +220,11 @@ export class ModelsPage implements OnInit, OnDestroy {
     for (const r of this.modelLimits) {
       if (r.model?.trim() && r.n > 0) model_max_concurrent[r.model.trim()] = Math.floor(r.n);
     }
-    this.api.saveProvider({ ...this.draft()!, model_max_concurrent }).subscribe({
+    const model_context_windows: Record<string, number> = {};
+    for (const r of this.modelWindows) {
+      if (r.model?.trim() && r.n >= 1024) model_context_windows[r.model.trim()] = Math.floor(r.n);
+    }
+    this.api.saveProvider({ ...this.draft()!, model_max_concurrent, model_context_windows }).subscribe({
       next: p => { this.load(); this.edit(p); if (!this.signedInKind(p.kind) || this.signIn(p)?.connected) this.test(); },
       error: e => this.error.set(e.error?.detail ?? 'Save failed'),
     });

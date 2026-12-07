@@ -35,6 +35,8 @@ class ProviderIn(BaseModel):
     # Per-model slots: {model: n}, replacing max_concurrent for that model (0 drops it).
     # None = keep.
     model_max_concurrent: dict[str, int] | None = None
+    # Per-model context windows: {model: tokens} (0 drops it). None = keep.
+    model_context_windows: dict[str, int] | None = None
     enabled: bool = True
 
 
@@ -47,6 +49,7 @@ class ProviderOut(BaseModel):
     max_concurrent: int = 0
     one_model_at_a_time: bool = False
     model_max_concurrent: dict[str, int] = {}
+    model_context_windows: dict[str, int] = {}
     enabled: bool
     created_at: datetime
     # ChatGPT plan providers only: {connected, account, plan_usage, connected_at}
@@ -59,7 +62,8 @@ def out(p: ModelProvider) -> ProviderOut:
     return ProviderOut(id=p.id, name=p.name, kind=p.kind, base_url=p.base_url,
                        has_api_key=bool(p.api_key), max_concurrent=p.max_concurrent or 0,
                        one_model_at_a_time=bool(p.one_model_at_a_time),
-                       model_max_concurrent=dict(p.model_max_concurrent or {}), enabled=p.enabled, created_at=p.created_at,
+                       model_max_concurrent=dict(p.model_max_concurrent or {}),
+                       model_context_windows=dict(p.model_context_windows or {}), enabled=p.enabled, created_at=p.created_at,
                        chatgpt=chatgpt.status(p) if p.kind == ProviderKind.chatgpt else None,
                        grok=grok.status(p) if p.kind == ProviderKind.grok else None)
 
@@ -74,6 +78,11 @@ def _validate(s: Session, body: ProviderIn, own_id: str | None = None) -> None:
             raise HTTPException(422, "a per-model limit needs a model name")
         if n < 0:
             raise HTTPException(422, f"the limit for {m} can't be negative (0 = use the provider's)")
+    for m, n in (body.model_context_windows or {}).items():
+        if not m.strip():
+            raise HTTPException(422, "a per-model context window needs a model name")
+        if n and n < 1024:
+            raise HTTPException(422, f"the context window for {m} must be at least 1,024 tokens (0 removes it)")
     if body.kind == ProviderKind.openai_compatible and not (body.base_url or "").strip():
         raise HTTPException(422, "an OpenAI-compatible provider needs a base URL")
     other = s.exec(select(ModelProvider).where(ModelProvider.name == body.name)).first()
@@ -96,6 +105,8 @@ def _apply(p: ModelProvider, body: ProviderIn) -> None:
         p.one_model_at_a_time = body.one_model_at_a_time
     if body.model_max_concurrent is not None:
         p.model_max_concurrent = {m.strip(): n for m, n in body.model_max_concurrent.items() if n > 0}
+    if body.model_context_windows is not None:
+        p.model_context_windows = {m.strip(): n for m, n in body.model_context_windows.items() if n > 0}
     if p.kind in _SIGN_IN_KINDS:
         p.base_url, p.api_key = None, None  # signs in instead; fixed endpoint
     if p.oauth and (p.kind not in _SIGN_IN_KINDS or p.kind != previous_kind):
