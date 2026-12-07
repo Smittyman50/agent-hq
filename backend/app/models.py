@@ -57,6 +57,10 @@ class ModelProvider(SQLModel, table=True):
     # whichever model is running, and a request for another model waits until that model's
     # requests are done (app/slots.py). Off: any mix of models shares the slots.
     one_model_at_a_time: bool = False
+    # Per-model slots: {model: n} replaces max_concurrent for that model (Basalt 0.7.1:
+    # Inkling 4, Gemma 2, Qwen4 1). With one model at a time, the running model gets its own
+    # number; otherwise a model's requests are held to n, within the provider's limit.
+    model_max_concurrent: dict[str, int] | None = Field(default=None, sa_column=Column(JSON))
     enabled: bool = True
     created_at: datetime = Field(default_factory=_now)
 

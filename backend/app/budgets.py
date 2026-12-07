@@ -660,9 +660,11 @@ async def overview_for(agent: AgentDef, now: datetime | None = None) -> dict[str
         item: dict[str, Any] = {"model": model, "use": use, "provider": p.name if p else "(none)",
                                 "runs_on": {"local": "your user's hardware", "plan": "a flat-rate plan",
                                             "api": "a per-token cloud API", "unknown": "unknown"}[cls]}
-        if p and p.max_concurrent:
-            busy = await slots.in_use(p.id)
-            item["busy"] = f"{busy} of {p.max_concurrent} request slots in use"
+        u = await slots.usage(p, model) if p else None
+        if u and u["running"]:
+            item["busy"] = f"the server is running {u['running']}; this model waits until it's done"
+        elif u:
+            item["busy"] = f"{u['busy']} of {u['limit']} request slots in use"
         price = price_for(p, model)
         if price:
             item["price_per_million_tokens"] = {"input": round(price[0] * 1e6, 3), "output": round(price[1] * 1e6, 3)}

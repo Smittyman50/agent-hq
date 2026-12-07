@@ -401,14 +401,13 @@ async def estimate(me: AgentDef, plans: list[dict[str, Any]], *, concurrent: int
     for plan in plans:
         p = _provider(plan.get("provider_id"))
         avg = model_averages(plan.get("provider_id"), plan.get("model", ""))
-        free = None
-        if p and p.max_concurrent:
-            free = max(0, p.max_concurrent - await slots.in_use(p.id))
+        u = await slots.usage(p, plan.get("model", "")) if p else None
+        free = u["free"] if u else None
         items.append({
             "role": plan["role"], "model": plan.get("label") or plan.get("model"),
             "model_details": await _model_details(p, plan.get("model", "")),
             "runs_on": where_it_runs(p), "est_minutes": plan.get("est_minutes", 10),
-            "provider_slots": p.max_concurrent if p else 0, "slots_free_now": free,
+            "provider_slots": u["limit"] if u else 0, "slots_free_now": free,
             "ledger": avg, "budgets": budgets.headroom(plan.get("provider_id"), me.id)})
         hits = await overlapping_agents(f"{plan['role']}: {plan.get('purpose', '')}", exclude_id=me.id)
         if hits and hits[0]["score"] >= 0.6:

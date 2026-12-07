@@ -178,3 +178,70 @@ async def test_a_one_model_provider_wraps_its_models(hq):
     p = (await hq.http.put(f"/api/providers/{p['id']}", json={
         "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"})).json()
     assert p["one_model_at_a_time"] is True
+
+
+# --------------------------------------------------------------------------- per-model limits
+
+async def test_each_model_gets_its_own_slots_on_a_one_model_provider(hq):
+    """Basalt 0.7.1: Inkling 4, Gemma 2, Qwen4 1; anything else falls back to the provider's 4."""
+    from app.llm import build_model_for
+
+    p = (await hq.http.post("/api/providers", json={
+        "name": "Basalt 0.7.1", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1",
+        "max_concurrent": 4, "one_model_at_a_time": True,
+        "model_max_concurrent": {"inkling": 4, "gemma": 2, "qwen4": 1, "dropped": 0}})).json()
+    assert p["model_max_concurrent"] == {"inkling": 4, "gemma": 2, "qwen4": 1}
+    for model, n in (("inkling", 4), ("gemma", 2), ("qwen4", 1), ("other", 4)):
+        m = build_model_for(p["id"], model, "test")
+        assert isinstance(m, slots.SlotLimitedModel) and m.limit == n and m.model == model
+    # Updating without the field keeps it; an empty map clears it.
+    base = {"name": "Basalt 0.7.1", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"}
+    p = (await hq.http.put(f"/api/providers/{p['id']}", json=base)).json()
+    assert p["model_max_concurrent"]["qwen4"] == 1
+    p = (await hq.http.put(f"/api/providers/{p['id']}", json={**base, "model_max_concurrent": {}})).json()
+    assert p["model_max_concurrent"] == {}
+    bad = await hq.http.put(f"/api/providers/{p['id']}", json={**base, "model_max_concurrent": {"qwen4": -1}})
+    assert bad.status_code == 422
+
+
+async def test_the_running_model_is_held_to_its_own_limit(hq):
+    """Qwen4 takes over from Gemma, then runs one request at a time."""
+    slots.use(hq.broker.r)
+    limits = {"gemma": 2, "qwen4": 1}
+    active: dict[str, int] = {"gemma": 0, "qwen4": 0}
+    peak = {"gemma": 0, "qwen4": 0}
+
+    async def job(model: str, delay: float = 0.0):
+        await asyncio.sleep(delay)
+        async with slots.slot("basalt5", limits[model], model=model):
+            active[model] += 1
+            peak[model] = max(peak[model], active[model])
+            await asyncio.sleep(0.3)
+            active[model] -= 1
+
+    await asyncio.gather(*(job("gemma") for _ in range(3)), *(job("qwen4", 0.1) for _ in range(2)))
+    assert peak == {"gemma": 2, "qwen4": 1}
+
+
+async def test_side_by_side_models_keep_to_their_own_limits(hq):
+    """No one-model rule: Qwen4 at 1 at once, while others share the provider's 3."""
+    slots.use(hq.broker.r)
+    active: dict[str, int] = {"qwen4": 0, "total": 0}
+    peak = {"qwen4": 0, "total": 0}
+
+    async def job(model: str):
+        own = 1 if model == "qwen4" else 0
+        async with slots.slot("vllm", 3, per_model=(model, own)):
+            active["total"] += 1
+            if model == "qwen4":
+                active["qwen4"] += 1
+            peak["qwen4"] = max(peak["qwen4"], active["qwen4"])
+            peak["total"] = max(peak["total"], active["total"])
+            await asyncio.sleep(0.3)
+            active["total"] -= 1
+            if model == "qwen4":
+                active["qwen4"] -= 1
+
+    await asyncio.gather(*(job("qwen4") for _ in range(3)), *(job("gemma") for _ in range(3)))
+    assert peak == {"qwen4": 1, "total": 3}
+    assert await slots.in_use("vllm") == 0 and await slots.in_use("vllm", "qwen4") == 0

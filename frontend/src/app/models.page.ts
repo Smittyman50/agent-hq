@@ -27,7 +27,7 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
       @for (p of providers(); track p.id) {
         <button class="row" [class.active]="draft()?.id === p.id" [class.muted]="!p.enabled" (click)="edit(p)">
           <span class="name">{{ p.name }} <span class="pill">{{ kindLabel(p.kind) }}</span></span>
-          <span class="sub">@if (p.max_concurrent) { {{ p.max_concurrent }} slot{{ p.max_concurrent === 1 ? '' : 's' }} · }@if (p.one_model_at_a_time) { one model at a time · }{{ signedInKind(p.kind)
+          <span class="sub">@if (p.max_concurrent) { {{ p.max_concurrent }} slot{{ p.max_concurrent === 1 ? '' : 's' }} · }@if (p.one_model_at_a_time) { one model at a time · }@if (limitCount(p)) { {{ limitCount(p) }} per-model limit{{ limitCount(p) === 1 ? '' : 's' }} · }{{ signedInKind(p.kind)
             ? (signIn(p)?.connected ? signIn(p)?.account || 'signed in' : 'not signed in')
             : (p.base_url || 'default endpoint') }}</span>
         </button>
@@ -71,6 +71,22 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
         <p class="hint inline-hint">For a server that loads one model at once (a single GPU behind a model router).
           The slots all go to the model that's running; a request for another model waits until that model's
           requests are done instead of making the server switch back and forth.</p>
+        <h3>Per-model limits</h3>
+        <p class="hint inline-hint">A model's own number of slots, in place of the one above (e.g. a router whose
+          models each have a different number of slots). @if (d.one_model_at_a_time) { The running model gets its own
+          number. } @else { Its requests also count toward the provider's limit, if set. }</p>
+        @for (r of modelLimits; track $index) {
+          <div class="actions">
+            <input [name]="'lm' + $index" [(ngModel)]="r.model" placeholder="model name" list="provider-models">
+            <input [name]="'ln' + $index" type="number" min="1" max="64" [(ngModel)]="r.n" style="width: 5em">
+            <button type="button" class="ghost" (click)="modelLimits.splice($index, 1)">Remove</button>
+          </div>
+        }
+        <datalist id="provider-models">@for (m of models(); track m.id) { <option [value]="m.id"></option> }</datalist>
+        <div class="actions">
+          <button type="button" class="ghost" (click)="modelLimits.push({ model: '', n: 1 })">+ Add model limit</button>
+          @if (d.id && !models().length) { <button type="button" class="ghost" (click)="test()">List models</button> }
+        </div>
         @if (d.id && current()?.kind === 'chatgpt') {
           <div class="signin">
             @if (current()?.chatgpt?.connected) {
@@ -159,6 +175,7 @@ export class ModelsPage implements OnInit, OnDestroy {
   signinUrl = signal('');
   callback = '';
   grokSignIn = signal<GrokSignIn | null>(null);
+  modelLimits: { model: string; n: number }[] = [];
   private grokTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit() { this.load(); }
@@ -168,12 +185,14 @@ export class ModelsPage implements OnInit, OnDestroy {
   load() { this.api.providers().subscribe(p => this.providers.set(p)); }
   kindInfo(k: ProviderKind) { return KINDS.find(x => x.kind === k)!; }
   kindLabel(k: ProviderKind) { return this.kindInfo(k).label.split(' (')[0]; }
+  limitCount(p: ProviderInfo) { return Object.keys(p.model_max_concurrent ?? {}).length; }
 
   edit(p: ProviderInfo | null) {
     this.error.set(''); this.testing.set(''); this.models.set([]);
     this.signinUrl.set(''); this.callback = '';
     this.stopGrokPolling(); this.grokSignIn.set(null);
     this.current.set(p);
+    this.modelLimits = Object.entries(p?.model_max_concurrent ?? {}).map(([model, n]) => ({ model, n }));
     this.draft.set(p ? { id: p.id, name: p.name, kind: p.kind, base_url: p.base_url, enabled: p.enabled, api_key: '',
                          max_concurrent: p.max_concurrent ?? 0, one_model_at_a_time: !!p.one_model_at_a_time }
                      : { name: '', kind: 'ollama', base_url: '', enabled: true, api_key: '', max_concurrent: 0,
@@ -181,7 +200,11 @@ export class ModelsPage implements OnInit, OnDestroy {
   }
 
   save() {
-    this.api.saveProvider(this.draft()!).subscribe({
+    const model_max_concurrent: Record<string, number> = {};
+    for (const r of this.modelLimits) {
+      if (r.model?.trim() && r.n > 0) model_max_concurrent[r.model.trim()] = Math.floor(r.n);
+    }
+    this.api.saveProvider({ ...this.draft()!, model_max_concurrent }).subscribe({
       next: p => { this.load(); this.edit(p); if (!this.signedInKind(p.kind) || this.signIn(p)?.connected) this.test(); },
       error: e => this.error.set(e.error?.detail ?? 'Save failed'),
     });

@@ -13,6 +13,12 @@ While one waits (ahq:slots:<id>:waiting, member = "<model>|<token>", score = a s
 running model gets no new slots, so a busy model can't keep the other one out for good.
 Seen 2026-12-03: Gemma and Inkling requests sent to Basalt together, each slot free, and the
 server swapping between them until both timed out.
+
+Per-model limits (a provider setting, model -> slots): a model can have its own number,
+which replaces the provider's for that model. Basalt 0.7.1 on einstein: Inkling 4, Gemma 2,
+Qwen4 1. One model at a time: the running model gets its own number of slots. Otherwise the
+model's requests also hold a lease in ahq:slots:<id>:m:<model>, and need a free slot both
+there and in the provider's set (when the provider has a limit too).
 """
 
 from __future__ import annotations
@@ -78,6 +84,22 @@ redis.call('ZREM', KEYS[3], me)
 return 1
 """
 
+# Both a provider slot and a model slot, or neither. KEYS: provider slots, model slots.
+# ARGV: now, provider limit (0 = none), model limit, lease, token.
+_ACQUIRE_BOTH = """
+local now = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+local plimit = tonumber(ARGV[2])
+if plimit > 0 and redis.call('ZCARD', KEYS[1]) >= plimit then return 0 end
+if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[3]) then return 0 end
+for i = 1, 2 do
+  redis.call('ZADD', KEYS[i], now + tonumber(ARGV[4]), ARGV[5])
+  redis.call('EXPIRE', KEYS[i], tonumber(ARGV[4]) * 2)
+end
+return 1
+"""
+
 UNLIMITED = 1_000_000  # one model at a time with no request limit
 
 
@@ -90,11 +112,56 @@ def key(provider_id: str) -> str:
     return f"ahq:slots:{provider_id}"
 
 
-async def in_use(provider_id: str) -> int:
+def model_key(provider_id: str, model: str) -> str:
+    return f"ahq:slots:{provider_id}:m:{model}"
+
+
+def own_limit(provider: Any, model: str) -> int:
+    """The model's own slot limit on this provider (0 = none set)."""
+    try:
+        return max(0, int((getattr(provider, "model_max_concurrent", None) or {}).get(model) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def limit_for(provider: Any, model: str) -> int:
+    """How many requests for this model may run at once (0 = no limit): its own limit if it
+    has one, else the provider's."""
+    return own_limit(provider, model) or max(0, int(getattr(provider, "max_concurrent", 0) or 0))
+
+
+async def in_use(provider_id: str, model: str | None = None) -> int:
+    """Leases held on the provider, or (model) on that model's own slots."""
     if _client is None:
         return 0
-    await _client.zremrangebyscore(key(provider_id), "-inf", time.time())
-    return await _client.zcard(key(provider_id))
+    k = model_key(provider_id, model) if model else key(provider_id)
+    await _client.zremrangebyscore(k, "-inf", time.time())
+    return await _client.zcard(k)
+
+
+async def usage(provider: Any, model: str) -> dict[str, Any] | None:
+    """{limit, busy, free, running} for requests for this model, or None when nothing limits
+    them. `running`: a one-model-at-a-time server busy with another model (it waits)."""
+    lim = limit_for(provider, model)
+    if provider.one_model_at_a_time:
+        running = await running_model(provider.id)
+        if running and running != model:
+            return {"limit": lim, "busy": 0, "free": 0, "running": running}
+        if lim <= 0:
+            return None
+        busy = await in_use(provider.id)
+        return {"limit": lim, "busy": busy, "free": max(0, lim - busy), "running": None}
+    if lim <= 0:
+        return None
+    own = own_limit(provider, model)
+    if not own:
+        busy = await in_use(provider.id)
+        return {"limit": lim, "busy": busy, "free": max(0, lim - busy), "running": None}
+    busy = await in_use(provider.id, model)
+    free = own - busy
+    if provider.max_concurrent:
+        free = min(free, provider.max_concurrent - await in_use(provider.id))
+    return {"limit": own, "busy": busy, "free": max(0, free), "running": None}
 
 
 async def running_model(provider_id: str) -> str | None:
@@ -107,16 +174,26 @@ async def running_model(provider_id: str) -> str | None:
 
 @contextlib.asynccontextmanager
 async def slot(provider_id: str, limit: int, timeout: float | None = None, *,
-               model: str | None = None) -> AsyncIterator[None]:
+               model: str | None = None,
+               per_model: tuple[str, int] | None = None) -> AsyncIterator[None]:
     """Hold one of the provider's `limit` slots for the duration of the block. `model`: the
-    provider runs one model at a time, and this request is for that model."""
-    if (limit <= 0 and model is None) or _client is None:
+    provider runs one model at a time, and this request is for that model (pass that
+    model's limit as `limit`). `per_model` (model, n): the provider runs models side by side,
+    and this one may have at most n requests out, within the provider's `limit`."""
+    if per_model is not None and per_model[1] <= 0:
+        per_model = None
+    if (limit <= 0 and model is None and per_model is None) or _client is None:
         yield
         return
     token = uuid.uuid4().hex
     k = key(provider_id)
     running_key, waiting_key = f"{k}:model", f"{k}:waiting"
-    if model is None:
+    mk = model_key(provider_id, per_model[0]) if per_model is not None and model is None else None
+    if mk is not None:
+        async def take() -> bool:
+            return bool(await _client.eval(_ACQUIRE_BOTH, 2, k, mk, time.time(), max(0, limit),
+                                           per_model[1], LEASE_SECONDS, token))
+    elif model is None:
         async def take() -> bool:
             return bool(await _client.eval(_ACQUIRE, 1, k, time.time(), limit, LEASE_SECONDS, token))
     else:
@@ -141,6 +218,8 @@ async def slot(provider_id: str, limit: int, timeout: float | None = None, *,
             await asyncio.sleep(RENEW_EVERY)
             with contextlib.suppress(Exception):
                 await _client.zadd(k, {token: time.time() + LEASE_SECONDS}, xx=True)
+                if mk is not None:
+                    await _client.zadd(mk, {token: time.time() + LEASE_SECONDS}, xx=True)
                 if model is not None:
                     await _client.expire(running_key, LEASE_SECONDS * 2)
 
@@ -151,25 +230,29 @@ async def slot(provider_id: str, limit: int, timeout: float | None = None, *,
         keeper.cancel()
         with contextlib.suppress(Exception):
             await _client.zrem(k, token)
+            if mk is not None:
+                await _client.zrem(mk, token)
 
 
 class SlotLimitedModel(WrapperModel):
     """Takes a provider slot for each model request (streamed or not). `model`: the
-    provider runs one model at a time, and this is the model these requests are for."""
+    provider runs one model at a time, and this is the model these requests are for.
+    `per_model` (model, n): this model's own limit on a provider that runs models side by side."""
 
     def __init__(self, wrapped: Any, provider_id: str, limit: int, *,
-                 model: str | None = None) -> None:
+                 model: str | None = None, per_model: tuple[str, int] | None = None) -> None:
         super().__init__(wrapped)
         self.provider_id = provider_id
         self.limit = limit
         self.model = model
+        self.per_model = per_model
 
     async def request(self, *args: Any, **kwargs: Any):
-        async with slot(self.provider_id, self.limit, model=self.model):
+        async with slot(self.provider_id, self.limit, model=self.model, per_model=self.per_model):
             return await self.wrapped.request(*args, **kwargs)
 
     @contextlib.asynccontextmanager
     async def request_stream(self, *args: Any, **kwargs: Any):
-        async with slot(self.provider_id, self.limit, model=self.model):
+        async with slot(self.provider_id, self.limit, model=self.model, per_model=self.per_model):
             async with self.wrapped.request_stream(*args, **kwargs) as stream:
                 yield stream
