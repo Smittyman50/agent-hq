@@ -2696,7 +2696,10 @@ class Runtime:
                     "collections": [c.name for c in knowledge.readable_collections(me)]}
 
         async def read_document(ctx: RunContext[RunDeps], ref: str, part: int = 1) -> dict:
-            """Read a whole document from the knowledge library.
+            """Read a whole document from the knowledge library (what search_knowledge finds).
+
+            Not for files you are working on: code and files in a workbench are read with
+            the workbench's read_file.
 
             Args:
                 ref: the doc id from a search result or excerpt, or its path or title.
@@ -2705,7 +2708,10 @@ class Runtime:
             me = load_agent(ctx.deps.agent_id)
             d = knowledge.find_doc(ref, me)
             if d is None:
-                return {"error": f"no document {ref!r} that you can read; try search_knowledge"}
+                hint = ("; it looks like a file path: if it's in your workbench, use read_file"
+                        if "/" in ref or "." in ref.rsplit("/", 1)[-1] else "")
+                return {"error": f"no document {ref!r} in the knowledge library that you can read; "
+                                 f"try search_knowledge{hint}"}
             size = 20000
             parts = max(1, -(-len(d.text) // size))
             n = max(1, min(int(part or 1), parts))

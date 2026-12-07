@@ -160,6 +160,60 @@ def _norm(path: Any) -> str:
     return p
 
 
+_SED_RANGE = re.compile(r"^(\d+)(?:,(\d+))?p$")
+_HEAD_N = re.compile(r"^-(?:n)?(\d+)$")
+
+
+def _file_op(name: str, args: dict) -> tuple[str, str, tuple[int, int]] | None:
+    """What a tool call did to a file: ("read", path, (first, last)) with (0, 0) for the
+    whole file, or ("change", path, (0, 0)). None for anything else.
+
+    Covers the workbench's read_file, write_file and edit_file (any prefix), and the
+    one-file shell reads models use in their place: cat f, sed -n 'a,bp' f, head and tail
+    (seen 2026-12-07: 83 sed -n reads in one run), and sed -i, which changes the file.
+    A command with pipes, redirects or several commands is left alone."""
+    import shlex
+
+    if name.endswith(("write_file", "edit_file")):
+        return ("change", _norm(args.get("path")), (0, 0)) if args.get("path") else None
+    if name.endswith("read_file"):
+        if not args.get("path"):
+            return None
+        return ("read", _norm(args.get("path")),
+                (int(args.get("start_line") or 0), int(args.get("end_line") or 0)))
+    if not name.endswith("run_shell"):
+        return None
+    cmd = str(args.get("command") or "")
+    if any(c in cmd for c in ";|&<>`$\n"):
+        return None
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        return None
+    if len(argv) < 2:
+        return None
+    tool, path = argv[0], _norm(argv[-1])
+    if path.startswith("-"):
+        return None
+    if tool == "cat" and len(argv) == 2:
+        return ("read", path, (0, 0))
+    if tool == "sed" and len(argv) == 4 and argv[1] == "-n" and (m := _SED_RANGE.match(argv[2])):
+        first = int(m.group(1))
+        return ("read", path, (first, int(m.group(2) or first)))
+    if tool == "sed" and "-i" in argv[1:-1]:
+        return ("change", path, (0, 0))
+    if tool in ("head", "tail"):
+        n = 10
+        if len(argv) == 4 and argv[1] == "-n" and argv[2].isdigit():
+            n = int(argv[2])
+        elif len(argv) == 3 and (m := _HEAD_N.match(argv[1])):
+            n = int(m.group(1))
+        elif len(argv) != 2:
+            return None
+        return ("read", path, (1, n) if tool == "head" else (-n, -1))
+    return None
+
+
 def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Leave out reads of a file that was read again, or changed, later in the history.
 
@@ -168,9 +222,8 @@ def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
     lost the current text, wrote edits from memory of an old version (ten failed edits in
     two runs) and read the file yet again. A read is out of date once the file is written
     or edited, or read again whole (or the same lines again); leaving it out keeps room
-    for the reads that are current. Works for any tool named ..read_file, write_file or
-    edit_file with a path argument (the workbench's, whatever its prefix)."""
-    calls: dict[str, tuple[str, dict]] = {}
+    for the reads that are current. See _file_op for the calls that count."""
+    calls: dict[str, tuple[str, str, tuple[int, int]]] = {}
     for m in messages:
         if isinstance(m, ModelResponse):
             for p in m.parts:
@@ -181,30 +234,28 @@ def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
                             args = json.loads(args)
                         except ValueError:
                             args = {}
-                    calls[p.tool_call_id] = (p.tool_name, args if isinstance(args, dict) else {})
+                    op = _file_op(p.tool_name, args if isinstance(args, dict) else {})
+                    if op and op[1] and op[1] != ".":
+                        calls[p.tool_call_id] = op
     # Walk back from the newest: what each later call has already made out of date.
-    changed: set[str] = set()                   # paths written or edited later
-    reread: set[tuple[str, int, int]] = set()   # (path, start, end) read later; (path, 0, 0) = whole
-    stale: set[str] = set()                     # tool_call_ids of out-of-date reads
-    why: dict[str, str] = {}
+    changed: set[str] = set()                    # paths written or edited later
+    reread: set[tuple[str, tuple[int, int]]] = set()  # (path, span) read later; (0, 0) = whole
+    stale: dict[str, str] = {}                   # tool_call_id -> why
     for m in reversed(messages):
-        if isinstance(m, ModelRequest):
-            for p in m.parts:
-                if not isinstance(p, ToolReturnPart) or p.tool_call_id not in calls:
-                    continue
-                name, args = calls[p.tool_call_id]
-                path = _norm(args.get("path"))
-                if not path:
-                    continue
-                if name.endswith(("write_file", "edit_file")):
-                    changed.add(path)
-                elif name.endswith("read_file"):
-                    span = (path, int(args.get("start_line") or 0), int(args.get("end_line") or 0))
-                    if path in changed:
-                        stale.add(p.tool_call_id); why[p.tool_call_id] = "changed"
-                    elif (path, 0, 0) in reread or span in reread:
-                        stale.add(p.tool_call_id); why[p.tool_call_id] = "read again"
-                    reread.add(span)
+        if not isinstance(m, ModelRequest):
+            continue
+        for p in m.parts:
+            if not isinstance(p, ToolReturnPart) or p.tool_call_id not in calls:
+                continue
+            kind, path, span = calls[p.tool_call_id]
+            if kind == "change":
+                changed.add(path)
+                continue
+            if path in changed:
+                stale[p.tool_call_id] = "changed"
+            elif (path, (0, 0)) in reread or (path, span) in reread:
+                stale[p.tool_call_id] = "read again"
+            reread.add((path, span))
     if not stale:
         return messages
     out = list(messages)
@@ -214,8 +265,7 @@ def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
         parts, hit = list(m.parts), False
         for j, p in enumerate(parts):
             if isinstance(p, ToolReturnPart) and p.tool_call_id in stale:
-                path = _norm(calls[p.tool_call_id][1].get("path"))
-                stub = _READ_STUB.format(path=path, why=why[p.tool_call_id])
+                stub = _READ_STUB.format(path=calls[p.tool_call_id][1], why=stale[p.tool_call_id])
                 if p.content != stub:
                     parts[j], hit = dataclasses.replace(p, content=stub), True
         if hit:

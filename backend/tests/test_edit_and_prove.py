@@ -114,3 +114,16 @@ def test_a_missed_edit_spots_indentation_and_line_numbers(wb):
         t("edit_file")("m.py", "    class Link(BaseModel):\n        id: str", "x")
     with pytest.raises(ValueError, match="leave the numbers"):
         t("edit_file")("m.py", "    1  class Link(BaseModel):\n    2      id: str", "x")
+
+
+def test_a_long_file_is_capped_and_comes_with_an_outline(wb):
+    # 2026-12-07: max_chars=50000 pulled a 43,000-character file into one call.
+    root, t = wb
+    body = "".join(f"def f{i}():\n" + "    x = 1\n" * 30 for i in range(200))
+    (root / "big.py").write_text(body)
+    out = t("read_file")("big.py", max_chars=50000)
+    assert len(out) < 24000 + 8000  # capped, outline included
+    assert "Read the rest with start_line and end_line" in out
+    assert "Outline (line: definition):" in out and "    1  def f0():" in out and "def f79():" in out
+    small = t("read_file")("big.py", start_line=32, end_line=33)
+    assert small.startswith("   32  def f1():")

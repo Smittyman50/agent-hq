@@ -55,7 +55,11 @@ mcp = FastMCP("workbench", instructions=(
     "with pip_install stay installed. Save scripts you'll want again with save_script. "
     "node is installed to check JavaScript (node --check file.js) and run it; there is no npm "
     "registry access. The workspace isn't a git repository: run git init and commit a baseline "
-    "first if you want git diff. "
+    "first if you want git diff. Each response you send costs a model request, so make "
+    "independent calls together in one response (read three files with three read_file calls "
+    "at once, make several changes to a file with one edit_file and edits). Read files with "
+    "read_file, not cat, sed or head in run_shell: it needs no approval, numbers the lines "
+    "for edit_file, and a long file comes with an outline to pick lines from. "
     "For PDFs, the Cairo, Pango and GDK-Pixbuf libraries and fonts are installed, so "
     "pip_install weasyprint, cairosvg, reportlab or fpdf2 work; rsvg-convert turns SVG into "
     "PDF or PNG, and pdftotext, pdfinfo, pdftoppm and pdfunite come from poppler. "
@@ -176,7 +180,9 @@ async def run_shell(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Run a bash command in your workspace (the venv is on PATH: python, pytest and
     pip-installed tools run by name) and return its output.
 
-    Keep it to short commands (ls, grep, wc, git, running a script you wrote). Never put
+    Keep it to short commands (ls, grep, wc, git, pytest, running a script you wrote). To
+    read a file or part of one, use read_file with start_line and end_line instead of cat,
+    sed -n or head: no approval needed, and the lines come numbered for edit_file. Never put
     code or file contents in the command (heredocs such as cat > f <<EOF or python - <<EOF,
     or long quoted strings): the quotes and backslashes inside them often make the tool
     call itself unreadable, and the call fails. Write files with write_file, run Python
@@ -197,21 +203,54 @@ async def pip_install(packages: list[str], upgrade: bool = False) -> dict:
     return await _run(argv + (["--upgrade"] if upgrade else []) + packages, 600)
 
 
+READ_MAX = int(os.environ.get("WORKBENCH_READ_MAX", "24000"))
+_DEFINITION = re.compile(
+    r"^\s*(?:async\s+def|def|class|function|export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)"
+    r"|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\(|function)|@(?:app|router)\.|#{1,3}\s|<(?:section|div)\s+id=)")
+OUTLINE_MAX = 80
+
+
+def _outline(lines: list[str]) -> str:
+    """The file's definitions (functions, classes, routes, headings) with line numbers."""
+    found = [f"{n:>5}  {l.strip()[:100]}" for n, l in enumerate(lines, 1) if _DEFINITION.match(l)]
+    if not found:
+        return ""
+    more = f"\n  … and {len(found) - OUTLINE_MAX} more" if len(found) > OUTLINE_MAX else ""
+    return "\nOutline (line: definition):\n" + "\n".join(found[:OUTLINE_MAX]) + more
+
+
 @mcp.tool(meta=ALLOW, annotations={"readOnlyHint": True})
 def read_file(path: str, max_chars: int = MAX_OUTPUT, start_line: int = 0, end_line: int = 0) -> str:
     """Read a text file from your workspace.
 
     To read part of a long file, give start_line and end_line (1-based, inclusive); those
-    lines come back numbered, which helps you pick the exact text for edit_file.
+    lines come back numbered, which helps you pick the exact text for edit_file. A whole
+    file comes back up to max_chars (at most 24,000 characters); a longer one is cut there
+    and ends with an outline of its definitions and their line numbers: read the part you
+    need from it rather than the whole file again. Read several files at once by making
+    several read_file calls in one response.
     """
-    text = _path(path).read_text(errors="replace")
+    # Seen 2026-12-07: max_chars=50000 pulled a 43,000-character file into a 65K-token
+    # window in one call; trimming then cut it and the model read it again, 30 times in all.
+    max_chars = max(1000, min(int(max_chars or MAX_OUTPUT), READ_MAX))
+    whole = _path(path).read_text(errors="replace")
+    text = whole
     if start_line or end_line:
-        lines = text.splitlines()
+        lines = whole.splitlines()
         first = max(1, start_line or 1)
         last = min(len(lines), end_line or len(lines))
         text = "\n".join(f"{n:>5}  {lines[n - 1]}" for n in range(first, last + 1))
         text += f"\n[lines {first}-{last} of {len(lines)}]"
-    return text if len(text) <= max_chars else text[:max_chars] + f"\n… [{len(text) - max_chars} more characters]"
+        if len(text) <= max_chars:
+            return text
+        return text[:max_chars] + f"\n… [{len(text) - max_chars} more characters: ask for fewer lines]"
+    if len(text) <= max_chars:
+        return text
+    lines = whole.splitlines()
+    shown = text[:max_chars]
+    upto = shown.count("\n") + 1
+    return (shown + f"\n… [cut at line {upto} of {len(lines)}: {len(text) - max_chars} more characters. "
+            "Read the rest with start_line and end_line.]" + _outline(lines))
 
 
 @mcp.tool(meta=ALLOW)

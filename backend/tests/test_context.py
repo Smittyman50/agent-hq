@@ -175,6 +175,25 @@ def test_reads_made_out_of_date_are_left_out():
     assert context.stub_superseded_reads(out) == out  # running it again changes nothing
 
 
+def test_shell_reads_count_as_reads():
+    # 2026-12-07: 83 sed -n reads in one run, read again and again like read_file.
+    sh = "workbench-2_run_shell"
+    msgs = [ModelRequest(parts=[UserPromptPart(content="go")])]
+    msgs += _call(sh, {"command": "sed -n '120,320p' app/static/app.js"}, "s1", "a " * 400)
+    msgs += _call(sh, {"command": "cat app/static/index.html"}, "s2", "b " * 400)
+    msgs += _call(sh, {"command": "head -n 40 README.md"}, "s3", "c " * 400)
+    msgs += _call(sh, {"command": "grep -n def app.py | head"}, "s4", "d " * 400)  # not a plain read
+    msgs += _call(sh, {"command": "sed -n '120,320p' app/static/app.js"}, "s5", "a2 " * 400)
+    msgs += _call(sh, {"command": "sed -i 's/x/y/' app/static/index.html"}, "s6", "")
+    msgs += _call("workbench-2_read_file", {"path": "README.md"}, "s7", "c2 " * 400)
+    got = {p.tool_call_id: p.content for m in context.stub_superseded_reads(msgs)
+           for p in m.parts if isinstance(p, ToolReturnPart)}
+    assert "read again later" in got["s1"] and got["s5"].startswith("a2")  # same lines again
+    assert "changed later" in got["s2"]                                   # sed -i after the cat
+    assert "read again later" in got["s3"]                                # whole file read after
+    assert got["s4"].startswith("d ")                                     # pipelines are left alone
+
+
 def test_the_oldest_exchanges_go_when_shortening_isnt_enough():
     # 2026-12-07: 166 small calls, every result already short, still 49K of a 65K window.
     msgs = [ModelRequest(parts=[UserPromptPart(content="build the frontend")])]
