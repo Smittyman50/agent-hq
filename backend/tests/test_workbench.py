@@ -84,3 +84,27 @@ async def test_code_tools_ask_for_approval_by_default(wb):
         tools = {t.name: (t.meta or {}).get("agent_hq/approval") for t in await c.list_tools()}
     assert tools["run_python"] == tools["run_shell"] == tools["pip_install"] == tools["run_script"] == "ask"
     assert tools["read_file"] == tools["write_file"] == tools["edit_file"] == tools["list_files"] == "allow"
+
+
+
+async def test_the_shell_has_the_venv_on_path(wb):
+    # 2026-12-07: bash -l reset PATH, so pytest was "command not found" and python was
+    # the system one.
+    r = await wb.run_shell("command -v python; command -v pip")
+    assert r["exit_code"] == 0
+    assert all(line.startswith(str(wb.VENV)) for line in r["stdout"].split())
+
+
+async def test_work_paths_mean_the_chats_workspace(wb, monkeypatch):
+    # 2026-12-07: agents asked for /work/discovery/merge.py; the file was in the chat's folder.
+    monkeypatch.setattr(wb, "_chat", lambda: "c1")
+    ws = wb.WORK / "chats" / "c1"
+    assert "wrote" in wb.write_file(str(wb.WORK / "app" / "main.py"), "print('hi')")
+    assert (ws / "app" / "main.py").read_text() == "print('hi')"
+    assert wb.read_file("app/main.py") == "print('hi')"
+    assert wb.read_file(str(ws / "app" / "main.py")) == "print('hi')"
+    for shared in (".venv/bin/python", "chats/other/x.py", "scripts/index.json"):
+        with pytest.raises(ValueError, match="outside your workspace"):
+            wb.read_file(str(wb.WORK / shared))
+    r = await wb.run_shell("echo $WORKSPACE; pwd")
+    assert r["stdout"].split() == [str(ws), str(ws)]

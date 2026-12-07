@@ -704,8 +704,8 @@ def server_failed(e: BaseException) -> bool:
 # context.overflow_limit). Older tool results are shortened for the retry.
 CONTEXT_OVERFLOW_NOTE = (
     "[Your last request was too long for the model's context window, so older tool results "
-    "have been shortened. Re-read anything you still need with a narrow read (a line range or "
-    "a search), then carry on with the task.]")
+    "have been shortened or removed. Re-read anything you still need with a narrow read (a line "
+    "range or a search), then carry on with the task.]")
 
 
 # Seen 2026-11-18: Qwen started writing a whole game file in one write_file call, hit its
@@ -2273,19 +2273,24 @@ class Runtime:
                         saved = context.remember_window(agent.provider_id, agent.model, limit)
                         where = (f" Saved as {agent.model}'s context window on the {saved} provider "
                                  f"(Models page)." if saved else "")
-                        await self.save_message(
-                            deps.thread_id, Role.event,
-                            f"{agent.name}'s model server holds {limit:,} tokens for {agent.model}, not the "
-                            f"{used_window:,} Agent HQ was planning for, and refused a request that didn't "
-                            f"fit. Trimming to {limit:,} and trying again on the same model.{where}",
-                            agent_id=agent.id, kind="context_learned", window=limit)
-                        text, resume = resume_from(CONTEXT_OVERFLOW_NOTE)
-                        try:
-                            return await attempt(False, text, resume)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as again:
-                            err = again
+                        event = (f"{agent.name}'s model server holds {limit:,} tokens for {agent.model}, not "
+                                 f"the {used_window:,} Agent HQ was planning for, and refused a request that "
+                                 f"didn't fit. Trimming to {limit:,} and trying again on the same model.{where}")
+                    else:
+                        # The window was right, but the history couldn't be trimmed enough
+                        # (seen 2026-12-07: 166 small tool calls). The trim now drops the
+                        # oldest exchanges when shortening isn't enough: try once more.
+                        event = (f"{agent.name}'s request was too long for its {limit:,}-token context "
+                                 f"window; dropping its oldest tool calls and trying again on the same model.")
+                    await self.save_message(deps.thread_id, Role.event, event, agent_id=agent.id,
+                                            kind="context_learned", window=limit)
+                    text, resume = resume_from(CONTEXT_OVERFLOW_NOTE)
+                    try:
+                        return await attempt(False, text, resume)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as again:
+                        err = again
                 # A local model that thought itself past its output or time limit usually
                 # does fine with less thinking: try that once before paying for the fallback.
                 why = ran_out(err)

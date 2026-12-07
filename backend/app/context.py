@@ -38,6 +38,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -145,6 +146,136 @@ def drop_old_thinking(messages: list[ModelMessage]) -> list[ModelMessage]:
         if kept:
             out[i] = dataclasses.replace(m, parts=kept)
     return out
+
+
+_READ_STUB = "[earlier read of {path}: left out because the file was {why} later. Read it again for its current text.]"
+
+
+def _norm(path: Any) -> str:
+    import posixpath
+
+    p = posixpath.normpath(str(path or "").strip())
+    if p.startswith("/work/") and not p.startswith("/work/chats/"):
+        p = p[len("/work/"):]  # the workbench reads /work/x as x in the chat's workspace
+    return p
+
+
+def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """Leave out reads of a file that was read again, or changed, later in the history.
+
+    Seen 2026-12-07: one run read discovery/merge.py 30 times. Each read stayed in the
+    history next to the newer ones until the trim shortened them all alike, so the model
+    lost the current text, wrote edits from memory of an old version (ten failed edits in
+    two runs) and read the file yet again. A read is out of date once the file is written
+    or edited, or read again whole (or the same lines again); leaving it out keeps room
+    for the reads that are current. Works for any tool named ..read_file, write_file or
+    edit_file with a path argument (the workbench's, whatever its prefix)."""
+    calls: dict[str, tuple[str, dict]] = {}
+    for m in messages:
+        if isinstance(m, ModelResponse):
+            for p in m.parts:
+                if isinstance(p, ToolCallPart):
+                    args = p.args
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = {}
+                    calls[p.tool_call_id] = (p.tool_name, args if isinstance(args, dict) else {})
+    # Walk back from the newest: what each later call has already made out of date.
+    changed: set[str] = set()                   # paths written or edited later
+    reread: set[tuple[str, int, int]] = set()   # (path, start, end) read later; (path, 0, 0) = whole
+    stale: set[str] = set()                     # tool_call_ids of out-of-date reads
+    why: dict[str, str] = {}
+    for m in reversed(messages):
+        if isinstance(m, ModelRequest):
+            for p in m.parts:
+                if not isinstance(p, ToolReturnPart) or p.tool_call_id not in calls:
+                    continue
+                name, args = calls[p.tool_call_id]
+                path = _norm(args.get("path"))
+                if not path:
+                    continue
+                if name.endswith(("write_file", "edit_file")):
+                    changed.add(path)
+                elif name.endswith("read_file"):
+                    span = (path, int(args.get("start_line") or 0), int(args.get("end_line") or 0))
+                    if path in changed:
+                        stale.add(p.tool_call_id); why[p.tool_call_id] = "changed"
+                    elif (path, 0, 0) in reread or span in reread:
+                        stale.add(p.tool_call_id); why[p.tool_call_id] = "read again"
+                    reread.add(span)
+    if not stale:
+        return messages
+    out = list(messages)
+    for i, m in enumerate(out):
+        if not isinstance(m, ModelRequest):
+            continue
+        parts, hit = list(m.parts), False
+        for j, p in enumerate(parts):
+            if isinstance(p, ToolReturnPart) and p.tool_call_id in stale:
+                path = _norm(calls[p.tool_call_id][1].get("path"))
+                stub = _READ_STUB.format(path=path, why=why[p.tool_call_id])
+                if p.content != stub:
+                    parts[j], hit = dataclasses.replace(p, content=stub), True
+        if hit:
+            out[i] = dataclasses.replace(m, parts=parts)
+    return out
+
+
+DROPPED_PREFIX = "[Earlier tool calls in this run were removed to fit the context window: "
+KEEP_EXCHANGES = 6
+_DROPPED_N = re.compile(r"removed to fit the context window: (\d+)")
+
+
+def _drop_old_exchanges(out: list[ModelMessage], budget_tokens: int) -> tuple[list[ModelMessage], int]:
+    """Remove the oldest tool calls of the run, with their results, until the history fits.
+
+    Seen 2026-12-07: a 166-call run had every result already cut to a few hundred
+    characters, yet its calls and their wrappers still came to 49K tokens of a 65K window,
+    and the server refused it. When shortening isn't enough, whole exchanges go (a model
+    response of tool calls and the request holding their results), oldest first, keeping
+    the latest KEEP_EXCHANGES and anything carrying a message from the user. One note,
+    on the request before them, says how many went; it's updated, never repeated, since
+    the trimmed history replaces the run's own."""
+    total = 0
+    while history_tokens(out) > budget_tokens:
+        pairs = []
+        for i in range(1, len(out) - 1):
+            resp, req = out[i], out[i + 1]
+            if not (isinstance(resp, ModelResponse) and isinstance(req, ModelRequest)):
+                continue
+            ids = {p.tool_call_id for p in resp.parts if isinstance(p, ToolCallPart)}
+            if not ids or any(isinstance(p, UserPromptPart) for p in req.parts):
+                continue
+            if not all(isinstance(p, (ToolReturnPart, RetryPromptPart)) and p.tool_call_id in ids
+                       for p in req.parts):
+                continue
+            pairs.append(i)
+        if len(pairs) <= KEEP_EXCHANGES:
+            break
+        i = pairs[0]
+        calls = sum(isinstance(p, ToolCallPart) for p in out[i].parts)
+        total += calls
+        out = out[:i] + out[i + 2:]
+        # The note goes on the request just before the gap: out[i - 1] is a request,
+        # since the dropped response followed one.
+        before = i - 1
+        if not isinstance(out[before], ModelRequest):
+            continue
+        parts = list(out[before].parts)
+        k = next((k for k, p in enumerate(parts) if isinstance(p, UserPromptPart)
+                  and isinstance(p.content, str) and p.content.startswith(DROPPED_PREFIX)), None)
+        prior = int(_DROPPED_N.search(parts[k].content).group(1)) if k is not None else 0
+        note = UserPromptPart(content=(
+            f"{DROPPED_PREFIX}{prior + calls} of them, with their results. Files on disk are "
+            "current and your notes still hold what you wrote down; read again anything you need.]"))
+        if k is None:
+            parts.append(note)
+        else:
+            parts[k] = note
+        out[before] = dataclasses.replace(out[before], parts=parts)
+    return out, total
 
 
 def reply_room(max_output_tokens: int | None, window: int) -> int:
@@ -479,7 +610,7 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
     from .runtime import trim_old_tool_results
 
     def trim(messages: list[ModelMessage]) -> list[ModelMessage]:
-        out = list(trim_old_tool_results(drop_old_thinking(messages), window=window))
+        out = list(trim_old_tool_results(stub_superseded_reads(drop_old_thinking(messages)), window=window))
         if budget_tokens <= 0:
             return out
         budget = budget_tokens
@@ -536,6 +667,8 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
             "narrower tool or query, or for a web page, a screenshot or a specific element "
             "instead of the whole page]"))
         out[i] = dataclasses.replace(out[i], parts=parts)
+    if history_tokens(out) > budget_tokens:
+        out, _ = _drop_old_exchanges(out, budget_tokens)
     over = history_tokens(out) - budget_tokens
     if over > 0:
         # Nothing left that this trim can shorten: what remains is the conversation

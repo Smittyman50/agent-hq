@@ -38,7 +38,7 @@ def test_edit_refuses_ambiguous_and_missing_text(wb):
     with pytest.raises(ValueError, match="occurs 2 times"):
         t("edit_file")("a.py", "x = 1", "x = 2")
     assert "replaced 2 occurrences" in t("edit_file")("a.py", "x = 1", "x = 2", replace_all=True)
-    with pytest.raises(ValueError, match="closest text is around line 3"):
+    with pytest.raises(ValueError, match="differs from line 3 of the file in its indentation"):
         t("edit_file")("a.py", "        def handle(cmd):", "x")  # indentation differs
     with pytest.raises(ValueError, match="doesn't exist"):
         t("edit_file")("missing.py", "a", "b")
@@ -89,3 +89,28 @@ def test_tool_traces_with_pydantic_arguments_are_json_safe():
 
     assert _json_safe([{"tool": "request_subagents", "args": {"subagents": [Planned(role="Feed reader", est_minutes=5)]}}]) == \
         [{"tool": "request_subagents", "args": {"subagents": [{"role": "Feed reader", "est_minutes": 5}]}}]
+
+
+def test_a_missed_edit_shows_the_line_that_differs(wb):
+    # 2026-12-07: edits written from memory of a trimmed read; the hint must show the
+    # file's real lines, lined up, and say which one differs.
+    root, t = wb
+    (root / "schema.py").write_text(
+        "import x\n\n\nclass _Base(BaseModel):\n"
+        "    model_config = ConfigDict(extra=\"forbid\", str_strip_whitespace=True)\n\n"
+        "    id: str\n    name: str\n")
+    old = "class _Base(BaseModel):\n    model_config = ConfigDict(extra=\"forbid\")\n\n    id: str\n"
+    with pytest.raises(ValueError) as e:
+        t("edit_file")("schema.py", old, "x")
+    msg = str(e.value)
+    assert "Line 2 of your old_text differs from line 5 of the file" in msg
+    assert "str_strip_whitespace=True" in msg and "    7      id: str" in msg
+
+
+def test_a_missed_edit_spots_indentation_and_line_numbers(wb):
+    root, t = wb
+    (root / "m.py").write_text("class Link(BaseModel):\n    id: str\n")
+    with pytest.raises(ValueError, match="in its indentation"):
+        t("edit_file")("m.py", "    class Link(BaseModel):\n        id: str", "x")
+    with pytest.raises(ValueError, match="leave the numbers"):
+        t("edit_file")("m.py", "    1  class Link(BaseModel):\n    2      id: str", "x")

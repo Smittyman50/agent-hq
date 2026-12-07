@@ -46,8 +46,16 @@ ALLOW = {"agent_hq/approval": "allow"}
 
 mcp = FastMCP("workbench", instructions=(
     "Your own Linux workbench with a persistent Python environment. Each chat has its own "
-    "workspace folder, empty when the chat starts; paths are relative to it. Write code to files, run it, and read the output. Packages you install "
+    "workspace folder, empty when the chat starts. It is the current directory for run_python "
+    "and run_shell (also in $WORKSPACE): use paths relative to it everywhere, in tool calls and "
+    "in your code (open('app/main.py'), not open('/work/app/main.py')). /work itself is not "
+    "your workspace: it holds every chat's folder and the shared virtual environment. "
+    "Write code to files, run it, and read the output. The venv is on PATH, so python, pip, "
+    "pytest and anything you pip_install run by name. Packages you install "
     "with pip_install stay installed. Save scripts you'll want again with save_script. "
+    "node is installed to check JavaScript (node --check file.js) and run it; there is no npm "
+    "registry access. The workspace isn't a git repository: run git init and commit a baseline "
+    "first if you want git diff. "
     "For PDFs, the Cairo, Pango and GDK-Pixbuf libraries and fonts are installed, so "
     "pip_install weasyprint, cairosvg, reportlab or fpdf2 work; rsvg-convert turns SVG into "
     "PDF or PNG, and pdftotext, pdfinfo, pdftoppm and pdfunite come from poppler. "
@@ -76,12 +84,28 @@ def _root() -> Path:
     return root
 
 
+_SHARED = {".venv", ".runs", "scripts", "chats"}
+
+
 def _path(p: str) -> Path:
-    """A path inside the workspace (relative paths are relative to it)."""
+    """A path inside the workspace (relative paths are relative to it).
+
+    Seen 2026-12-07: agents took /work for their workspace (it was, before each chat got
+    its own folder) and asked for /work/discovery/merge.py while the file was in
+    /work/chats/<chat>/discovery/merge.py. A /work path that isn't one of the shared folders
+    now means the same path in the chat's workspace."""
     root = _root()
-    full = (root / p).resolve() if not os.path.isabs(p) else Path(p).resolve()
+    if os.path.isabs(p):
+        full = Path(p).resolve()
+        if root != WORK and full != root and root not in full.parents and WORK in full.parents:
+            rel = full.relative_to(WORK)
+            if rel.parts[0] not in _SHARED:
+                full = (root / rel).resolve()
+    else:
+        full = (root / p).resolve()
     if full != root and root not in full.parents:
-        raise ValueError(f"{p} is outside your workspace")
+        raise ValueError(f"{p} is outside your workspace ({root}); use a path relative to it, "
+                         "such as app/main.py")
     return full
 
 
@@ -91,7 +115,7 @@ def _rel(p: Path) -> str:
 
 def _env() -> dict[str, str]:
     env = dict(os.environ)
-    env.update(HOME=str(_root()), VIRTUAL_ENV=str(VENV), PYTHONUNBUFFERED="1",
+    env.update(HOME=str(_root()), WORKSPACE=str(_root()), VIRTUAL_ENV=str(VENV), PYTHONUNBUFFERED="1",
                PATH=f"{VENV / 'bin'}:{env.get('PATH', '/usr/bin:/bin')}")
     return env
 
@@ -132,8 +156,8 @@ async def _run(argv: list[str], timeout: int, stdin: str | None = None,
 async def run_python(code: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Run Python code in your workbench's virtual environment and return its output.
 
-    The working directory is your workspace, so files you write stay there. Print what you
-    want to see. timeout is in seconds (the process and its children are killed after it).
+    The working directory is your workspace ($WORKSPACE), so open files by relative path
+    (open('app/main.py')) and files you write stay there. Print what you want to see. timeout is in seconds (the process and its children are killed after it).
     Use this, not run_shell with python - <<EOF, for any Python: the code goes in as it is,
     with no shell quoting to get wrong.
     """
@@ -149,7 +173,8 @@ async def run_python(code: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
 
 @mcp.tool(meta=ASK)
 async def run_shell(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
-    """Run a bash command in your workspace (the venv is on PATH) and return its output.
+    """Run a bash command in your workspace (the venv is on PATH: python, pytest and
+    pip-installed tools run by name) and return its output.
 
     Keep it to short commands (ls, grep, wc, git, running a script you wrote). Never put
     code or file contents in the command (heredocs such as cat > f <<EOF or python - <<EOF,
@@ -157,7 +182,9 @@ async def run_shell(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     call itself unreadable, and the call fails. Write files with write_file, run Python
     with run_python, or write a script with write_file and run it here.
     """
-    return await _run(["bash", "-lc", command], timeout)
+    # Not a login shell (-l): Debian's /etc/profile resets PATH, which dropped the venv, so
+    # pytest was "command not found" and python was the system one (seen 2026-12-07).
+    return await _run(["bash", "-c", command], timeout)
 
 
 @mcp.tool(meta=ASK)
@@ -201,20 +228,48 @@ def write_file(path: str, content: str, append: bool = False) -> str:
     return f"{'appended' if append else 'wrote'} {len(content)} characters to {_rel(p)}"
 
 
+_NUMBERED = re.compile(r"^\s*\d+  ")
+NEAR_MAX_LINES = 40
+
+
 def _near(text: str, old: str) -> str:
-    """Where text most like `old` is, for an edit that didn't match exactly."""
+    """Where text most like `old` is, for an edit that didn't match exactly: the file's
+    lines lined up with old_text, and the first line that differs, so the model can copy
+    the real text instead of guessing again.
+
+    Seen 2026-12-07: ten failed edits in two runs, each from old_text written from memory
+    after the read it came from had been trimmed; the old hint showed only five lines
+    around one match, so the next try guessed again."""
     import difflib
 
     lines = text.splitlines()
-    want = next((l.strip() for l in old.splitlines() if l.strip()), "")
-    if not want or not lines:
+    olds = old.splitlines()
+    numbered = [l for l in olds if l.strip()]
+    if numbered and all(_NUMBERED.match(l) for l in numbered):
+        return (" old_text starts each line with a line number, as read_file shows them: leave the "
+                "numbers (and the two spaces after them) out.")
+    anchor = next((i for i, l in enumerate(olds) if l.strip()), None)
+    if anchor is None or not lines:
         return ""
-    best = difflib.get_close_matches(want, [l.strip() for l in lines], n=1, cutoff=0.6)
+    stripped = [l.strip() for l in lines]
+    best = difflib.get_close_matches(olds[anchor].strip(), stripped, n=1, cutoff=0.6)
     if not best:
-        return ""
-    n = [l.strip() for l in lines].index(best[0]) + 1
-    shown = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(max(1, n - 2), min(len(lines), n + 2) + 1))
-    return f" The closest text is around line {n}:\n{shown}\nCopy the text exactly, spaces and indentation included."
+        return " Read the file again (read_file with start_line and end_line) and copy the text from it."
+    start = stripped.index(best[0]) - anchor  # the file line lined up with old_text's first
+    differ = next((k for k, ol in enumerate(olds)
+                   if not 0 <= start + k < len(lines) or lines[start + k] != ol), None)
+    lo = max(0, start - 1)
+    hi = min(len(lines), start + len(olds) + 1, lo + NEAR_MAX_LINES)
+    shown = "\n".join(f"{i + 1:>5}  {lines[i]}" for i in range(lo, hi))
+    why = ""
+    if differ is not None and 0 <= start + differ < len(lines):
+        yours, theirs = olds[differ], lines[start + differ]
+        why = (f" Line {differ + 1} of your old_text differs from line {start + differ + 1} of the file"
+               + (" in its indentation" if yours.strip() == theirs.strip() else "")
+               + f":\n  yours: {yours!r}\n  file:  {theirs!r}\n")
+    return (f" The closest text is at lines {lo + 1}-{hi}.{why}\n{shown}\n"
+            "Copy old_text from these lines exactly (without the line numbers), spaces and "
+            "indentation included.")
 
 
 @mcp.tool(meta=ALLOW)

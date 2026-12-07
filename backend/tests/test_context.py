@@ -153,6 +153,56 @@ def test_calibration_compares_with_what_was_sent():
     assert context.calibration(msgs, 1000) == pytest.approx(1.5, rel=0.02)
 
 
+def _call(name, args, cid, result):
+    return [ModelResponse(parts=[ToolCallPart(name, args, tool_call_id=cid)]),
+            ModelRequest(parts=[ToolReturnPart(name, result, tool_call_id=cid)])]
+
+
+def test_reads_made_out_of_date_are_left_out():
+    # 2026-12-07: merge.py read 30 times in one run; edits written from old copies failed.
+    msgs = [ModelRequest(parts=[UserPromptPart(content="go")])]
+    msgs += _call("workbench-2_read_file", {"path": "merge.py"}, "r1", "v1 " * 500)
+    msgs += _call("workbench-2_read_file", {"path": "schema.py"}, "r2", "s " * 500)
+    msgs += _call("workbench-2_edit_file", {"path": "merge.py", "old_text": "a", "new_text": "b"}, "e1", "ok")
+    msgs += _call("workbench-2_read_file", {"path": "/work/merge.py", "start_line": 1, "end_line": 9}, "r3", "v2")
+    msgs += _call("workbench-2_read_file", {"path": "schema.py", "start_line": 5, "end_line": 9}, "r4", "part")
+    msgs += _call("workbench-2_read_file", {"path": "schema.py"}, "r5", "s2 " * 500)
+    out = context.stub_superseded_reads(msgs)
+    got = {p.tool_call_id: p.content for m in out for p in m.parts if isinstance(p, ToolReturnPart)}
+    assert "changed later" in got["r1"]          # edited after it was read
+    assert "read again later" in got["r2"] and "read again later" in got["r4"]  # read whole again
+    assert got["r3"] == "v2" and got["r5"].startswith("s2")  # the current reads stay
+    assert context.stub_superseded_reads(out) == out  # running it again changes nothing
+
+
+def test_the_oldest_exchanges_go_when_shortening_isnt_enough():
+    # 2026-12-07: 166 small calls, every result already short, still 49K of a 65K window.
+    msgs = [ModelRequest(parts=[UserPromptPart(content="build the frontend")])]
+    for i in range(160):
+        msgs += _call("workbench-2_run_shell", {"command": f"sed -n '{i},{i + 40}p' app.js " + "x" * 300},
+                      f"c{i}", "line " * 60)
+    trim = context.make_trimmer(6000, fixed_tokens=500, window=32768)
+    once = trim(msgs)
+    assert context.history_tokens(once) <= 6000
+    assert once[0].parts[0].content == "build the frontend"  # the user's request stays
+    notes = [p.content for m in once for p in m.parts
+             if isinstance(p, UserPromptPart) and p.content.startswith(context.DROPPED_PREFIX)]
+    assert len(notes) == 1
+    ids = [p.tool_call_id for m in once for p in m.parts if isinstance(p, ToolCallPart)]
+    assert ids[-1] == "c159" and len(ids) >= context.KEEP_EXCHANGES
+    rets = [p.tool_call_id for m in once for p in m.parts if isinstance(p, ToolReturnPart)]
+    assert ids == rets  # every call kept still has its result, and no result is orphaned
+    # The trimmed history replaces the run's own: trimming it again with more calls on top
+    # keeps one note, with the running count.
+    more = once + _call("workbench-2_run_shell", {"command": "ls"}, "c160", "ok " * 400)
+    twice = trim(more)
+    notes = [p.content for m in twice for p in m.parts
+             if isinstance(p, UserPromptPart) and p.content.startswith(context.DROPPED_PREFIX)]
+    assert len(notes) == 1 and context.history_tokens(twice) <= 6000
+    n1 = int(context._DROPPED_N.search(notes[0]).group(1))
+    assert n1 + len([p for m in twice for p in m.parts if isinstance(p, ToolCallPart)]) == 161
+
+
 def test_reply_room():
     assert context.reply_room(16_384, 65_536) == 16_384
     assert context.reply_room(16_384, 16_384) == 8_192  # never more than half the window
