@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 
 import httpx
 from sqlmodel import select
@@ -85,6 +87,32 @@ async def test_web_app_never_serves_files_outside_its_folder(tmp_path):
                     "/..%2fsecret.env", "/%2e%2e%2fsecret.env", "/link.env"):
             r = await c.get(raw)
             assert r.status_code == 200 and r.text == "the web app", raw
+
+
+async def test_security_headers_on_the_web_app_and_api(tmp_path, hq):
+    """FS2: a Content-Security-Policy (no inline or outside script, no framing by other
+    sites) on every response, as a backstop to the markdown sanitizer."""
+    from app.security_headers import CSP
+
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("the web app")
+    app = create_app(lifespan_=None, static_dir=static)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        for r in (await c.get("/"), await c.get("/chat/x"), await c.get("/api/agents")):  # page, route, 401
+            assert r.headers["content-security-policy"] == CSP
+            assert r.headers["x-frame-options"] == "SAMEORIGIN"
+            assert r.headers["x-content-type-options"] == "nosniff"
+    assert "script-src 'self';" in CSP and "frame-ancestors 'self'" in CSP and "unsafe-eval" not in CSP
+    assert (await hq.http.get("/api/agents")).headers["content-security-policy"] == CSP
+
+
+def test_the_web_app_build_has_no_inline_script():
+    """Angular's critical-CSS inlining adds an inline <script> that the policy blocks, which
+    would leave the app unstyled. It must stay off in production builds."""
+    angular = Path(__file__).resolve().parents[2] / "frontend" / "angular.json"
+    prod = json.loads(angular.read_text())["projects"]["frontend"]["architect"]["build"]["configurations"]["production"]
+    assert prod["optimization"]["styles"]["inlineCritical"] is False
 
 
 async def test_unknown_api_paths_are_404_not_the_web_app(hq):

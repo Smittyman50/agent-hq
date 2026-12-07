@@ -74,6 +74,8 @@ What Agent HQ does with it:
 | Package servers answer only Agent HQ | their own bearer token, checked by `mcp-proxy` | `mcp-runner/run.sh` |
 | Workbench and package server network access | the egress proxy's rules | `deploy/egress` |
 | Only `hq` can use Docker | the internal `docker-api` network | `docker-compose.yml` |
+| Agent replies can't run script in your session | the markdown sanitizer (DOMPurify), backed by a Content-Security-Policy on every response: no inline or outside script, no framing by other sites | `frontend/src/app/markdown.ts`, `backend/app/security_headers.py` |
+| Browsers only use HTTPS for the UI | HSTS from Caddy | `deploy/caddy/Caddyfile` |
 | Secrets at rest | `AHQ_SECRET_KEY` sealing (webhook secrets, channel tokens, tool server headers, provider API keys, plan sign-ins, knowledge source credentials) | `backend/app/webhooks.py`, `backend/app/sealing.py` |
 
 Approvals are a client-side control: Agent HQ applies them, the tool servers don't. A path that lets an agent's own code reach a tool server directly gets around them, which is why the network and the tokens matter.

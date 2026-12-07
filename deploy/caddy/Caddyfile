@@ -21,6 +21,11 @@
 
 	encode zstd gzip
 
+	# Browsers that have been here once use HTTPS only, for a year (no includeSubDomains:
+	# other hosts under the same name may be plain HTTP). The app sets its own
+	# Content-Security-Policy and framing headers (backend/app/security_headers.py).
+	header Strict-Transport-Security "max-age=31536000"
+
 	# Agent desktops: /desktops/desktop-1/ -> the desktop-1 container, only for someone
 	# signed in to Agent HQ. Each desktop sets SUBFOLDER=/desktops/<its name>/ to match.
 	@desktop_bare path_regexp ^/desktops/desktop-[0-9]+$
