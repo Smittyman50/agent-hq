@@ -87,8 +87,11 @@ import { Avatar } from './avatar';
         @if (ctx(); as c) {
           <p class="hint inline-hint" [class.needs-hint]="c.room_for_conversation < 1000">
             Using {{ c.window.toLocaleString() }} tokens ({{ c.source }}). Its instructions take about
-            {{ c.instruction_tokens.toLocaleString() }}, leaving about {{ c.room_for_conversation.toLocaleString() }}
-            for the conversation before older turns are summarised.
+            {{ c.instruction_tokens.toLocaleString() }} and {{ c.reply_tokens.toLocaleString() }} are kept free for the
+            reply, leaving about {{ c.room_for_conversation.toLocaleString() }} for the conversation before older turns
+            are summarised.
+            @if (c.set && c.detected && c.set !== c.detected) { The model server reports {{ c.detected.toLocaleString() }}:
+              that's the limit it enforces, whatever is set here. }
             @if (c.room_for_conversation < 1000) { That's very little: raise the window (for Ollama, OLLAMA_CONTEXT_LENGTH
               on the server, then set it here) or trim the instructions. }
           </p>

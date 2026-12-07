@@ -9,7 +9,9 @@ import json
 import threading
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.usage import RequestUsage
+from pydantic_ai.messages import (ModelRequest, ModelResponse, TextPart, ThinkingPart, ToolCallPart,
+                                 ToolReturnPart, UserPromptPart)
 
 from app import context
 from app.runtime import load_agent
@@ -102,6 +104,59 @@ def test_trimming_within_a_turn():
     sizes = [len(p.content) for m in trimmed for p in m.parts if isinstance(p, ToolReturnPart)]
     assert sizes[-1] == 3000 and max(sizes[:-1]) < 300  # the latest result is whole
     assert context.make_trimmer(0)(msgs)[2].parts[0].content == "p" * 3000  # no window, no change
+
+
+def _thinking_run(steps: int, thought: int = 4000):
+    msgs = [ModelRequest(parts=[UserPromptPart(content="build it")])]
+    for i in range(steps):
+        msgs += [ModelResponse(parts=[ThinkingPart(content=f"t{i} " + "y" * thought),
+                                      ToolCallPart("run", {"n": i}, tool_call_id=f"r{i}")]),
+                 ModelRequest(parts=[ToolReturnPart("run", "ok", tool_call_id=f"r{i}")])]
+    return msgs
+
+
+def test_only_the_latest_thinking_is_sent_back():
+    # 2026-12-07: 26 thinking blocks were two thirds of a 47K prompt; the trim couldn't
+    # shorten them and the run outgrew the server's window.
+    msgs = _thinking_run(26)
+    out = context.drop_old_thinking(msgs)
+    thoughts = [p.content for m in out for p in m.parts if isinstance(p, ThinkingPart)]
+    assert len(thoughts) == 1 and thoughts[0].startswith("t25 ")
+    calls = [p.tool_call_id for m in out for p in m.parts if isinstance(p, ToolCallPart)]
+    assert calls == [f"r{i}" for i in range(26)]  # every call and result stays paired
+    assert msgs[1].parts[0].content.startswith("t0 ")  # the stored history is untouched
+    assert context.history_tokens(out) < context.history_tokens(msgs) // 10
+
+
+def test_a_response_of_only_thinking_keeps_it():
+    msgs = [ModelRequest(parts=[UserPromptPart(content="hi")]),
+            ModelResponse(parts=[ThinkingPart(content="hmm")]),
+            ModelRequest(parts=[UserPromptPart(content="again")]),
+            ModelResponse(parts=[TextPart(content="done")])]
+    assert context.drop_old_thinking(msgs)[1].parts[0].content == "hmm"
+
+
+def test_the_trimmer_leaves_out_old_thinking_and_fits():
+    msgs = _thinking_run(26)
+    trimmed = context.make_trimmer(10_000, fixed_tokens=3_500, window=32_768)(msgs)
+    assert sum(isinstance(p, ThinkingPart) for m in trimmed for p in m.parts) == 1
+    assert context.history_tokens(trimmed) <= 10_000
+
+
+def test_calibration_compares_with_what_was_sent():
+    # The response's usage counts the prompt without old thinking; comparing it with an
+    # estimate that includes it would read as an overcount and turn calibration off.
+    msgs = _thinking_run(10)
+    sent = context.drop_old_thinking(msgs[:-1])
+    real = int((1000 + context.history_tokens(sent)) * 1.5)
+    msgs[-2] = ModelResponse(parts=msgs[-2].parts, usage=RequestUsage(input_tokens=real))
+    assert context.calibration(msgs, 1000) == pytest.approx(1.5, rel=0.02)
+
+
+def test_reply_room():
+    assert context.reply_room(16_384, 65_536) == 16_384
+    assert context.reply_room(16_384, 16_384) == 8_192  # never more than half the window
+    assert context.reply_room(None, 32_768) == 3_276
 
 
 def test_a_result_bigger_than_the_window_is_cut_to_fit():

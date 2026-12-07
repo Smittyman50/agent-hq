@@ -668,7 +668,7 @@ export interface ThinkingSupport { supported: boolean | null; note: string; leve
 
 export interface AgentContextInfo {
   window: number; source: string; detected: number | null; set: number | null;
-  instruction_tokens: number; reserve_tokens: number; room_for_conversation: number;
+  instruction_tokens: number; reserve_tokens: number; reply_tokens: number; room_for_conversation: number;
 }
 
 export interface InboxCount { requests: number; approvals: number; skills: number; profile: number; knowledge: number; goals: number; total: number; }

@@ -393,4 +393,6 @@ async def agent_context(agent_id: str, request: Request):
     cfg = context.get_settings()
     return {"window": window, "source": source, "detected": detected, "set": agent.context_window,
             "instruction_tokens": used, "reserve_tokens": cfg["reserve_tokens"],
-            "room_for_conversation": max(0, int(window * cfg["trigger_ratio"]) - used - cfg["reserve_tokens"])}
+            "reply_tokens": getattr(built, "ahq_reply_room", 0),
+            "room_for_conversation": max(0, int((window - getattr(built, "ahq_reply_room", 0)) * cfg["trigger_ratio"])
+                                         - used - cfg["reserve_tokens"])}

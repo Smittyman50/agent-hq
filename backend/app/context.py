@@ -10,8 +10,10 @@ and fits the conversation into it:
   more than a set share of the window, the older turns are summarised (by the agent's own
   model, or one you pick) and replaced by that summary; the most recent turns stay word for
   word. The conversation shows a note with the summary.
-* **Trimming, within a turn.** During a long run of tool calls, older tool results are
-  shortened, harder as the run approaches the window.
+* **Trimming, within a turn.** During a long run of tool calls, the model's earlier
+  thinking is left out (only its latest step's reasoning is sent back), and older tool
+  results are shortened, harder as the run approaches the window. The budget leaves room
+  for the reply (the agent's max output tokens).
 * **A warning** when an agent's instructions alone (its prompt, your profile, skills,
   memories, knowledge excerpts) leave too little room, which means Ollama is already
   cutting them.
@@ -35,6 +37,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -118,6 +121,37 @@ def _part_text(p: Any) -> str:
 
 def history_tokens(messages: list[ModelMessage]) -> int:
     return sum(tokens(_part_text(p)) + 4 for m in messages for p in m.parts)
+
+
+def drop_old_thinking(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """Leave out the model's thinking from all but its latest response.
+
+    Seen 2026-12-07: Hi-Tech on qwen4 (reasoning High) sent all its earlier thinking back
+    with every request: 26 blocks, about 97,000 characters, two thirds of a 47K-token
+    prompt. The trim can't shorten thinking, so the run grew past the server's 64K window
+    and failed. A model needs only the reasoning behind its latest step (Anthropic requires
+    that one during tool use; Qwen's and OpenAI's own templates drop the rest anyway). A
+    response that is nothing but thinking keeps it, so no assistant message goes out empty."""
+    last = max((i for i, m in enumerate(messages) if isinstance(m, ModelResponse)), default=-1)
+    out = list(messages)
+    for i, m in enumerate(messages):
+        if i == last or not isinstance(m, ModelResponse):
+            continue
+        if not any(isinstance(p, ThinkingPart) for p in m.parts):
+            continue
+        kept = [p for p in m.parts if not isinstance(p, ThinkingPart)]
+        if kept:
+            out[i] = dataclasses.replace(m, parts=kept)
+    return out
+
+
+def reply_room(max_output_tokens: int | None, window: int) -> int:
+    """Tokens to keep free for the model's reply: what it may write (thinking included),
+    but never more than half the window, so a large limit on a small window can't leave
+    the history no room at all. With no limit set, a tenth of the window."""
+    if max_output_tokens and max_output_tokens > 0:
+        return min(int(max_output_tokens), window // 2)
+    return int(window * 0.1)
 
 
 def turn_starts(messages: list[ModelMessage]) -> list[int]:
@@ -329,14 +363,15 @@ def calibration(messages: list[ModelMessage], fixed_tokens: int) -> float:
 
     tokens() guesses 3.5 characters a token and the fixed part is the instructions alone,
     but a model can count more (Qwen reads code and JSON at about 3) and every request also
-    carries the tool definitions (27 tools: some 3,600 tokens). Each response reports the
+    carries the tool definitions (Hi-Tech's 35 tools: some 19,000 characters, 5-6K tokens). Each response reports the
     tokens its request really took, so compare the latest one with the estimate for what
     was sent then. 1.0 when there is nothing to compare yet; never below 1, never above 2."""
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
         real = getattr(getattr(m, "usage", None), "input_tokens", 0) or 0
         if isinstance(m, ModelResponse) and real > 0:
-            estimate = fixed_tokens + history_tokens(messages[:i])
+            # What was sent then: old thinking left out, as make_trimmer does.
+            estimate = fixed_tokens + history_tokens(drop_old_thinking(messages[:i]))
             return min(2.0, max(1.0, real / max(estimate, 1)))
     return 1.0
 
@@ -352,7 +387,7 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
     from .runtime import trim_old_tool_results
 
     def trim(messages: list[ModelMessage]) -> list[ModelMessage]:
-        out = list(trim_old_tool_results(messages, window=window))
+        out = list(trim_old_tool_results(drop_old_thinking(messages), window=window))
         if budget_tokens <= 0:
             return out
         budget = budget_tokens
@@ -409,6 +444,12 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
             "narrower tool or query, or for a web page, a screenshot or a specific element "
             "instead of the whole page]"))
         out[i] = dataclasses.replace(out[i], parts=parts)
+    over = history_tokens(out) - budget_tokens
+    if over > 0:
+        # Nothing left that this trim can shorten: what remains is the conversation
+        # itself. Sent anyway; the model server may refuse it or cut the start.
+        log.warning("history still about %s tokens over its %s-token budget after trimming",
+                    f"{over:,}", f"{budget_tokens:,}")
     return out
 
 

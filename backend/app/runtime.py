@@ -2021,8 +2021,11 @@ class Runtime:
         text = "\n\n".join(instructions)
         used = context.tokens(text)
         reserve = int(context.get_settings()["reserve_tokens"])
-        # Within a run, older tool results are trimmed harder as it nears the window.
-        trimmer = context.make_trimmer(int(window * 0.9) - used - reserve if window else 0, fixed_tokens=used,
+        # Within a run, older tool results are trimmed harder as it nears the window. The
+        # reply needs room too: the server refuses prompt + max_tokens over its window.
+        # (The fallback runs without the agent's output limit: see limit_settings.)
+        room = context.reply_room(None if on_fallback else agent.max_output_tokens, window) if window else 0
+        trimmer = context.make_trimmer(window - room - used - reserve if window else 0, fixed_tokens=used,
                                        window=window)
         # Times each model request, so a server error can be told apart from a cut-off.
         request_clock = RequestClock()
@@ -2055,6 +2058,7 @@ class Runtime:
             toolsets=observed,
         )
         built.ahq_instruction_tokens = used  # for fitting the history around them
+        built.ahq_reply_room = room
         built.ahq_request_clock = request_clock
 
         @built.output_validator
@@ -2583,7 +2587,11 @@ class Runtime:
                 log.warning("context warning failed: %s", e)
         if not history:
             return history
-        budget = max(512, int(window * float(cfg["trigger_ratio"])) - used - reserve)
+        # Earlier turns' thinking isn't sent again (context.drop_old_thinking), so it
+        # shouldn't count toward compacting them either.
+        history = context.drop_old_thinking(history)
+        room = getattr(pa_agent, "ahq_reply_room", 0)
+        budget = max(512, int((window - room) * float(cfg["trigger_ratio"])) - used - reserve)
         try:
             fitted, done = await context.compact(agent, history, budget=budget, window=window)
         except Exception as e:  # never let this stop the agent from answering
