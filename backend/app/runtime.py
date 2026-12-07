@@ -58,7 +58,7 @@ from pydantic_ai.messages import (BinaryContent, ModelMessage, ModelRequest, Mod
                                   UserPromptPart)
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
-from redis.exceptions import LockError
+from redis.exceptions import LockError, LockNotOwnedError, RedisError
 from sqlmodel import select
 
 from . import attachments as att
@@ -95,6 +95,17 @@ from .models import (
 from .models import _id as _new_id
 
 log = logging.getLogger("agent_hq.runtime")
+
+
+class LockLost(Exception):
+    """A turn lost its hold on the conversation (audit B1): the lock expired, so another turn
+    may be writing the same history. The turn stops instead of writing over it."""
+
+
+LOST_LOCK_MESSAGE = ("This turn was stopped because it lost its hold on the conversation (the worker "
+                     "stalled or Valkey was unreachable for about a minute), so another turn could have "
+                     "been writing to it at the same time. Nothing from it was saved. Send your message "
+                     "again if you still need an answer.")
 
 # The worker slot (semaphore) of the job running in the current task, if any.
 slot_var: ContextVar[asyncio.Semaphore | None] = ContextVar("ahq_slot", default=None)
@@ -1613,20 +1624,24 @@ class Runtime:
         key = huddles.checkpoint_key(thread, job.assignee_agent_id) if thread else thread_id
         # One turn at a time per checkpoint: per conversation, or per member in a huddle, so
         # huddle members can answer at the same time (each has its own history).
-        lock = self.broker.thread_lock(key, ttl=60)
+        lock = self.broker.thread_lock(key, ttl=self.LOCK_TTL)
         async with released_slot():  # don't hold a slot while queued behind another turn
             await lock.acquire()
-        keeper = asyncio.create_task(self._keep_lock(lock))
+        lost = asyncio.Event()
+        keeper = asyncio.create_task(self._keep_lock(lock, lost, key))
+        taken_over = False
         try:
             await self.broker.publish(thread_id, "status", state="thinking",
                                       agent_id=job.assignee_agent_id, job_id=job.id)
-            out = await self.graph.ainvoke(
+            out = await self._unless_lost(self.graph.ainvoke(
                 # attachments always set: graph state carries over between turns otherwise
                 {"agent_id": job.assignee_agent_id, "prompt": job.task, "job_id": job.id,
                  "attachments": list((job.meta or {}).get("attachments") or []),
                  "thread_id": thread_id},
-                config={"configurable": {"thread_id": key}})
+                config={"configurable": {"thread_id": key}}), lost)
             reply = out["reply"]
+            if lost.is_set():  # lost just as the graph finished: don't save over another turn
+                raise LockLost()
             if await self._stop_pending(job.id):
                 # You pressed Stop while the reply was being written: a delegate stopped a
                 # moment earlier can hand the lead its "stopped" result, and the lead answers
@@ -1646,23 +1661,39 @@ class Runtime:
             learning.job_finished(job.id, "done")
             await self._pad_done(job.id)
             await self._huddle_continue(job, reply)
+        except LockLost:
+            current = load_job(job.id)
+            if current and (current.attempts != job.attempts or current.worker != job.worker):
+                # Another worker reclaimed this same job (this one stalled past its heartbeat)
+                # and runs it now: leave the job and the conversation to that run.
+                taken_over = True
+                log.warning("turn %s lost its conversation lock; worker %s runs it again now",
+                            job.id, current.worker)
+                return
+            log.warning("turn %s lost its conversation lock; stopping it", job.id)
+            await self._turn_failed(job, thread_id, LOST_LOCK_MESSAGE)
         except Exception as e:
             log.exception("turn %s failed", job.id)
-            await self.save_message(thread_id, Role.event, f"Error: {e}", kind="error")
-            if (job.meta or {}).get("channel_id"):
-                await notifications.reply_back(self, thread_id, job, f"That turn failed: {e}",
-                                               _agent_name(job.assignee_agent_id))
-            update_job(job.id, status=JobStatus.failed, error=str(e), finished_at=_now())
-            skills.finish_job(job.id, "failed")
-            learning.job_finished(job.id, "failed")
-            await self._pad_done(job.id)
-            await self._huddle_continue(job, None)  # the other agents you asked still answer
+            await self._turn_failed(job, thread_id, str(e))
         finally:
             keeper.cancel()
-            with contextlib.suppress(LockError):
+            with contextlib.suppress(LockError):  # a lost lock isn't ours to release any more
                 await lock.release()
-            await self.broker.publish(thread_id, "status", state="idle",
-                                      agent_id=job.assignee_agent_id)
+            if not taken_over:
+                await self.broker.publish(thread_id, "status", state="idle",
+                                          agent_id=job.assignee_agent_id)
+
+    async def _turn_failed(self, job: Job, thread_id: str, error: str) -> None:
+        """Record a failed turn: the error in the chat (and on its channel), the job failed."""
+        await self.save_message(thread_id, Role.event, f"Error: {error}", kind="error")
+        if (job.meta or {}).get("channel_id"):
+            await notifications.reply_back(self, thread_id, job, f"That turn failed: {error}",
+                                           _agent_name(job.assignee_agent_id))
+        update_job(job.id, status=JobStatus.failed, error=error, finished_at=_now())
+        skills.finish_job(job.id, "failed")
+        learning.job_finished(job.id, "failed")
+        await self._pad_done(job.id)
+        await self._huddle_continue(job, None)  # the other agents you asked still answer
 
     async def _huddle_continue(self, job: Job, reply: str | None) -> None:
         try:
@@ -1670,12 +1701,43 @@ class Runtime:
         except Exception:  # the reply is saved; a missing next turn mustn't fail this one
             log.exception("huddle: couldn't queue the next turn after %s", job.id)
 
-    @staticmethod
-    async def _keep_lock(lock) -> None:
+    # The conversation lock lives LOCK_TTL seconds and is renewed every LOCK_RENEW, so a
+    # renewal can fail twice (a Valkey blip) before the lock lapses.
+    LOCK_TTL = 60
+    LOCK_RENEW = 20
+
+    @classmethod
+    async def _keep_lock(cls, lock, lost: asyncio.Event, key: str) -> None:
         while True:
-            await asyncio.sleep(20)
-            with contextlib.suppress(LockError):
-                await lock.extend(60, replace_ttl=True)
+            await asyncio.sleep(cls.LOCK_RENEW)
+            try:
+                await lock.extend(cls.LOCK_TTL, replace_ttl=True)
+            except LockNotOwnedError:  # it expired (a long stall, Valkey down): maybe taken
+                log.warning("conversation lock %s expired before it was renewed", key)
+                lost.set()
+                return
+            except (LockError, RedisError, OSError) as e:
+                log.warning("couldn't renew conversation lock %s (%s); trying again", key, e)
+
+    @staticmethod
+    async def _unless_lost(work, lost: asyncio.Event):
+        """Await `work`, but cancel it and raise LockLost if the lock is lost first, so a
+        turn that no longer holds the conversation stops writing its history."""
+        work = asyncio.ensure_future(work)
+        watch = asyncio.ensure_future(lost.wait())
+        try:
+            await asyncio.wait({work, watch}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:  # this turn was cancelled (Stop, shutdown): so is the work
+            work.cancel()
+            raise
+        finally:
+            watch.cancel()
+        if work.done():
+            return work.result()
+        work.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await work
+        raise LockLost()
 
     # ------------------------------------------------------------ tasks
 
