@@ -154,10 +154,9 @@ _READ_STUB = "[earlier read of {path}: left out because the file was {why} later
 def _norm(path: Any) -> str:
     import posixpath
 
-    p = posixpath.normpath(str(path or "").strip())
-    if p.startswith("/work/") and not p.startswith("/work/chats/"):
-        p = p[len("/work/"):]  # the workbench reads /work/x as x in the chat's workspace
-    return p
+    # As written: the workbench takes an absolute path as it is and a relative one in the
+    # chat's workspace, so /work/x and x are different files.
+    return posixpath.normpath(str(path or "").strip())
 
 
 _SED_RANGE = re.compile(r"^(\d+)(?:,(\d+))?p$")

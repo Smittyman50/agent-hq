@@ -47,9 +47,11 @@ ALLOW = {"agent_hq/approval": "allow"}
 mcp = FastMCP("workbench", instructions=(
     "Your own Linux workbench with a persistent Python environment. Each chat has its own "
     "workspace folder, empty when the chat starts. It is the current directory for run_python "
-    "and run_shell (also in $WORKSPACE): use paths relative to it everywhere, in tool calls and "
-    "in your code (open('app/main.py'), not open('/work/app/main.py')). /work itself is not "
-    "your workspace: it holds every chat's folder and the shared virtual environment. "
+    "and run_shell (also in $WORKSPACE), and relative paths in every tool go there: keep your "
+    "project in it and use relative paths (app/main.py). /work itself is not your workspace: it "
+    "holds every chat's folder and the shared virtual environment. An absolute path means the "
+    "same place in every tool, so a project made elsewhere under /work (as in an older chat) is "
+    "still reachable by its absolute path. "
     "Write code to files, run it, and read the output. The venv is on PATH, so python, pip, "
     "pytest and anything you pip_install run by name. Packages you install "
     "with pip_install stay installed. Save scripts you'll want again with save_script. "
@@ -88,33 +90,38 @@ def _root() -> Path:
     return root
 
 
-_SHARED = {".venv", ".runs", "scripts", "chats"}
-
-
 def _path(p: str) -> Path:
-    """A path inside the workspace (relative paths are relative to it).
+    """A path in the workbench: relative paths are relative to the chat's workspace,
+    absolute ones are taken as they are, as run_shell and run_python take them.
 
-    Seen 2026-12-07: agents took /work for their workspace (it was, before each chat got
-    its own folder) and asked for /work/discovery/merge.py while the file was in
-    /work/chats/<chat>/discovery/merge.py. A /work path that isn't one of the shared folders
-    now means the same path in the chat's workspace."""
+    Seen 2026-12-08: the file tools read /work/desktop as the chat's own desktop folder
+    (a mapping added on 2026-12-07) while the shell, where the project had been made,
+    read it as /work/desktop itself. edit_file couldn't find files the shell could,
+    write_file made copies the shell didn't see, and the agent spent its requests copying
+    files back. Every tool now agrees on what a path means. The chat folder is about focus,
+    not a wall: anything under /work but another chat's folder is reachable, as it is
+    from the shell."""
     root = _root()
-    if os.path.isabs(p):
-        full = Path(p).resolve()
-        if root != WORK and full != root and root not in full.parents and WORK in full.parents:
-            rel = full.relative_to(WORK)
-            if rel.parts[0] not in _SHARED:
-                full = (root / rel).resolve()
-    else:
-        full = (root / p).resolve()
-    if full != root and root not in full.parents:
-        raise ValueError(f"{p} is outside your workspace ({root}); use a path relative to it, "
-                         "such as app/main.py")
+    full = Path(p).resolve() if os.path.isabs(p) else (root / p).resolve()
+    if full != WORK and WORK not in full.parents:
+        raise ValueError(f"{p} is outside the workbench: use a path relative to your workspace "
+                         f"({root}), such as app/main.py")
+    if root != WORK and (full == CHATS or CHATS in full.parents) and full != root and root not in full.parents:
+        raise ValueError(f"{p} is outside your workspace: it's in another chat's folder. Use a path "
+                         f"relative to your workspace ({root}), such as app/main.py")
     return full
 
 
+def _missing(p: str, full: Path) -> str:
+    """Why a path isn't there, with where relative paths go."""
+    return (f"{p} doesn't exist ({full}). Relative paths are relative to your workspace, "
+            f"{_root()}, in every tool; an absolute path means the same in every tool.")
+
+
 def _rel(p: Path) -> str:
-    return str(p.relative_to(_root()))
+    """How to show a path: relative to the workspace when it's in it, else in full."""
+    root = _root()
+    return str(p.relative_to(root)) if p == root or root in p.parents else str(p)
 
 
 def _env() -> dict[str, str]:
@@ -233,7 +240,10 @@ def read_file(path: str, max_chars: int = MAX_OUTPUT, start_line: int = 0, end_l
     # Seen 2026-12-07: max_chars=50000 pulled a 43,000-character file into a 65K-token
     # window in one call; trimming then cut it and the model read it again, 30 times in all.
     max_chars = max(1000, min(int(max_chars or MAX_OUTPUT), READ_MAX))
-    whole = _path(path).read_text(errors="replace")
+    full = _path(path)
+    if not full.is_file():
+        raise ValueError(_missing(path, full) if not full.exists() else f"{path} is a folder: use list_files")
+    whole = full.read_text(errors="replace")
     text = whole
     if start_line or end_line:
         lines = whole.splitlines()
@@ -328,7 +338,7 @@ def edit_file(path: str, old_text: str = "", new_text: str = "", replace_all: bo
     """
     p = _path(path)
     if not p.is_file():
-        raise ValueError(f"{path} doesn't exist; create it with write_file")
+        raise ValueError(_missing(path, p) + " To make a new file, use write_file.")
     if edits is not None and old_text:
         raise ValueError("pass either old_text/new_text or edits, not both")
     steps = edits if edits is not None else [{"old_text": old_text, "new_text": new_text,
@@ -373,15 +383,18 @@ def edit_file(path: str, old_text: str = "", new_text: str = "", replace_all: bo
 
 @mcp.tool(meta=ALLOW, annotations={"readOnlyHint": True})
 def list_files(path: str = ".", depth: int = 2) -> list[str]:
-    """List files in your workspace (folders end with /). Hidden folders are skipped."""
-    root, top = _path(path), _root()
+    """List files in your workspace, or a folder in it (folders end with /). Hidden folders
+    are skipped. Paths come back as you'd pass them to the other tools."""
+    root = _path(path)
+    if not root.is_dir():
+        raise ValueError(_missing(path, root) if not root.exists() else f"{path} is a file, not a folder")
     out: list[str] = []
 
     def walk(d: Path, level: int) -> None:
         for child in sorted(d.iterdir()):
             if child.name.startswith(".") or len(out) >= 500:
                 continue
-            rel = str(child.relative_to(top))
+            rel = _rel(child)
             if child.is_dir():
                 out.append(rel + "/")
                 if level < depth:

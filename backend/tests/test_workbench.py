@@ -95,16 +95,31 @@ async def test_the_shell_has_the_venv_on_path(wb):
     assert all(line.startswith(str(wb.VENV)) for line in r["stdout"].split())
 
 
-async def test_work_paths_mean_the_chats_workspace(wb, monkeypatch):
-    # 2026-12-07: agents asked for /work/discovery/merge.py; the file was in the chat's folder.
+async def test_every_tool_reads_a_path_the_same_way(wb, monkeypatch):
+    # 2026-12-08: the project was made with the shell at /work/desktop; the file tools read
+    # /work/desktop as the chat's own folder, so edit_file couldn't find the files and
+    # write_file made copies the shell didn't see.
     monkeypatch.setattr(wb, "_chat", lambda: "c1")
     ws = wb.WORK / "chats" / "c1"
-    assert "wrote" in wb.write_file(str(wb.WORK / "app" / "main.py"), "print('hi')")
-    assert (ws / "app" / "main.py").read_text() == "print('hi')"
-    assert wb.read_file("app/main.py") == "print('hi')"
-    assert wb.read_file(str(ws / "app" / "main.py")) == "print('hi')"
-    for shared in (".venv/bin/python", "chats/other/x.py", "scripts/index.json"):
-        with pytest.raises(ValueError, match="outside your workspace"):
-            wb.read_file(str(wb.WORK / shared))
-    r = await wb.run_shell("echo $WORKSPACE; pwd")
-    assert r["stdout"].split() == [str(ws), str(ws)]
+    r = await wb.run_shell(f"mkdir -p {wb.WORK}/desktop && echo 'x = 1' > {wb.WORK}/desktop/config.py")
+    assert r["exit_code"] == 0
+    proj = str(wb.WORK / "desktop")
+    assert any(f.endswith("config.py  (6 bytes)") for f in wb.list_files(proj))
+    assert wb.read_file(f"{proj}/config.py") == "x = 1\n"
+    assert "replaced 1 occurrence" in wb.edit_file(f"{proj}/config.py", "x = 1", "x = 2")
+    assert "wrote" in wb.write_file(f"{proj}/main.py", "print('hi')")
+    r = await wb.run_shell(f"cat {proj}/config.py {proj}/main.py")
+    assert r["stdout"] == "x = 2\nprint('hi')"                         # the shell sees the same files
+    assert not (ws / "desktop").exists()                                # and no copies in the chat folder
+    # Relative paths are the chat's workspace, in every tool.
+    assert "wrote" in wb.write_file("app/main.py", "print('ws')")
+    assert (ws / "app" / "main.py").read_text() == "print('ws')"
+    r = await wb.run_shell("echo $WORKSPACE; pwd; cat app/main.py")
+    assert r["stdout"].split() == [str(ws), str(ws), "print('ws')"]
+    # A missing file says where relative paths go.
+    with pytest.raises(ValueError, match="Relative paths are relative to your workspace"):
+        wb.edit_file("desktop/config.py", "x", "y")
+    with pytest.raises(ValueError, match="doesn't exist"):
+        wb.list_files("nope")
+    with pytest.raises(ValueError, match="outside the workbench"):
+        wb.read_file("/etc/passwd")

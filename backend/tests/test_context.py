@@ -164,7 +164,7 @@ def test_reads_made_out_of_date_are_left_out():
     msgs += _call("workbench-2_read_file", {"path": "merge.py"}, "r1", "v1 " * 500)
     msgs += _call("workbench-2_read_file", {"path": "schema.py"}, "r2", "s " * 500)
     msgs += _call("workbench-2_edit_file", {"path": "merge.py", "old_text": "a", "new_text": "b"}, "e1", "ok")
-    msgs += _call("workbench-2_read_file", {"path": "/work/merge.py", "start_line": 1, "end_line": 9}, "r3", "v2")
+    msgs += _call("workbench-2_read_file", {"path": "./merge.py", "start_line": 1, "end_line": 9}, "r3", "v2")
     msgs += _call("workbench-2_read_file", {"path": "schema.py", "start_line": 5, "end_line": 9}, "r4", "part")
     msgs += _call("workbench-2_read_file", {"path": "schema.py"}, "r5", "s2 " * 500)
     msgs += _call("workbench-2_read_file", {"path": "big.py", "start_line": 1, "end_line": 280}, "b1", "x " * 500)
