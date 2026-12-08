@@ -153,3 +153,23 @@ async def test_a_run_survives_more_tool_errors_than_the_retry_limit(wb, wb_url):
     result = await agent.run("fix engine.py")
     assert result.output.startswith("I couldn't find")
     assert len(errors) == 6 and all("isn't in engine.py" in e for e in errors)
+
+
+
+async def test_the_workbench_s_instructions_reach_the_model(wb, wb_url):
+    # 2026-12-08: pydantic-ai leaves a server's instructions out by default, so none of the
+    # workbench's guidance reached the model. Agent HQ's own servers now send theirs.
+    from pydantic_ai import RunContext
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.usage import RunUsage
+
+    from app.models import ToolServer
+    from app.runtime import mcp_toolset
+
+    own = mcp_toolset(ToolServer(name="workbench-1", url=wb_url, resource_id="r1"), "chat-a")
+    other = mcp_toolset(ToolServer(name="catalog-thing", url=wb_url), "chat-a")
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    async with own, other:
+        mine = await own.get_instructions(ctx)
+        assert mine is not None and "relative paths" in mine.content and "costs a model request" in mine.content
+        assert await other.get_instructions(ctx) is None

@@ -289,6 +289,13 @@ CHAT_HEADER = "X-AgentHQ-Chat"
 
 
 def mcp_toolset(srv: ToolServer, chat: str | None = None) -> MCPToolset:
+    # The server's own instructions go to the model for the servers Agent HQ runs itself
+    # (a workbench's or desktop's, resource_id set). Seen 2026-12-08: pydantic-ai leaves
+    # them out by default, so none of the workbench's guidance (the workspace and relative
+    # paths, the venv on PATH, read_file over sed, batching calls) ever reached the model;
+    # only the tool descriptions did. Other servers' instructions stay out: a catalog
+    # server's text isn't ours to put in every prompt.
+    own = bool(srv.resource_id)
     if srv.transport == Transport.http:
         if not srv.url:
             raise ValueError(f"tool server {srv.name} has no URL")
@@ -299,11 +306,12 @@ def mcp_toolset(srv: ToolServer, chat: str | None = None) -> MCPToolset:
             headers = {k: unseal(v) for k, v in srv.headers.items()}
         if chat and not srv.desktop:
             headers[CHAT_HEADER] = chat
-        return MCPToolset(srv.url, id=srv.name, headers=headers or None, tool_error_behavior="failed")
+        return MCPToolset(srv.url, id=srv.name, headers=headers or None, tool_error_behavior="failed",
+                          include_instructions=own)
     if not srv.command:
         raise ValueError(f"tool server {srv.name} has no command")
     config = {"mcpServers": {srv.name: {"command": srv.command, "args": srv.args, "env": srv.env}}}
-    return MCPToolset(config, id=srv.name, tool_error_behavior="failed")
+    return MCPToolset(config, id=srv.name, tool_error_behavior="failed", include_instructions=own)
 
 
 def agent_tool_servers(agent: AgentDef) -> list[ToolServer]:
