@@ -167,11 +167,20 @@ def test_reads_made_out_of_date_are_left_out():
     msgs += _call("workbench-2_read_file", {"path": "/work/merge.py", "start_line": 1, "end_line": 9}, "r3", "v2")
     msgs += _call("workbench-2_read_file", {"path": "schema.py", "start_line": 5, "end_line": 9}, "r4", "part")
     msgs += _call("workbench-2_read_file", {"path": "schema.py"}, "r5", "s2 " * 500)
+    msgs += _call("workbench-2_read_file", {"path": "big.py", "start_line": 1, "end_line": 280}, "b1", "x " * 500)
+    msgs += _call("workbench-2_read_file", {"path": "big.py", "start_line": 280, "end_line": 560}, "b2", "y " * 500)
+    msgs += _call("workbench-2_read_file", {"path": "big.py", "start_line": 100, "end_line": 200}, "b3", "z")
+    msgs += _call("workbench-2_read_file", {"path": "new.py"}, "n1", "old " * 500)
+    msgs += _call("workbench-2_write_file", {"path": "new.py", "content": "fresh"}, "w1", "wrote")
     out = context.stub_superseded_reads(msgs)
     got = {p.tool_call_id: p.content for m in out for p in m.parts if isinstance(p, ToolReturnPart)}
-    assert "changed later" in got["r1"]          # edited after it was read
+    # 2026-12-08: an edit changes a few lines; making every read stale on each edit had the
+    # model re-read a whole 787-line file after every edit.
+    assert got["r1"].startswith("v1")
     assert "read again later" in got["r2"] and "read again later" in got["r4"]  # read whole again
     assert got["r3"] == "v2" and got["r5"].startswith("s2")  # the current reads stay
+    assert got["b1"].startswith("x") and got["b2"].startswith("y")  # chunks: a narrower read covers neither
+    assert "rewritten later" in got["n1"]
     assert context.stub_superseded_reads(out) == out  # running it again changes nothing
 
 
@@ -184,14 +193,31 @@ def test_shell_reads_count_as_reads():
     msgs += _call(sh, {"command": "head -n 40 README.md"}, "s3", "c " * 400)
     msgs += _call(sh, {"command": "grep -n def app.py | head"}, "s4", "d " * 400)  # not a plain read
     msgs += _call(sh, {"command": "sed -n '120,320p' app/static/app.js"}, "s5", "a2 " * 400)
-    msgs += _call(sh, {"command": "sed -i 's/x/y/' app/static/index.html"}, "s6", "")
+    msgs += _call("workbench-2_write_file", {"path": "app/static/index.html", "content": "<p>"}, "s6", "wrote")
     msgs += _call("workbench-2_read_file", {"path": "README.md"}, "s7", "c2 " * 400)
     got = {p.tool_call_id: p.content for m in context.stub_superseded_reads(msgs)
            for p in m.parts if isinstance(p, ToolReturnPart)}
     assert "read again later" in got["s1"] and got["s5"].startswith("a2")  # same lines again
-    assert "changed later" in got["s2"]                                   # sed -i after the cat
+    assert "rewritten later" in got["s2"]                                 # written anew after the cat
     assert "read again later" in got["s3"]                                # whole file read after
     assert got["s4"].startswith("d ")                                     # pipelines are left alone
+
+
+def test_reading_a_file_in_chunks_keeps_the_chunks():
+    # 2026-12-08: reading chunk 3 of a 787-line file cut chunks 1 and 2 (read a second
+    # earlier) to 400 characters, and the model read them again, 70 times in one run.
+    msgs = [ModelRequest(parts=[UserPromptPart(content="fix the collector")])]
+    for i in range(30):  # older work in the run
+        msgs += _call("workbench-2_run_shell", {"command": f"grep -n x f{i}.py"}, f"o{i}", "old " * 400)
+    for k, (a, b) in enumerate(((1, 280), (280, 560), (560, 787))):
+        msgs += _call("workbench-2_read_file", {"path": "snmp.py", "start_line": a, "end_line": b},
+                      f"c{k}", "line of code " * 1000)
+    budget = context.history_tokens(msgs) - 6000  # over by a few old results' worth
+    out = context.make_trimmer(budget, fixed_tokens=500, window=65536)(msgs)
+    got = {p.tool_call_id: p.content for m in out for p in m.parts if isinstance(p, ToolReturnPart)}
+    assert all(len(got[f"c{k}"]) == len("line of code " * 1000) for k in range(3))  # the chunks stay whole
+    assert len(got["o0"]) < 600  # the oldest went instead
+    assert context.history_tokens(out) <= budget
 
 
 def test_the_oldest_exchanges_go_when_shortening_isnt_enough():

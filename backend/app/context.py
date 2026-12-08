@@ -170,12 +170,19 @@ def _file_op(name: str, args: dict) -> tuple[str, str, tuple[int, int]] | None:
 
     Covers the workbench's read_file, write_file and edit_file (any prefix), and the
     one-file shell reads models use in their place: cat f, sed -n 'a,bp' f, head and tail
-    (seen 2026-12-07: 83 sed -n reads in one run), and sed -i, which changes the file.
+    (seen 2026-12-07: 83 sed -n reads in one run).
     A command with pipes, redirects or several commands is left alone."""
     import shlex
 
-    if name.endswith(("write_file", "edit_file")):
-        return ("change", _norm(args.get("path")), (0, 0)) if args.get("path") else None
+    if name.endswith("write_file"):
+        # A whole new file. Not edit_file: it changes a few lines, and making every read
+        # of the file stale on each edit had the model re-read the whole file after
+        # every edit (seen 2026-12-08: 70 reads of one 787-line file in 150 requests).
+        # The edit's own result shows the changed lines, and a missed edit shows the
+        # file's real text.
+        if not args.get("path") or args.get("append"):
+            return None
+        return ("change", _norm(args.get("path")), (0, 0))
     if name.endswith("read_file"):
         if not args.get("path"):
             return None
@@ -200,8 +207,6 @@ def _file_op(name: str, args: dict) -> tuple[str, str, tuple[int, int]] | None:
     if tool == "sed" and len(argv) == 4 and argv[1] == "-n" and (m := _SED_RANGE.match(argv[2])):
         first = int(m.group(1))
         return ("read", path, (first, int(m.group(2) or first)))
-    if tool == "sed" and "-i" in argv[1:-1]:
-        return ("change", path, (0, 0))
     if tool in ("head", "tail"):
         n = 10
         if len(argv) == 4 and argv[1] == "-n" and argv[2].isdigit():
@@ -214,6 +219,15 @@ def _file_op(name: str, args: dict) -> tuple[str, str, tuple[int, int]] | None:
     return None
 
 
+def _covers(later: tuple[int, int], earlier: tuple[int, int]) -> bool:
+    """Whether a later read (first, last; (0, 0) = whole file) includes an earlier one."""
+    if later == (0, 0) or later == earlier:
+        return True
+    if earlier == (0, 0) or min(later + earlier) < 1:  # tail reads (negative) only match themselves
+        return False
+    return later[0] <= earlier[0] and (later[1] == 0 or (earlier[1] != 0 and later[1] >= earlier[1]))
+
+
 def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Leave out reads of a file that was read again, or changed, later in the history.
 
@@ -221,8 +235,8 @@ def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
     history next to the newer ones until the trim shortened them all alike, so the model
     lost the current text, wrote edits from memory of an old version (ten failed edits in
     two runs) and read the file yet again. A read is out of date once the file is written
-    or edited, or read again whole (or the same lines again); leaving it out keeps room
-    for the reads that are current. See _file_op for the calls that count."""
+    anew, or once a later read covers the same lines; leaving it out keeps room for the
+    reads that are current. See _file_op for the calls that count."""
     calls: dict[str, tuple[str, str, tuple[int, int]]] = {}
     for m in messages:
         if isinstance(m, ModelResponse):
@@ -252,8 +266,8 @@ def stub_superseded_reads(messages: list[ModelMessage]) -> list[ModelMessage]:
                 changed.add(path)
                 continue
             if path in changed:
-                stale[p.tool_call_id] = "changed"
-            elif (path, (0, 0)) in reread or (path, span) in reread:
+                stale[p.tool_call_id] = "rewritten"
+            elif any(_covers(later, span) for later_path, later in reread if later_path == path):
                 stale[p.tool_call_id] = "read again"
             reread.add((path, span))
     if not stale:
@@ -672,27 +686,58 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
     return trim
 
 
+PROTECT_RECENT = 6  # results the trim reaches last: what the model is working with now
+_SHORTENED = "… [shortened to fit the context window: about {n:,} characters. Read again only the part you need.]"
+
+
+def _shorten(out: list[ModelMessage], i: int, j: int, limit: int) -> bool:
+    p = out[i].parts[j]
+    if _has_binary(p.content):
+        return False
+    text = _part_text(p)
+    if len(text) <= limit + 120 or text.startswith(("[earlier read of", )):
+        return False
+    parts = list(out[i].parts)
+    parts[j] = dataclasses.replace(p, content=text[:limit] + _SHORTENED.format(n=len(text)))
+    out[i] = dataclasses.replace(out[i], parts=parts)
+    return True
+
+
 def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
-    """Trim the newest results harder until the history fits budget_tokens (by the estimate)."""
+    """Trim until the history fits budget_tokens (by the estimate), oldest first.
+
+    Seen 2026-12-08: the old order cut every result but the newest two to 400
+    characters at once, so reading a file's third chunk wiped out the first two, read
+    a second earlier, and the model read them again: 70 reads of one file, 5 changes
+    in 150 requests. Now the oldest results go first, one at a time, and only as far as
+    needed; then the oldest exchanges; the latest PROTECT_RECENT results are cut last."""
     if history_tokens(out) <= budget_tokens:
         return out
+    out = list(out)
+    returns = [(i, j) for i, m in enumerate(out) if isinstance(m, ModelRequest)
+               for j, p in enumerate(m.parts) if isinstance(p, ToolReturnPart)]
+    older, recent = returns[:-PROTECT_RECENT], returns[-PROTECT_RECENT:]
+    for limit in (400, 120):
+        for i, j in older:
+            if _shorten(out, i, j, limit) and history_tokens(out) <= budget_tokens:
+                return out
+    # Long tool-call arguments (whole files sent to write_file) count too: keep the
+    # latest few whole.
+    from .runtime import shorten_old_tool_calls
+    out = shorten_old_tool_calls(out, keep=PROTECT_RECENT)
+    if history_tokens(out) <= budget_tokens:
+        return out
+    out, _ = _drop_old_exchanges(out, budget_tokens)
+    if history_tokens(out) <= budget_tokens:
+        return out
+    # Only now the recent ones, oldest of them first, keeping the newest two longest.
     returns = [(i, j) for i, m in enumerate(out) if isinstance(m, ModelRequest)
                for j, p in enumerate(m.parts) if isinstance(p, ToolReturnPart)]
     for limit, keep in ((400, 2), (120, 1)):
-        for i, j in returns[:-keep] if keep else returns:
-            p = out[i].parts[j]
-            text = _part_text(p)
-            if len(text) > limit:
-                parts = list(out[i].parts)
-                parts[j] = dataclasses.replace(p, content=text[:limit] + f"… [shortened to fit the context window; "
-                                                                         f"call {p.tool_name} again if you need it]")
-                out[i] = dataclasses.replace(out[i], parts=parts)
-        if history_tokens(out) <= budget_tokens:
-            break
+        for i, j in returns[:-keep]:
+            if _shorten(out, i, j, limit) and history_tokens(out) <= budget_tokens:
+                return out
     if history_tokens(out) > budget_tokens:
-        # Long tool-call arguments (whole files sent to write_file) count too: keep only
-        # the latest call whole.
-        from .runtime import shorten_old_tool_calls
         out = shorten_old_tool_calls(out, keep=1)
     # Still too big: the newest results themselves don't fit (a full page snapshot of a
     # long web page can be 100k+ tokens). Sent whole, the model server would cut the
@@ -717,8 +762,6 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
             "narrower tool or query, or for a web page, a screenshot or a specific element "
             "instead of the whole page]"))
         out[i] = dataclasses.replace(out[i], parts=parts)
-    if history_tokens(out) > budget_tokens:
-        out, _ = _drop_old_exchanges(out, budget_tokens)
     over = history_tokens(out) - budget_tokens
     if over > 0:
         # Nothing left that this trim can shorten: what remains is the conversation
