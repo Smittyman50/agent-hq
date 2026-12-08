@@ -321,6 +321,65 @@ def _near(text: str, old: str) -> str:
             "indentation included.")
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _reindented(text: str, old: str, new: str, path: Path) -> tuple[int, int, str] | None:
+    """Where old_text is in the file if only its leading spaces are off, and new_text
+    shifted to match: (start, end, replacement), or None.
+
+    Seen 2026-12-08: of four missed edits in two runs, two were the right lines with the
+    wrong indentation, copied from read_file's numbered lines: a whole block four spaces
+    too deep, and a first line with four spaces too many. Each cost a failed call and a
+    retry. Only a unique block of whole lines, equal but for leading spaces, with one shift
+    for every line (the first may have its own); no tabs; and a Python file must still
+    compile afterwards, or the edit fails as before."""
+    olds = old.split("\n")
+    while olds and not olds[-1].strip():
+        olds.pop()
+    if not any(l.strip() for l in olds) or any("\t" in l[:len(l) - len(l.lstrip())] for l in olds):
+        return None
+    lines = text.split("\n")
+    want = [l.strip() for l in olds]
+    hits = [i for i in range(len(lines) - len(olds) + 1)
+            if all(lines[i + k].strip() == want[k] for k in range(len(olds)))]
+    if len(hits) != 1:
+        return None
+    i = hits[0]
+    if any("\t" in lines[i + k][:_indent(lines[i + k]) + 1] for k in range(len(olds))):
+        return None
+    marked = [k for k, l in enumerate(olds) if l.strip()]
+    shifts = [_indent(lines[i + k]) - _indent(olds[k]) for k in marked]
+    rest = shifts[1:] or shifts
+    if len(set(rest)) != 1:
+        return None
+    shift, first = rest[0], marked[0]
+    out = []
+    for k, line in enumerate(new.split("\n")):
+        if not line.strip():
+            out.append(line)
+            continue
+        d = shifts[0] if (k == first and shifts[0] != shift and _indent(line) == _indent(olds[first])) else shift
+        if _indent(line) + d < 0:
+            return None
+        out.append(" " * (_indent(line) + d) + line.lstrip(" "))
+    start = sum(len(l) + 1 for l in lines[:i])
+    end = start + len("\n".join(lines[i:i + len(olds)]))
+    repl = "\n".join(out)
+    if path.suffix == ".py":
+        try:
+            compile(text, str(path), "exec")
+        except SyntaxError:
+            pass  # it didn't compile before either: nothing to check against
+        else:
+            try:
+                compile(text[:start] + repl + text[end:], str(path), "exec")
+            except SyntaxError:
+                return None
+    return start, end, repl
+
+
 @mcp.tool(meta=ALLOW)
 def edit_file(path: str, old_text: str = "", new_text: str = "", replace_all: bool = False,
               edits: list[dict[str, Any]] | None = None) -> str:
@@ -347,6 +406,7 @@ def edit_file(path: str, old_text: str = "", new_text: str = "", replace_all: bo
         raise ValueError("edits is empty")
     original = text = p.read_text(errors="replace")
     done: list[tuple[int, int, int]] = []  # (first line, lines in new text, occurrences) per edit
+    reindented: list[int] = []  # edits applied with old_text's indentation corrected
     for n, step in enumerate(steps, 1):
         if not isinstance(step, dict):
             raise ValueError(f"edit {n} isn't an object with old_text and new_text")
@@ -358,6 +418,13 @@ def edit_file(path: str, old_text: str = "", new_text: str = "", replace_all: bo
             raise ValueError(f"{which}old_text is empty; to add to the end of a file, use write_file "
                              "with append" + undone)
         count = text.count(old)
+        loose = _reindented(text, old, new, p) if count == 0 and not every else None
+        if loose:
+            start, end, repl = loose
+            text = text[:start] + repl + text[end:]
+            done.append((text.count("\n", 0, start) + 1, repl.count("\n"), 1))
+            reindented.append(n)
+            continue
         if count == 0:
             raise ValueError(f"{which}old_text isn't in {path}" + (" (after the edits before it)" if n > 1 else "")
                              + "." + _near(text, old) + undone)
@@ -370,14 +437,19 @@ def edit_file(path: str, old_text: str = "", new_text: str = "", replace_all: bo
     if text != original:
         p.write_text(text)
     lines = text.splitlines()
+    note = ""
+    if reindented:
+        which = "it" if len(done) == 1 else "edit " + ", ".join(map(str, reindented))
+        note = (f" ({which} matched only with its indentation corrected: old_text was indented "
+                "differently from the file, so new_text was shifted to match; check the result)")
     if len(done) == 1:
         first, extra, count = done[0]
         last = min(len(lines), first + extra)
         shown = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(max(1, first - 1), min(len(lines), last + 1) + 1))
         what = f"{count} occurrences" if count > 1 else "1 occurrence"
-        return f"replaced {what} in {_rel(p)}. Now around line {first}:\n{shown}"
+        return f"replaced {what} in {_rel(p)}{note}. Now around line {first}:\n{shown}"
     where = ", ".join(f"line {first}" for first, _, _ in done)
-    return (f"applied {len(done)} edits to {_rel(p)} (now {len(lines)} lines), at {where}. "
+    return (f"applied {len(done)} edits to {_rel(p)}{note} (now {len(lines)} lines), at {where}. "
             "Read the file back if you need to check them.")
 
 

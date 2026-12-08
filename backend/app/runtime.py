@@ -3458,11 +3458,15 @@ class Runtime:
 
         def read_skill_file(ctx: RunContext[RunDeps], name: str, path: str) -> dict:
             """Read a file that comes with a skill (e.g. references/REFERENCE.md or a script in
-            scripts/), as listed by load_skill."""
+            scripts/), as listed by load_skill. Not for files you are working on: those are
+            read with the workbench's read_file."""
             me = load_agent(ctx.deps.agent_id)
             k = skills.find(name, me)
             if k is None:
-                return {"error": f"no skill named {name!r}; see list_skills"}
+                # Seen 2026-12-08: called with a workbench file (tests/test_game.py) five times.
+                hint = ("; for a file in your workbench, use read_file"
+                        if "/" in str(name) or "." in str(name) else "")
+                return {"error": f"no skill named {name!r}; see list_skills{hint}"}
             return skills.read_file(k, path)
 
         def list_skills(ctx: RunContext[RunDeps], query: str = "") -> list[dict]:

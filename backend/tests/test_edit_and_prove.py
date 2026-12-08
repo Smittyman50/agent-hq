@@ -38,8 +38,9 @@ def test_edit_refuses_ambiguous_and_missing_text(wb):
     with pytest.raises(ValueError, match="occurs 2 times"):
         t("edit_file")("a.py", "x = 1", "x = 2")
     assert "replaced 2 occurrences" in t("edit_file")("a.py", "x = 1", "x = 2", replace_all=True)
-    with pytest.raises(ValueError, match="differs from line 3 of the file in its indentation"):
-        t("edit_file")("a.py", "        def handle(cmd):", "x")  # indentation differs
+    # Indentation off on a line that's there once: matched, and the new text shifted.
+    out = t("edit_file")("a.py", "        def handle(cmd):", "        def handle(command):")
+    assert "indentation corrected" in out and "\n    def handle(command):" in (root / "a.py").read_text()
     with pytest.raises(ValueError, match="doesn't exist"):
         t("edit_file")("missing.py", "a", "b")
 
@@ -107,11 +108,45 @@ def test_a_missed_edit_shows_the_line_that_differs(wb):
     assert "str_strip_whitespace=True" in msg and "    7      id: str" in msg
 
 
+def test_an_edit_off_only_in_indentation_still_applies(wb):
+    # 2026-12-08: a block copied four spaces too deep, and a first line with four spaces
+    # too many, from read_file's numbered lines; each cost a failed call and a retry.
+    root, t = wb
+    (root / "test_render.py").write_text(
+        "@pytest.mark.parametrize('state', ['a'])\n"
+        "def test_draw(fake, state):\n"
+        "    game = Game(seed=1)\n"
+        "    if state:\n"
+        "        game.state = state\n"
+        "    bottom = fake.get(0)\n"
+        "    assert 'x' in bottom\n")
+    # The whole block four spaces too deep: new_text comes back four spaces shallower.
+    out = t("edit_file")("test_render.py",
+                         "        bottom = fake.get(0)\n        assert 'x' in bottom",
+                         "        bottom = fake.get(1)\n        assert 'y' in bottom")
+    assert "indentation corrected" in out
+    text = (root / "test_render.py").read_text()
+    assert "    bottom = fake.get(1)\n    assert 'y' in bottom\n" in text
+    # Only the first line too deep, the rest right.
+    out = t("edit_file")("test_render.py",
+                         "    def test_draw(fake, state):\n    game = Game(seed=1)",
+                         "    def test_draw(fake, state, seed):\n    game = Game(seed=seed)")
+    text = (root / "test_render.py").read_text()
+    assert "\ndef test_draw(fake, state, seed):\n    game = Game(seed=seed)\n" in text
+    compile(text, "test_render.py", "exec")
+
+
 def test_a_missed_edit_spots_indentation_and_line_numbers(wb):
     root, t = wb
-    (root / "m.py").write_text("class Link(BaseModel):\n    id: str\n")
+    (root / "m.py").write_text("class Link(BaseModel):\n    id: str\n    name: str\n")
+    # Lines shifted by different amounts: not one shift, so no guess; the hint says why.
     with pytest.raises(ValueError, match="in its indentation"):
-        t("edit_file")("m.py", "    class Link(BaseModel):\n        id: str", "x")
+        t("edit_file")("m.py", "class Link(BaseModel):\n        id: str\n  name: str", "x")
+    # A shift that would break the Python file: refused.
+    (root / "n.py").write_text("def f():\n    if a:\n        b()\n    c()\n")
+    with pytest.raises(ValueError):
+        t("edit_file")("n.py", "        if a:\n            b()", "if a:\nb()")
+    assert (root / "n.py").read_text() == "def f():\n    if a:\n        b()\n    c()\n"
     with pytest.raises(ValueError, match="leave the numbers"):
         t("edit_file")("m.py", "    1  class Link(BaseModel):\n    2      id: str", "x")
 
