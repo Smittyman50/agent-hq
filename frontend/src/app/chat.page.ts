@@ -27,6 +27,9 @@ const outputsClosedAt = new Map<string, number>();
 /** Per chat: how many plans it had when you closed Next actions. It opens again when a new one starts. */
 const plansClosedAt = new Map<string, number>();
 const LIVE_PLAN = ['working', 'writing'];
+/** Activity kinds that mean something went wrong (runtime.py): an error, a fallback model, a retry. */
+const PROBLEM_EVENTS = new Set(['error', 'model_fallback', 'cut_off_retry', 'context_learned', 'think_less',
+  'step_retry', 'context_warning']);
 const STEP_MARK: Record<PlanStep['status'], string> = {
   pending: '○', running: '●', done: '✓', partial: '!', failed: '✕', skipped: '–', stopped: '■' };
 /** The @huddle entry in the mention list: every member at once (app/huddles.py). */
@@ -213,7 +216,7 @@ const EVERYONE = '__huddle__';
                 }
               </div>
             } @else {
-            <div class="msg {{ m.role }}" [id]="'msg-' + m.id">
+            <div class="msg {{ m.role }}" [class.problem]="isProblem(m)" [id]="'msg-' + m.id">
               @if (m.role === 'agent') {
                 <div class="who"><hq-avatar [agent]="agentById(m.agent_id)" [size]="24" [active]="isActive(m.agent_id)" /> {{ agentName(m.agent_id) }}
                   @if (m.meta?.['kind'] === 'huddle_finding') { <span class="muted finding-for">· findings for {{ m.meta?.['requester'] ?? 'the huddle' }}</span> }
@@ -425,10 +428,18 @@ const EVERYONE = '__huddle__';
               @if (p.brief) { <div class="plan-brief muted">{{ p.brief }}</div> }
               <ol class="plan-steps">
                 @for (st of p.steps; track st.n) {
-                  <li class="plan-step {{ st.status }}" [title]="st.details || st.title">
+                  @let open = stepOpen(p, st);
+                  <li class="plan-step {{ st.status }}" [class.expandable]="canExpand(st)" [class.open]="open"
+                    [title]="open ? '' : canExpand(st) ? 'Click to show the whole step' : st.title"
+                    [attr.role]="canExpand(st) ? 'button' : null" [attr.tabindex]="canExpand(st) ? 0 : null"
+                    [attr.aria-expanded]="canExpand(st) ? open : null"
+                    (click)="toggleStep(p, st)" (keydown.enter)="toggleStep(p, st)" (keydown.space)="$event.preventDefault(); toggleStep(p, st)">
                     <span class="step-mark">{{ mark(st.status) }}</span>
-                    <span class="step-text"><span class="step-title">{{ st.title }}</span>
-                      @if (st.summary && st.status !== 'running') { <span class="step-sum">{{ st.summary }}</span> }</span>
+                    <span class="step-text"><span class="step-title">{{ st.title }}@if (canExpand(st)) {<span class="step-chev">{{ open ? '▾' : '▸' }}</span>}</span>
+                      @if (open) {
+                        @if (st.details && st.details !== st.title) { <span class="step-details">{{ st.details }}</span> }
+                        @if (st.summary) { <div class="step-sum full"><hq-md [text]="st.summary" /></div> }
+                      } @else if (st.summary && st.status !== 'running') { <span class="step-sum">{{ st.summary }}</span> }</span>
                   </li>
                 }
               </ol>
@@ -1082,6 +1093,10 @@ export class ChatPage implements OnInit, OnDestroy {
   uploadError = signal('');
   dropping = signal(false);
 
+  /** Activity that says something went wrong: shown in red so it stands out from routine steps. */
+  isProblem(m: Message) {
+    return m.role === 'event' && PROBLEM_EVENTS.has(String(m.meta?.['kind'] ?? ''));
+  }
   filesOf(m: Message): Attachment[] { return (m.meta?.['attachments'] as Attachment[]) ?? []; }
 
   // ---- Next actions: the steps a request was broken into (app/nextactions.py)
@@ -1089,6 +1104,16 @@ export class ChatPage implements OnInit, OnDestroy {
   /** Closed by default; opens when a plan starts in this chat, unless you closed it since. */
   showPlans = signal(false);
   isLive(p: Plan) { return LIVE_PLAN.includes(p.status); }
+  /** Steps you opened to read in full, by job and step number. */
+  openSteps = signal<Set<string>>(new Set());
+  canExpand(st: PlanStep) { return !!(st.summary || (st.details && st.details !== st.title)); }
+  stepOpen(p: Plan, st: PlanStep) { return this.openSteps().has(`${p.job_id}:${st.n}`); }
+  toggleStep(p: Plan, st: PlanStep) {
+    if (!this.canExpand(st)) return;
+    if (window.getSelection()?.toString()) return;  // selecting text to copy isn't a click to fold
+    const key = `${p.job_id}:${st.n}`;
+    this.openSteps.update(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+  }
   mark(status: PlanStep['status']) { return STEP_MARK[status] ?? '○'; }
   doneCount(p: Plan) { return p.steps.filter(s => ['done', 'partial', 'failed', 'skipped', 'stopped'].includes(s.status)).length; }
   planPill(p: Plan) { return this.isLive(p) ? 'working' : p.status === 'interrupted' ? 'partial' : p.status; }

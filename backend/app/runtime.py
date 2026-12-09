@@ -1651,6 +1651,9 @@ class Runtime:
         try:
             await self.broker.publish(thread_id, "status", state="thinking",
                                       agent_id=job.assignee_agent_id, job_id=job.id)
+            # A chat still called "Chat with …" is named now, while the agent works, from what
+            # you asked (a greeting leaves it for the next turn), not after the reply.
+            titles.title_soon(thread_id, self.broker, early=True)
             out = await self._unless_lost(self.graph.ainvoke(
                 # attachments always set: graph state carries over between turns otherwise
                 {"agent_id": job.assignee_agent_id, "prompt": job.task, "job_id": job.id,
@@ -1674,7 +1677,6 @@ class Runtime:
                 # Before the job is done, so whatever waits on the job sees the event in memory
                 await self._capture_event(job, reply)
             update_job(job.id, status=JobStatus.done, result={"reply": reply}, finished_at=_now())
-            titles.title_soon(thread_id, self.broker)  # a chat still called "Chat with …" gets a name
             skills.finish_job(job.id, "done")
             learning.job_finished(job.id, "done")
             await self._pad_done(job.id)

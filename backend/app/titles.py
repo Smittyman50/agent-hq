@@ -1,8 +1,11 @@
 """Short titles for conversations, so the sidebar says what each chat is about.
 
-A chat started from the UI is called "Chat with <agent>" until its first reply; then the
-summary model (Settings → Conversations, if you picked one) or the agent's own model names
-it in a few words. If the model fails, the first thing you said is used instead.
+A chat started from the UI is called "Chat with <agent>" until you give the agent something
+to work on: as each turn starts, the summary model (Settings → Conversations, if you picked
+one) or the agent's own model reads what you've said so far and names the chat in a few
+words, alongside the work rather than after it. A greeting or small talk leaves the default
+name for the next turn to try. If the model fails, what you asked is used instead.
+Chats from before titles existed are named at start-up from their opening and first reply.
 Scheduled and event chats keep the names they were given.
 """
 
@@ -24,8 +27,15 @@ MAX_CHARS = 60
 RULES = """Name this conversation for a sidebar list. Reply with the title only: 3 to 7
 words, no quotes, no trailing punctuation, no preamble. Name the subject (e.g. Wedding
 venues near Roanoke, May 2028), not the fact that it's a conversation."""
+EARLY_RULES = RULES + """
+The agent hasn't answered yet. If the user hasn't asked for anything to be done or answered
+yet (only a greeting, thanks or small talk), reply with NONE instead of a title."""
+NONE = "NONE"
+# A failed model names the chat from your message only when it reads like a request
+MIN_FALLBACK_WORDS = 4
 
 _tasks: set[asyncio.Task] = set()
+_naming: set[str] = set()  # chats being named now: one namer per chat at a time
 
 
 def needs_title(t: Thread) -> bool:
@@ -66,7 +76,16 @@ def _opening(thread_id: str) -> tuple[str, str]:
     return user, agent
 
 
-async def _ask_model(agent: AgentDef, user: str, reply: str, thread_id: str | None = None) -> str:
+def _asked_so_far(thread_id: str) -> list[str]:
+    """What you've said in the chat so far, oldest first: the request may come after a hello."""
+    with db.session() as s:
+        msgs = s.exec(select(Message).where(Message.thread_id == thread_id, Message.role == Role.user)
+                      .order_by(Message.created_at.desc()).limit(4)).all()
+    return [m.content.strip() for m in reversed(msgs) if m.content.strip()]
+
+
+async def _ask_model(agent: AgentDef, user: str, reply: str, thread_id: str | None = None,
+                     early: bool = False) -> str:
     from pydantic_ai import Agent
 
     from .context import get_settings
@@ -79,7 +98,7 @@ async def _ask_model(agent: AgentDef, user: str, reply: str, thread_id: str | No
         model, settings = build_model_for(cfg.get("provider_id"), cfg["model"], "the summary model"), None
     else:
         model, settings = build_agent_model(agent), await own_model_settings(agent)
-    namer = Agent(model, instructions=RULES, name=f"{agent.name} (naming the chat)",
+    namer = Agent(model, instructions=EARLY_RULES if early else RULES, name=f"{agent.name} (naming the chat)",
                   model_settings=settings)
     prompt = f"The user said:\n{user[:1500]}"
     if reply:
@@ -89,22 +108,50 @@ async def _ask_model(agent: AgentDef, user: str, reply: str, thread_id: str | No
     return clean(str(result.output))
 
 
-async def title_thread(thread_id: str, broker=None) -> str | None:
-    """Name the chat if it still has its default name. Returns the new title, if any."""
+def _is_none(title: str) -> bool:
+    return title.strip().upper().rstrip(".") in (NONE, "N/A", "NO TITLE")
+
+
+async def title_thread(thread_id: str, broker=None, early: bool = False) -> str | None:
+    """Name the chat if it still has its default name. Returns the new title, if any.
+
+    early: the turn has just started, so name it from what you've asked alone, and leave
+    the default name if that's only a greeting (the next turn tries again).
+    """
+    if thread_id in _naming:
+        return None
+    _naming.add(thread_id)
+    try:
+        return await _title_thread(thread_id, broker, early)
+    finally:
+        _naming.discard(thread_id)
+
+
+async def _title_thread(thread_id: str, broker, early: bool) -> str | None:
     with db.session() as s:
         t = s.get(Thread, thread_id)
         agent = s.get(AgentDef, t.agent_id) if t else None
     if t is None or agent is None or not needs_title(t):
         return None
-    user, reply = _opening(thread_id)
+    if early:
+        said = _asked_so_far(thread_id)
+        user, reply, latest = "\n\n".join(said), "", (said[-1] if said else "")
+    else:
+        user, reply = _opening(thread_id)
+        latest = user
     if not user:
         return None
     try:
-        title = await _ask_model(agent, user, reply, thread_id)
+        title = await _ask_model(agent, user, reply, thread_id, early=early)
     except Exception as e:  # noqa: BLE001  (a title is never worth failing over)
         log.warning("couldn't name chat %s with a model: %s", thread_id, e)
         title = ""
-    title = title or fallback(user)
+    if early and _is_none(title):
+        return None  # nothing to work on yet: keep the default name for now
+    if not title:
+        if early and len(latest.split()) < MIN_FALLBACK_WORDS:
+            return None  # "hi" isn't a name; the next turn tries again
+        title = fallback(latest)
     with db.session() as s:
         t = s.get(Thread, thread_id)
         if t is None or not needs_title(t):  # renamed or deleted meanwhile
@@ -119,9 +166,9 @@ async def title_thread(thread_id: str, broker=None) -> str | None:
     return title
 
 
-def title_soon(thread_id: str, broker=None) -> None:
+def title_soon(thread_id: str, broker=None, early: bool = False) -> None:
     """Name the chat in the background (the turn that triggered it doesn't wait)."""
-    task = asyncio.create_task(title_thread(thread_id, broker))
+    task = asyncio.create_task(title_thread(thread_id, broker, early))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
