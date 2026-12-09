@@ -62,7 +62,9 @@ legend { color: var(--muted); padding: 0 4px; }
 .msg .body { white-space: pre-wrap; overflow-wrap: anywhere; padding: 9px 12px; border-radius: 10px; background: var(--panel2); line-height: 1.45; }
 .msg.user { align-self: flex-end; } .msg.user .body { background: #1f3a52; }
 .msg.event { align-self: flex-start; max-width: 92%; } .msg.event .body { background: transparent; border: 1px dashed var(--line); color: var(--muted); font-size: 12.5px; }
-/* Activity that means something went wrong (an error, a fallback model, a retry) stands out in red. */
+/* Activity stands out: routine steps in green, anything that went wrong (an error, a fallback model, a retry) in red. */
+.msg.event:not(.problem) .who { color: var(--ok); }
+.msg.event:not(.problem) .body { background: rgba(92, 194, 143, .10); border: 1px solid var(--ok); color: #bfe8d2; }
 .msg.event.problem .who { color: var(--bad); }
 .msg.event.problem .body { background: rgba(230, 106, 90, .12); border: 1px solid var(--bad); color: #f3c4bd; }
 .activity { flex: none; border-top: 1px solid var(--line); max-height: 180px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 12px; background: var(--panel); }
@@ -520,8 +522,8 @@ table.grid tr.current td { color: var(--text); font-weight: 600; }
 .grid.approvals td.center { text-align: center; }
 
 /* Long conversations: compaction notes and context warnings in chat */
-.note-line { align-self: center; max-width: 760px; font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap;
-  gap: 6px; align-items: center; padding: 4px 10px; border: 1px dashed var(--border); border-radius: 8px; }
+.note-line { align-self: flex-start; max-width: 760px; font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap;
+  gap: 6px; align-items: center; padding: 4px 10px; border: 1px dashed var(--line); border-radius: 8px; }
 .note-line details { flex-basis: 100%; }
 .note-line summary { cursor: pointer; }
 .note-line.warn { color: var(--warn); border-color: var(--warn); }
