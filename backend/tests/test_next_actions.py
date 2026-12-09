@@ -391,3 +391,29 @@ def test_the_reply_is_told_which_files_the_steps_already_sent():
     assert "Files already attached during the steps (they go with your reply): tetris_game.tar.gz" in text
     assert "Send each finished file once" in text
     assert "Don't send files to the user from a step" in nextactions.STEP_RULES
+
+
+async def test_a_worker_going_away_waits_for_the_plan_to_be_saved(hq, planning_on, monkeypatch):
+    # 2026-12-09: the deploy's SQLite test run read the plan as "working": the turn was
+    # cancelled, but the job ended before the turn's own cleanup had saved the plan as
+    # "interrupted". A slow save makes that race happen every time.
+    real_save = nextactions.save
+
+    async def slow_save(*a, **kw):
+        await asyncio.sleep(0.3)
+        return await real_save(*a, **kw)
+
+    monkeypatch.setattr(nextactions, "save", slow_save)
+    HANG["step2"] = 0
+    worker = await hq.start_worker(name="A")
+    agent = await hq.agent(name="Hi-Tech", model="fake:planner-hangs")
+    t = await hq.thread(agent["id"])
+    await hq.say(t["id"], "build me a zork inspired text based game")
+
+    async def in_step_2():
+        return HANG["step2"] >= 1
+    await _wait_for(in_step_2)
+    job = hq.jobs()[-1]
+    await worker.stop(graceful=False)
+    plan = await nextactions.load(hq.runtime.broker.r, job.id)
+    assert plan["status"] == "interrupted"

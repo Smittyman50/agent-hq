@@ -102,6 +102,8 @@ class LockLost(Exception):
     may be writing the same history. The turn stops instead of writing over it."""
 
 
+CLEANUP_WAIT_S = 10  # how long a cancelled turn may take to record where it got to
+
 LOST_LOCK_MESSAGE = ("This turn was stopped because it lost its hold on the conversation (the worker "
                      "stalled or Valkey was unreachable for about a minute), so another turn could have "
                      "been writing to it at the same time. Nothing from it was saved. Send your message "
@@ -1745,6 +1747,12 @@ class Runtime:
             await asyncio.wait({work, watch}, return_when=asyncio.FIRST_COMPLETED)
         except BaseException:  # this turn was cancelled (Stop, shutdown): so is the work
             work.cancel()
+            # Let the work finish its own cleanup before this returns: it records where it
+            # got to (a plan saved as interrupted, so the next worker resumes it). Seen
+            # 2026-12-09: without the wait, a worker going away mid-step could finish first,
+            # and the plan was left "working" (the deploy's SQLite test run).
+            with contextlib.suppress(BaseException):
+                await asyncio.wait({work}, timeout=CLEANUP_WAIT_S)
             raise
         finally:
             watch.cancel()
