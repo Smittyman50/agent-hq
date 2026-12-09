@@ -127,6 +127,8 @@ For every tool on every tool server, you choose under **Settings → Tools → (
 
 A rule on `*` covers every tool on that server that doesn't have its own rule. A server can suggest a mode for each tool in the tool's MCP metadata (`{"agent_hq/approval": "ask"}`); the workbench does this for the tools that run code. Your rules always win. A tool with no rule and no suggestion is allowed, so your existing tool servers behave exactly as before.
 
+Every call and its decision (ran, blocked, denied, not approved in time) is logged for the [sentry](sentry.md), which tells you when a tool that can change things ran on Allow only because nothing was set for it (R6), or when an agent went around a call you refused (R3).
+
 **When a call needs your OK:**
 - **Where it shows up:** in the conversation, as a card showing exactly what the agent wants to run, with code and commands shown as code. It also appears in the **Requests** inbox (with the sidebar badge) and on your [notification channels](notifications.md#notifications-telegram-discord-and-mqtt) as a `tool_approval` notice, which you can approve or deny from Telegram or Discord.
 - **Your options:** approve it; approve it and don't ask again for that tool, from that agent, in that conversation, for an hour; or deny it, optionally with a note the agent sees.

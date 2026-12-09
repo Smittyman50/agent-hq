@@ -15,8 +15,10 @@ x-labtools: &labtools
   volumes:
     - ./deploy/lab/inventory.yaml:/etc/labtools/inventory.yaml:ro
     - ./deploy/caddy/root_ca.crt:/etc/labtools/root_ca.crt:ro   # your step-ca root
+    - sentry-reports:/var/log/agent-hq-sentry                   # refused calls, for the sentry
   environment: &labtools-env
     LAB_CA_FILE: /etc/labtools/root_ca.crt
+    SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
 
 services:
   # Read-only: network devices, DNS, DHCP and probes.
@@ -58,6 +60,7 @@ services:
       - ./deploy/lab/inventory.yaml:/etc/labtools/inventory.yaml:ro
       - ./deploy/caddy/root_ca.crt:/etc/labtools/root_ca.crt:ro
       - ./deploy/lab/ssh:/etc/labtools/ssh:ro       # id_ed25519 + known_hosts
+      - sentry-reports:/var/log/agent-hq-sentry
     environment:
       <<: *labtools-env
       LABTOOLS_NAME: lab-ops

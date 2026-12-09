@@ -63,8 +63,8 @@ from sqlmodel import select
 
 from . import attachments as att
 from . import knowledge_proposals as kprop
-from . import activity, approvals, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, huddles, nextactions, notifications, resources, scratchpad, speed, workitems
+from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
+from . import budgets, huddles, nextactions, notifications, redact, resources, scratchpad, speed, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model
@@ -183,9 +183,12 @@ def save_trace(job_id: str | None, trace: list[dict]) -> None:
     if not job_id or not trace:
         return
     try:
-        brief = _json_safe([{k: v for k, v in t.items() if not k.endswith("_full")} for t in trace[-60:]])
-        full = _json_safe([{"tool": t["tool"], "args": t.get("args_full", {}), "result": t.get("result_full"),
-                            "error": t.get("error")} for t in trace[-100:]])
+        # Secrets an agent typed or read (a sign-in, a config file) are masked first (audit B8).
+        brief = redact.value(_json_safe([{k: v for k, v in t.items() if not k.endswith("_full")}
+                                         for t in trace[-60:]]))
+        full = redact.value(_json_safe([{"tool": t["tool"], "args": t.get("args_full", {}),
+                                         "result": t.get("result_full"), "error": t.get("error")}
+                                        for t in trace[-100:]]))
         with db.session() as s:
             job = s.get(Job, job_id)
             if job is not None:
@@ -1101,28 +1104,46 @@ class ApprovalToolset(WrapperToolset):
     async def call_tool(self, name, tool_args, ctx: RunContext[RunDeps], tool):
         metadata = (getattr(tool, "tool_def", None) and tool.tool_def.metadata) or {}
         meta = metadata.get("meta")
+        annotations = metadata.get("annotations") or {}
         mode = approvals.mode_for(self.rules, name, meta)
-        read_only = self.read_only or bool((metadata.get("annotations") or {}).get("readOnlyHint"))
+        read_only = self.read_only or bool(annotations.get("readOnlyHint"))
         if ctx.deps.replay is not None:  # a test run: only Allow + safe-in-tests tools run for real
             live = (self.eval_live or {}).get(name, read_only)
             if mode != "allow" or not live or not ctx.deps.replay.live_allowed:
                 return ctx.deps.replay.not_available(name, tool_args, mode, live)
             ctx.deps.replay.went_live(name)
             return await super().call_tool(name, tool_args, ctx, tool)
+        d = ctx.deps
+        log_row = {"agent_id": d.agent_id, "job_id": d.job_id, "thread_id": d.thread_id,
+                   "agent_name": (audit.actor.get().get("name") or "")
+                   if audit.actor.get().get("id") == d.agent_id else "",
+                   "server_id": self.server_id, "server_name": self.server_name, "tool": name,
+                   "mode": mode, "mode_source": audit.mode_source(self.rules, name, meta),
+                   "read_only": read_only, "cautious": bool(d.cautious), "args": tool_args,
+                   "destructive": (bool(annotations["destructiveHint"])
+                                   if annotations.get("destructiveHint") is not None else None)}
         if mode == "block":
+            await audit.tool_call(**log_row, outcome="blocked")
             return Refusal(f"Not allowed: the user has blocked {name} on {self.server_name}. "
                            "Don't try to do the same thing another way; say what you needed it for.")
         reason = ""
-        if mode == "allow" and ctx.deps.cautious and not read_only:
+        if mode == "allow" and d.cautious and not read_only:
             mode = "ask"
             reason = "This work was started by a webhook, so tools that can change things ask first."
-        if mode == "ask" and not approvals.remembered(ctx.deps.agent_id, ctx.deps.thread_id,
-                                                      self.server_id, name):
-            decision = await self.rt.ask_approval(ctx.deps, self.server_id, self.server_name,
+        if mode == "ask" and not approvals.remembered(d.agent_id, d.thread_id, self.server_id, name):
+            log_row["asked"] = True
+            decision = await self.rt.ask_approval(d, self.server_id, self.server_name,
                                                   name, tool_args, reason=reason)
             if decision["status"] != "approved":
+                await audit.tool_call(**log_row, outcome=decision["status"])
                 return Refusal(decision["message"])
-        return await super().call_tool(name, tool_args, ctx, tool)
+        try:
+            result = await super().call_tool(name, tool_args, ctx, tool)
+        except Exception:
+            await audit.tool_call(**log_row, outcome="error")
+            raise
+        await audit.tool_call(**log_row, outcome="ran")
+        return result
 
 
 @dataclass
@@ -1157,8 +1178,9 @@ class ObservedToolset(WrapperToolset):
                                           error=f"shared desktop busy: {busy.get('agent')} is using it")
                 return DESKTOP_BUSY.format(agent=busy.get("agent") or "another agent")
         await self.broker.publish(d.thread_id, "tool_call", agent=self.agent_name,
-                                  agent_id=d.agent_id, tool=name, args=tool_args, depth=d.depth)
-        step = {"tool": name, "args": _brief(tool_args), "args_full": tool_args}
+                                  agent_id=d.agent_id, tool=name, args=redact.value(tool_args),
+                                  depth=d.depth)
+        step = {"tool": name, "args": _brief(redact.value(tool_args)), "args_full": tool_args}
         d.trace.append(step)
         timed = await activity.tool_started(self.broker.r, agent_id=d.agent_id, job_id=d.job_id,
                                             tool=name)
@@ -1179,7 +1201,7 @@ class ObservedToolset(WrapperToolset):
         step["result"] = _brief(result)
         step["result_full"] = _brief(result, 8000)
         await self.broker.publish(d.thread_id, "tool_result", agent=self.agent_name,
-                                  agent_id=d.agent_id, tool=name, preview=str(result)[:500],
+                                  agent_id=d.agent_id, tool=name, preview=redact.text(str(result)[:500]),
                                   depth=d.depth)
         return result
 
@@ -1488,6 +1510,8 @@ class Runtime:
 
     async def _execute(self, job: Job, worker: str) -> None:
         assignee = load_agent(job.assignee_agent_id)
+        # Changes made while this job runs are the agent's (app/audit.py, the sentry's R5).
+        audit.set_agent(assignee.id, assignee.name, job.id)
         with job_span(job, assignee.name, worker) as span:
             # Shown as running on the Activity page while it lasts (app/activity.py).
             async with activity.job_running(self.broker.r, job, assignee, worker):
@@ -3207,7 +3231,13 @@ class Runtime:
         """'' if the script may run, else why not: it follows the workbench's rule for
         run_python (blocked, ask, allow; ask first when a webhook started the work)."""
         mode = approvals.mode_for(wb.approval_rules, "run_python", {approvals.META_KEY: "ask"})
+        log_row = {"agent_id": deps.agent_id, "job_id": deps.job_id, "thread_id": deps.thread_id,
+                   "server_id": wb.id, "server_name": wb.name, "tool": "run_with_tools", "mode": mode,
+                   "mode_source": audit.mode_source(wb.approval_rules, "run_python",
+                                                    {approvals.META_KEY: "ask"}),
+                   "read_only": False, "cautious": bool(deps.cautious), "args": {"code": code}}
         if mode == "block":
+            await audit.tool_call(**log_row, outcome="blocked")
             return (f"Not allowed: the user has blocked running code on {wb.name}, so scripts "
                     "can't run either.")
         reason = ""
@@ -3215,10 +3245,13 @@ class Runtime:
             mode = "ask"
             reason = "This work was started by a webhook, so running code asks first."
         if mode == "ask" and not approvals.remembered(deps.agent_id, deps.thread_id, wb.id, "run_with_tools"):
+            log_row["asked"] = True
             decision = await self.ask_approval(deps, wb.id, wb.name, "run_with_tools", {"code": code},
                                                reason=reason)
             if decision["status"] != "approved":
+                await audit.tool_call(**log_row, outcome=decision["status"])
                 return decision["message"]
+        await audit.tool_call(**log_row, outcome="ran")
         return ""
 
     def _escalate_toolset(self) -> FunctionToolset:
@@ -3795,7 +3828,7 @@ class Runtime:
         agent = load_agent(deps.agent_id)
         row = ToolApproval(agent_id=agent.id, agent_name=agent.name, thread_id=deps.thread_id,
                            job_id=deps.job_id, server_id=server_id, server_name=server_name,
-                           tool=tool, args=args or {}, reason=reason)
+                           tool=tool, args=redact.value(args or {}), reason=reason)
         msg = await self.save_message(
             deps.thread_id, Role.event, f"{agent.name} wants to run {tool} on {server_name}",
             agent_id=agent.id, kind="tool_approval", approval_id=row.id, status="pending",
@@ -3810,7 +3843,7 @@ class Runtime:
         await subagents.notify({"type": "tool_approval", "approval_id": row.id, "agent": agent.name,
                                 "tool": tool, "server": server_name, "thread_id": deps.thread_id,
                                 **({"reason": reason} if reason else {}),
-                                "args": {k: (str(v)[:500]) for k, v in (args or {}).items()},
+                                "args": {k: (str(v)[:500]) for k, v in redact.value(args or {}).items()},
                                 "link": subagents.link(f"/requests/approvals?approval={row.id}")})
         wait = approvals.timeout_seconds()
         workitems.mark_waiting(deps.thread_id, "approval", f"{agent.name} wants to run {tool}")

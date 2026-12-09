@@ -72,10 +72,12 @@ services:
     build: ./webreader
     restart: unless-stopped
     networks: [tools, tools-out]
+    volumes: ["sentry-reports:/var/log/agent-hq-sentry"]   # refused calls, for the sentry
     environment:
       # Set it, then add the header "Authorization: Bearer <token>" to the server under
       # Settings -> Tools (docs/tools.md#tool-server-tokens). Unset: no token checked.
       WEBREADER_TOKEN: ${WEBREADER_TOKEN:-}
+      SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
       SEARXNG_URL: ${SEARXNG_URL:-}                     # e.g. http://searxng.home.arpa:8888
       WEBREADER_ALLOW_HOSTS: ${WEBREADER_ALLOW_HOSTS:-}   # internal hosts agents may read
       WEBREADER_MAX_CHARS: ${WEBREADER_MAX_CHARS:-12000}
@@ -87,8 +89,10 @@ services:
     build: ./mqttpublisher
     restart: unless-stopped
     networks: [tools, tools-out]
+    volumes: ["sentry-reports:/var/log/agent-hq-sentry"]   # refused calls, for the sentry
     environment:
       MQTT_PUBLISH_TOKEN: ${MQTT_PUBLISH_TOKEN:-}                   # like WEBREADER_TOKEN above
+      SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
       MQTT_PUBLISH_URL: ${MQTT_PUBLISH_URL:-}                       # its own broker user, with write access
       MQTT_PUBLISH_ALLOW: ${MQTT_PUBLISH_ALLOW:-agent-hq/agents/#}  # topics `publish` may use
       MQTT_PUBLISH_DENY: ${MQTT_PUBLISH_DENY:-agent-hq/notifications/#}
@@ -102,6 +106,26 @@ services:
   # Lab tools (docs/labtools.md): MCP servers for your lab's systems, as many instances as you
   # like, each with its own integrations, read or write access and credentials. They live in
   # an overlay: docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d
+
+  # The sentry (docs/sentry.md): watches what the agents do and reports to you alone, on a
+  # Telegram bot of its own. It isn't an agent and nothing in Agent HQ can reach it: it has
+  # a network of its own, reads the database with a read-only role, and keeps its settings
+  # (database URL, bot token, signing key) in deploy/sentry/sentry.env, not in .env.
+  # Setup: docs/sentry.md. Until then it runs idle and /healthz answers 503.
+  sentry:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "app.sentry"]
+    env_file:
+      - path: ./deploy/sentry/sentry.env
+        required: false
+    environment:
+      AHQ_SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
+    volumes:
+      - sentry-reports:/var/log/agent-hq-sentry:ro   # the tool servers' refused calls (rule R1)
+    networks: [sentry]
+    # /healthz and /metrics for Prometheus or Zabbix (nothing else is served).
+    ports: ["${AHQ_SENTRY_HTTP_BIND:-9810}:9810"]
 
   # HTTPS for the UI (certificate from your step-ca) and sign-in-protected desktop viewers.
   # Setup: deploy/caddy/Caddyfile and the README's "HTTPS" section.
@@ -186,6 +210,8 @@ volumes:
   #     device: :/mnt/tank/docs
   caddy-data:
   caddy-config:
+  # Tool servers write the calls they refused here; the sentry reads them (docs/sentry.md).
+  sentry-reports:
   # Workbench data lives in volumes Agent HQ mounts (ahq-<name>, or agent-hq_workbench-1
   # for the one taken over from compose). They're not listed here, so `docker compose
   # down -v` can't delete them.
@@ -206,3 +232,5 @@ networks:
   # The tool servers' own way out to the internet and your LAN (feeds, the MQTT broker,
   # Proxmox...), shared with nothing else.
   tools-out:
+  # The sentry's own: out to the database and Telegram, shared with nothing else.
+  sentry:

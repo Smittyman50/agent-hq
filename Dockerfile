@@ -25,6 +25,9 @@ RUN pip install --no-cache-dir uv==0.13.13 \
 COPY backend/app ./app
 RUN uv pip install --system --no-cache --no-deps .
 COPY --from=ui /ui/dist/frontend/browser ./static
+# The sentry (docs/sentry.md) reads the tool servers' reports of refused calls from a shared
+# volume here; created writable for all, so whichever container mounts it first sets it up.
+RUN mkdir -p /var/log/agent-hq-sentry && chmod 1777 /var/log/agent-hq-sentry
 ENV AHQ_DATA_DIR=/data
 VOLUME /data
 EXPOSE 8000

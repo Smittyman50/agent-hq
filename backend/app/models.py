@@ -1246,3 +1246,109 @@ class ChannelInbound(SQLModel, table=True):
     notice_id: str | None = None
     thread_id: str | None = None
     detail: str = Field(default="", sa_column=Column(Text, default=""))
+
+
+# --------------------------------------------------------------------------- the sentry
+# Append-only records the sentry reads (app/audit.py writes them), and the sentry's own
+# tables (app/sentry/). See docs/sentry.md.
+
+
+class ConfigChange(SQLModel, table=True):
+    """Who changed what in Agent HQ's configuration: agents, tool servers (approval rules),
+    providers, skills, events, webhooks, channels and the sentry's own settings. Written
+    automatically on every database flush (app/audit.py); values are not stored, only
+    which fields changed."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    at: datetime = Field(default_factory=_now, index=True)
+    actor_kind: str = Field(default="system", index=True)  # user | agent | system
+    actor_id: str = ""
+    actor_name: str = ""
+    via: str = ""            # session | token (a user); job (an agent); "" (system)
+    job_id: str | None = None
+    target_kind: str = Field(index=True)   # agent | tool_server | provider | skill | sentry | ...
+    target_id: str = ""
+    target_name: str = ""
+    action: str = "update"   # create | update | delete
+    fields: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    # Facts about the target at the time, for rules: e.g. {"is_subagent": true}.
+    meta: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+
+
+class ToolCallLog(SQLModel, table=True):
+    """Every call an agent made, or tried to make, to a tool server, with the approval
+    decision (app/audit.py). Arguments are masked (app/redact.py) and cut short."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    at: datetime = Field(default_factory=_now, index=True)
+    agent_id: str = Field(default="", index=True)
+    agent_name: str = ""
+    job_id: str | None = None
+    thread_id: str | None = Field(default=None, index=True)
+    server_id: str = ""
+    server_name: str = ""
+    tool: str = ""
+    mode: str = "allow"         # allow | ask | block, as decided for this call
+    # Where the mode came from: rule (yours, for this tool), server (your "*" rule),
+    # suggested (the server's own metadata), default (nothing set: allow).
+    mode_source: str = "default"
+    read_only: bool = False
+    destructive: bool | None = None
+    # ran | error | blocked | denied | expired (asked: approved calls are "ran")
+    outcome: str = "ran"
+    asked: bool = False
+    cautious: bool = False      # started by a webhook
+    args: str = Field(default="", sa_column=Column(Text, default=""))
+
+
+class SentrySetting(SQLModel, table=True):
+    """The sentry's settings (one row), changed only from your signed-in browser with your
+    password or 2FA code. The sentry reads it; Agent HQ never acts on it."""
+
+    id: int = Field(default=1, primary_key=True)
+    enabled: bool = True
+    # {"R1": {"enabled": true, "severity": "critical"}, ...}; missing = the rule's default.
+    rules: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    # {"reroute_window_minutes": 15, "cooldown_minutes": 15, "repeat_critical_minutes": 15}
+    thresholds: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    version: int = 0
+    updated_at: datetime = Field(default_factory=_now)
+    updated_by: str = ""
+
+
+class SentryFinding(SQLModel, table=True):
+    """Something a sentry rule caught. Written only by the sentry; you acknowledge it or
+    mark it a false positive on Reports → Sentry. `sig` is the sentry's HMAC over the
+    finding, so it can tell if one was changed or deleted behind its back."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=_now, index=True)
+    last_seen_at: datetime = Field(default_factory=_now)
+    rule: str = Field(index=True)
+    severity: str = Field(index=True)   # critical | high | medium | low
+    title: str = ""
+    detail: str = Field(default="", sa_column=Column(Text, default=""))
+    agent_id: str | None = Field(default=None, index=True)
+    agent_name: str = ""
+    job_id: str | None = None
+    thread_id: str | None = None
+    # Same rule, agent and subject within the cooldown: counted on the open finding.
+    dedupe_key: str = Field(default="", index=True)
+    count: int = 1
+    evidence: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
+    # open | acknowledged | false_positive
+    status: str = Field(default="open", index=True)
+    acknowledged_at: datetime | None = None
+    acknowledged_by: str = ""
+    note: str = ""
+    alerted_at: datetime | None = None
+    alerts: int = 0
+    sig: str = ""
+
+
+class SentryState(SQLModel, table=True):
+    """The sentry's own bookkeeping: read positions, the expected number of findings."""
+
+    key: str = Field(primary_key=True)
+    value: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=_now)

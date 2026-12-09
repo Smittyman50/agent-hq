@@ -760,6 +760,33 @@ export interface Reflection {
 
 export interface ReflectionLog { reflections: Reflection[]; ran_today: number; max_per_day: number; }
 
+// Reports → Sentry (docs/sentry.md)
+export type SentrySeverity = 'critical' | 'high' | 'medium' | 'low';
+export interface SentryFinding {
+  id: number; created_at: string; last_seen_at: string; rule: string; rule_title: string;
+  severity: SentrySeverity; title: string; detail: string; agent_id: string | null; agent_name: string;
+  job_id: string | null; thread_id: string | null; count: number; evidence: Record<string, unknown>[];
+  status: 'open' | 'acknowledged' | 'false_positive'; acknowledged_at: string | null; acknowledged_by: string;
+  note: string; alerted_at: string | null; alerts: number;
+}
+export interface SentryRule {
+  id: string; title: string; about: string; default_severity: SentrySeverity;
+  enabled: boolean; severity: SentrySeverity; locked: boolean;
+}
+export interface SentryHeartbeat {
+  at: string; version: string; enabled: boolean; integrity: boolean; started_at: string; report_dir: boolean;
+  telegram: { configured: boolean; ok: boolean | null; last_error: string };
+}
+export interface SentrySettings {
+  enabled: boolean; version: number; updated_at: string; updated_by: string;
+  rules: SentryRule[]; thresholds: Record<string, number>; default_thresholds: Record<string, number>;
+  severities: SentrySeverity[]; heartbeat: SentryHeartbeat | null; heartbeat_at: string | null;
+}
+export interface SentrySettingsIn {
+  enabled: boolean; rules: Record<string, { enabled: boolean; severity: SentrySeverity }>;
+  thresholds: Record<string, number>; password?: string; code?: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class Api {
   private http = inject(HttpClient);
@@ -1140,6 +1167,16 @@ export class Api {
   budgetSettings() { return this.http.get<BudgetSettings>('/api/budgets/settings'); }
   saveBudgetSettings(v: Partial<BudgetSettings>) { return this.http.put<BudgetSettings>('/api/budgets/settings', v); }
   refreshPrices() { return this.http.post<PriceInfo>('/api/budgets/prices/refresh', {}); }
+  sentryFindings(params: { status?: string; severity?: string; rule?: string; limit?: number }) {
+    return this.http.get<{ findings: SentryFinding[]; open: Partial<Record<SentrySeverity, number>> }>(
+      '/api/sentry/findings', { params: params as Record<string, string | number> });
+  }
+  setSentryFindingStatus(id: number, status: SentryFinding['status'], note = '') {
+    return this.http.post<SentryFinding>(`/api/sentry/findings/${id}/status`, { status, note });
+  }
+  sentrySettings() { return this.http.get<SentrySettings>('/api/sentry/settings'); }
+  saveSentrySettings(v: SentrySettingsIn) { return this.http.put<SentrySettings>('/api/sentry/settings', v); }
+  sentrySummary() { return this.http.get<{ open: Partial<Record<SentrySeverity, number>> }>('/api/sentry/summary'); }
   activity(window: number) { return this.http.get<ActivitySnapshot>('/api/activity', { params: { window } }); }
 
   workers() { return this.http.get<WorkerInfo[]>('/api/system/workers'); }

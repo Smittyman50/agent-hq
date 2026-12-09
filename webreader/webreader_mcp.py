@@ -280,6 +280,30 @@ if SEARXNG_URL:
     mcp.tool(search_web, annotations={"readOnlyHint": True})
 
 
+_SENTRY_NAME = "web-reader"  # this server, in sentry reports
+SENTRY_REPORT_DIR = os.environ.get("SENTRY_REPORT_DIR", "")  # e.g. /var/log/agent-hq-sentry
+
+
+def report_to_sentry(kind: str, **detail) -> None:
+    """Append one line for Agent HQ's sentry (docs/sentry.md, rule R1) to
+    $SENTRY_REPORT_DIR/<server>.jsonl: a call refused for a missing or wrong token
+    ("rejected"), or this server running with no token at all ("no_token"). Best effort:
+    nothing is reported when the folder isn't set or can't be written."""
+    if not SENTRY_REPORT_DIR:
+        return
+    import json as _json
+    import time as _time
+    name = os.environ.get("SENTRY_REPORT_NAME") or _SENTRY_NAME
+    path = os.path.join(SENTRY_REPORT_DIR, f"{name}.jsonl")
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > 1_000_000:
+            os.replace(path, path + ".1")  # keep it small; the sentry reads both
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(_json.dumps({"at": _time.time(), "server": name, "kind": kind, **detail}) + "\n")
+    except OSError as e:
+        print(f"warning: can't write the sentry report {path}: {e}", flush=True)
+
+
 class BearerToken:
     """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
     Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
@@ -294,6 +318,9 @@ class BearerToken:
         if scope["type"] == "http":
             got = next((v for k, v in scope.get("headers") or () if k == b"authorization"), b"")
             if not hmac.compare_digest(got, self.expected):
+                client = scope.get("client") or ("", 0)
+                report_to_sentry("rejected", peer=client[0], method=scope.get("method", ""),
+                                 path=scope.get("path", ""), reason="wrong token" if got else "no token")
                 await send({"type": "http.response.start", "status": 401,
                             "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
                 await send({"type": "http.response.body", "body": b"This tool server needs its bearer token.\n"})
@@ -305,6 +332,7 @@ def token_middleware(token: str) -> list:
     """The middleware for mcp.run(): the token check when a token is set, else nothing."""
     if not token:
         print("warning: no bearer token set, so anything that can reach this server can call its tools", flush=True)
+        report_to_sentry("no_token")
         return []
     from starlette.middleware import Middleware
     return [Middleware(BearerToken, token=token)]

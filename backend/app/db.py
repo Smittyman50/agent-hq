@@ -9,6 +9,7 @@ import logging
 from sqlalchemy import inspect, text
 from sqlmodel import Session, SQLModel, create_engine
 
+from . import audit  # noqa: F401  (records configuration changes on every session)
 from .config import settings
 
 _engine = None

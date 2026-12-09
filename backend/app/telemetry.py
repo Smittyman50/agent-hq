@@ -21,6 +21,8 @@ Set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://perceptor:4318, OTLP over HTTP) and
 * Every span inside a job carries session.id = the conversation ID (Phoenix groups
   them as a session) plus agent, job, kind, pool and worker attributes.
 * Images (screenshots sent to vision models) are never put into spans.
+* Secrets in span content (passwords, tokens, API keys in tool arguments, results and
+  messages) are masked before export (app/redact.py; AHQ_TRACE_REDACT=0 turns it off).
   AHQ_TRACE_CONTENT=0 also leaves out prompts and replies.
 * The MCP libraries (the MCP Python SDK and FastMCP) emit their own protocol spans for
   every tool listing and call ("MCP send tools/call ...", "server/discover", ...). They
@@ -104,6 +106,67 @@ def _mcp_filter(inner, keep: bool):
     return McpSpanFilter()
 
 
+def _redact_attrs(attrs) -> dict[str, Any] | None:
+    from . import redact
+
+    if not attrs:
+        return None
+    out, changed = {}, False
+    for k, v in attrs.items():
+        if isinstance(v, str):
+            nv = redact.json_text(v)
+        elif isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
+            nv = tuple(redact.json_text(x) for x in v)
+        else:
+            nv = v
+        if redact.secret_key(k.rsplit(".", 1)[-1]) and isinstance(v, str) and v:
+            nv = redact.MASK
+        changed |= nv != v
+        out[k] = nv
+    return out if changed else None
+
+
+def _redacting(inner):
+    """Wraps the exporting processor: masks secrets in span and event attributes (tool
+    arguments and results, messages) before a span leaves the process (audit B8; see
+    app/redact.py). AHQ_TRACE_REDACT=0 turns it off."""
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class RedactingProcessor(SpanProcessor):
+        def on_start(self, span, parent_context=None) -> None:
+            inner.on_start(span, parent_context)
+
+        def on_end(self, span) -> None:
+            from . import redact
+
+            if redact.enabled():
+                try:
+                    new = _redact_attrs(span.attributes)
+                    if new is not None:
+                        span._attributes = new
+                    events = list(getattr(span, "_events", None) or ())
+                    if events:
+                        from opentelemetry.sdk.trace import Event
+
+                        fixed = []
+                        for e in events:
+                            a = _redact_attrs(e.attributes)
+                            fixed.append(Event(e.name, a, e.timestamp) if a is not None else e)
+                        span._events = fixed
+                except Exception as e:  # never lose a span over masking; drop its content instead
+                    log.warning("could not mask a span (%s); sending it without attributes", e)
+                    span._attributes = {}
+            inner.on_end(span)
+
+        def shutdown(self) -> None:
+            inner.shutdown()
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return inner.force_flush(timeout_millis)
+
+    return RedactingProcessor()
+
+
 def setup_telemetry(service_suffix: str = "", *, exporter=None, force: bool = False) -> bool:
     """Configure tracing. `exporter` is for tests (e.g. an InMemorySpanExporter)."""
     global _enabled
@@ -137,7 +200,7 @@ def setup_telemetry(service_suffix: str = "", *, exporter=None, force: bool = Fa
     else:
         export = SimpleSpanProcessor(exporter)
     keep_mcp = os.environ.get("AHQ_TRACE_MCP", "0") in ("1", "true", "yes")
-    provider.add_span_processor(_mcp_filter(export, keep_mcp))
+    provider.add_span_processor(_mcp_filter(_redacting(export), keep_mcp))
     trace.set_tracer_provider(provider)
     include_content = os.environ.get("AHQ_TRACE_CONTENT", "1") not in ("0", "false", "no")
     Agent.instrument_all(InstrumentationSettings(

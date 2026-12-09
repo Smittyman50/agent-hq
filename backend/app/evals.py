@@ -622,6 +622,9 @@ async def loop(rt, every: float = 15) -> None:
                     await rt.broker.r.delete("ahq:evals:runner")
             if time.monotonic() - last_prune > 3600:
                 prune()
+                from . import audit
+
+                audit.prune()  # the sentry's records (app/audit.py), on the same hourly round
                 last_prune = time.monotonic()
         except asyncio.CancelledError:
             raise

@@ -35,6 +35,7 @@ export const routes: Routes = [
       { path: 'live', loadComponent: () => import('./activity.page').then(m => m.ActivityPage) },
       { path: 'history', component: UsagePage },
       { path: 'budgets', loadComponent: () => import('./budgets.page').then(m => m.BudgetsPage) },
+      { path: 'sentry', loadComponent: () => import('./sentry.page').then(m => m.SentryPage) },
     ],
   },
   { path: 'activity', redirectTo: 'reports/live' },

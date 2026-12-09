@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlmodel import select
 
-from .. import auth, db
+from .. import audit, auth, db
 from ..config import settings
 from ..models import ApiToken, AuthEvent, AuthSession, User
 
@@ -47,7 +47,11 @@ class AuthMiddleware:
                 return await _deny(scope, send, 403, "Cross-site request refused")
         scope.setdefault("state", {})
         scope["state"].update(user=user, auth_via=via, auth_ref=ref)
-        return await self.app(scope, receive, send)
+        token = audit.set_user(user.username, user.id, via)  # who made any change (app/audit.py)
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            audit.actor.reset(token)
 
 
 def identify(headers: dict[str, str]) -> tuple[User, str, str] | None:

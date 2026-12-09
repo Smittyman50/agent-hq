@@ -17,3 +17,4 @@ deploy/infra/mosquitto/config/passwd
 deploy/lab/inventory.yaml
 .pytest_cache/
 .audit/
+deploy/sentry/sentry.env
