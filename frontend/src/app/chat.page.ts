@@ -1096,17 +1096,13 @@ export class ChatPage implements OnInit, OnDestroy {
   dropping = signal(false);
 
   /** Activity that says something went wrong: shown in red so it stands out from routine steps. */
-  /** When a message was sent or arrived: the time today, the date and time before that.
-   *  SQLite hands back times without a zone; they are UTC, so read them as UTC. */
+  /** When a message was sent or arrived, always with its date (Dec 10, 1:25 PM), and the year
+   *  when it is not this year. SQLite hands back times without a zone; they are UTC, so read them as UTC. */
   stamp(iso: string | null | undefined): string {
     const d = asUtc(iso);
     if (!d) return '';
-    const now = new Date();
     const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    if (d.toDateString() === now.toDateString()) return time;
-    const y = new Date(now); y.setDate(now.getDate() - 1);
-    if (d.toDateString() === y.toDateString()) return 'Yesterday ' + time;
-    const date = d.toLocaleDateString([], d.getFullYear() === now.getFullYear()
+    const date = d.toLocaleDateString([], d.getFullYear() === new Date().getFullYear()
       ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
     return date + ', ' + time;
   }
