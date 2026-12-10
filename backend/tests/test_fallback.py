@@ -212,3 +212,69 @@ async def test_a_too_long_prompt_retries_on_the_same_model(hq):
     events = [m for m in hq.messages(t["id"]) if m.role == Role.event]
     assert [e.meta["kind"] for e in events] == ["context_learned"]
     assert "65,536" in events[0].content
+
+
+KILLED = {"calls": 0}
+
+
+def killed_once(messages, info: AgentInfo) -> ModelResponse:
+    # 2026-12-10: Basalt's engine was killed when einstein ran short of memory.
+    from pydantic_ai.exceptions import ModelHTTPError
+    KILLED["calls"] += 1
+    if KILLED["calls"] == 1:
+        raise ModelHTTPError(status_code=500, model_name="qwen4", body={
+            "type": "server_error",
+            "message": "the engine was killed by SIGKILL, last log line: basalt: warning: RAM "
+                       "critical: 660 MiB free, hard floor 1024 MiB"})
+    return ModelResponse(parts=[TextPart("carried on after the restart")])
+
+
+SCRIPTS["killed_once"] = killed_once
+
+
+async def test_a_model_server_that_comes_back_keeps_the_same_model(hq, monkeypatch):
+    from app import runtime
+    KILLED["calls"] = 0
+
+    async def back_soon(provider_id):
+        return 12.0
+
+    monkeypatch.setattr(runtime, "wait_for_model_server", back_soon)
+    await hq.start_worker()
+    a = await hq.agent(name="Local", model="fake:killed_once", fallback_model="fake:strong")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "hello")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["carried on after the restart"]
+    events = [m for m in hq.messages(t["id"]) if m.role == Role.event]
+    assert [e.meta["kind"] for e in events] == ["server_restart"]
+    assert "back after 12s" in events[0].content
+
+
+async def test_a_model_server_that_stays_down_goes_to_the_fallback(hq, monkeypatch):
+    from app import runtime
+    KILLED["calls"] = 0
+
+    async def never(provider_id):
+        return None
+
+    monkeypatch.setattr(runtime, "wait_for_model_server", never)
+    await hq.start_worker()
+    a = await hq.agent(name="Local", model="fake:killed_once", fallback_model="fake:strong")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "hello")
+    replies = await hq.wait_agent_replies(t["id"], 1)
+    assert replies and replies != ["carried on after the restart"]  # the fallback answered
+    kinds = [(m.meta or {}).get("kind") for m in hq.messages(t["id"]) if m.role == Role.event]
+    assert "server_restart" not in kinds and "cut_off_retry" not in kinds  # not taken for a bad tool call
+
+
+def test_what_counts_as_the_server_going_down():
+    from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
+
+    from app.runtime import server_down, server_failed
+    killed = ModelHTTPError(status_code=500, model_name="m", body={"message": "the engine was killed by SIGKILL"})
+    plain = ModelHTTPError(status_code=500, model_name="m", body={"message": "invalid tool call arguments"})
+    assert server_down(killed) and not server_failed(killed)
+    assert server_down(ModelHTTPError(status_code=503, model_name="m", body=None))
+    assert server_down(ModelConnectionError("qwen4", "Connection error."))
+    assert not server_down(plain) and server_failed(plain)  # still the cut-off / malformed path

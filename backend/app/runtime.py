@@ -51,7 +51,7 @@ from pydantic_ai import (
     capture_run_messages,
 )
 from pydantic_ai.capabilities import ProcessHistory
-from pydantic_ai.exceptions import (IncompleteToolCall, ModelHTTPError, ModelRequestTimeout,
+from pydantic_ai.exceptions import (IncompleteToolCall, ModelConnectionError, ModelHTTPError, ModelRequestTimeout,
                                     ModelTimeoutError, OutputTokenLimitExceeded, UsageLimitExceeded)
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (BinaryContent, ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart,
@@ -81,6 +81,7 @@ from .models import (
     Role,
     LearningMode,
     MemoryKind,
+    ModelProvider,
     ProfileProposal,
     KnowledgeCollection,
     KnowledgeProposal,
@@ -91,6 +92,7 @@ from .models import (
     Thread,
     ToolServer,
     Transport,
+    ProviderKind,
 )
 from .models import _id as _new_id
 
@@ -710,7 +712,72 @@ def server_failed(e: BaseException) -> bool:
     """A 5xx from the model server, such as Ollama's answer to a tool call cut off at the
     output limit."""
     err = _find_exc(e, ModelHTTPError)
-    return err is not None and err.status_code >= 500
+    return err is not None and err.status_code >= 500 and not server_down(e)
+
+
+_SERVER_DOWN = re.compile(r"killed|SIGKILL|out of memory|\bOOM\b|RAM critical|restarting|"
+                          r"shutting down|engine (?:is )?(?:not running|stopped|exited|crashed)", re.I)
+
+
+def server_down(e: BaseException) -> bool:
+    """The model server itself went away: a refused or dropped connection, a 502 or 503,
+    or a 500 saying its engine died. Not a reply to this request, so trying again once the
+    server is back is worth it. Seen 2026-12-10: Basalt's engine was killed when einstein ran
+    short of memory; the 500 was taken for a malformed tool call and retried at once, three
+    connection errors followed within a second while Basalt restarted, and the step went to
+    the fallback model."""
+    if _find_exc(e, ModelConnectionError) is not None:
+        return True
+    err = _find_exc(e, ModelHTTPError)
+    if err is None:
+        return False
+    if err.status_code in (502, 503):
+        return True
+    return err.status_code >= 500 and bool(_SERVER_DOWN.search(f"{err.body} {err}"))
+
+
+SERVER_RECOVERY_WAIT_S = 180   # how long to wait for a self-hosted model server to come back
+SERVER_POLL_S = 5
+MAX_SERVER_RESTARTS = 2        # per run: a server that keeps dying is left to the fallback
+
+SERVER_BACK_NOTE = (
+    "[Your model server restarted while you were working, so your last response was lost. "
+    "Nothing you did before it is lost: carry on from where you were. If you were in the "
+    "middle of a file change, check the file first.]")
+
+
+async def wait_for_model_server(provider_id: str | None) -> float | None:
+    """Wait for a self-hosted model server (Ollama, or an OpenAI-compatible one such as
+    Basalt) to answer again. Seconds waited, or None when it isn't self-hosted or didn't
+    come back within SERVER_RECOVERY_WAIT_S."""
+    import httpx
+
+    from .llm import ollama_root
+
+    if not provider_id:
+        return None
+    with db.session() as s:
+        p = s.get(ModelProvider, provider_id)
+    if p is None:
+        return None
+    if p.kind == ProviderKind.ollama:
+        url, headers = f"{ollama_root(p)}/api/tags", {}
+    elif p.kind == ProviderKind.openai_compatible and p.base_url:
+        url = p.base_url.rstrip("/") + "/models"
+        headers = {"Authorization": f"Bearer {p.api_key}"} if p.api_key else {}
+    else:
+        return None  # a cloud service: the fallback is the better bet
+    started = time.monotonic()
+    async with httpx.AsyncClient(timeout=SERVER_POLL_S) as c:
+        while time.monotonic() - started < SERVER_RECOVERY_WAIT_S:
+            try:
+                r = await c.get(url, headers=headers)
+                if r.status_code < 500:
+                    return time.monotonic() - started
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(SERVER_POLL_S)
+    return None
 
 
 # Seen 2026-12-07: the server refused a prompt longer than its window (see
@@ -2265,6 +2332,27 @@ class Runtime:
                 # tells them apart; say which, and try again on the same model: up to
                 # MAX_MALFORMED_RETRIES times for unreadable calls, once for cut-off ones.
                 err: Exception = first
+                # The model server went away (a crash, a restart): wait for it, then carry on
+                # from the last complete step on the same model.
+                restarts = 0
+                while server_down(err) and restarts < MAX_SERVER_RESTARTS:
+                    restarts += 1
+                    waited = await wait_for_model_server(agent.provider_id)
+                    if waited is None:
+                        break
+                    target = describe_model(agent.provider_id, agent.model)
+                    await self.save_message(
+                        deps.thread_id, Role.event,
+                        f"{agent.name}'s model server ({target}) went down mid-request and was back "
+                        f"after {waited:.0f}s; carrying on from the last complete step on the same "
+                        f"model.", agent_id=agent.id, kind="server_restart", waited=round(waited))
+                    text, resume = resume_from(SERVER_BACK_NOTE)
+                    try:
+                        return await attempt(False, text, resume)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as again:
+                        err = again
                 tries = {"cut_off": 0, "malformed": 0}
                 while agent.max_output_tokens and server_failed(err) and ran_out(err) is None:
                     limit = int(agent.max_output_tokens)
@@ -2750,8 +2838,25 @@ class Runtime:
             me = load_agent(ctx.deps.agent_id)
             d = knowledge.find_doc(ref, me)
             if d is None:
+                looks_like_file = "/" in ref or "." in ref.rsplit("/", 1)[-1]
+                if looks_like_file:
+                    # Seen 2026-12-10: six read_document calls with workbench paths in one
+                    # coding step, even with the hint below; each was a wasted request. Read
+                    # the file from the agent's workbench instead, and say which tool to use.
+                    srv = None
+                    with contextlib.suppress(Exception):
+                        srv = await att.workbench_server(me)
+                    if srv is not None:
+                        try:
+                            text = await att.read_workbench_text(srv, ref, chat=ctx.deps.thread_id)
+                        except Exception:
+                            text = None
+                        if text is not None:
+                            return {"from": "workbench", "path": ref, "text": text,
+                                    "note": ("This is a file in your workbench, not a knowledge "
+                                             "document: read workbench files with read_file.")}
                 hint = ("; it looks like a file path: if it's in your workbench, use read_file"
-                        if "/" in ref or "." in ref.rsplit("/", 1)[-1] else "")
+                        if looks_like_file else "")
                 return {"error": f"no document {ref!r} in the knowledge library that you can read; "
                                  f"try search_knowledge{hint}"}
             size = 20000

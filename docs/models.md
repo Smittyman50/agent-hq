@@ -163,6 +163,8 @@ Set a **Fallback model** on an agent, for example `gpt-4.1` from OpenAI. The tur
 - it runs away, hitting the per-run request limit while looping on tool calls;
 - it calls `escalate(reason)` itself. Agents with a fallback are told to do this when a task is beyond them.
 
+**A self-hosted model server that goes down mid-request doesn't hand the step to the fallback straight away.** When Ollama or an OpenAI-compatible server such as Basalt drops the connection, answers 502 or 503, or answers 500 saying its engine was killed or ran out of memory, Agent HQ polls the server for up to three minutes. If it comes back, the run carries on from its last complete step on the same model, at most twice per run, and the conversation notes the restart. A cloud provider, or a server that stays down, goes to the fallback as before.
+
 The switch shows up in the conversation and the live activity panel. The fallback can't escalate again. It doesn't start the turn over: it gets everything the main model did up to its last complete step (its tool calls and their results), with a note to take over from there and finish the task, so work already done isn't repeated.
 
 **Guardrails for the main model.** Two settings on an agent (Settings → Agents) make a stuck local model fail in minutes instead of running on:

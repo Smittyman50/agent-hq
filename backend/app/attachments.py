@@ -456,6 +456,20 @@ async def _call(srv, tool: str, args: dict, chat: str | None = None) -> dict:
     return json.loads(text) if text else {}
 
 
+async def read_workbench_text(srv, path: str, chat: str | None = None) -> str:
+    """A text file from a workbench, as its read_file tool gives it (that chat's folder,
+    when chat is given)."""
+    from .runtime import mcp_toolset
+
+    ts = mcp_toolset(srv, chat)
+    async with ts:
+        result = await ts.client.call_tool("read_file", {"path": path}, raise_on_error=False)
+    text = " ".join(getattr(p, "text", "") for p in result.content).strip()
+    if getattr(result, "isError", False) or getattr(result, "is_error", False):
+        raise RuntimeError(text or "read_file failed")
+    return text
+
+
 async def to_workbench(srv, a: Attachment, path: str, chat: str | None = None) -> dict:
     """Copy an attachment into the workbench: into that chat's folder when chat is given."""
     return await _call(srv, "ahq_put_file", {"path": path,

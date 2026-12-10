@@ -173,3 +173,17 @@ async def test_the_workbench_s_instructions_reach_the_model(wb, wb_url):
         mine = await own.get_instructions(ctx)
         assert mine is not None and "relative paths" in mine.content and "costs a model request" in mine.content
         assert await other.get_instructions(ctx) is None
+
+
+
+async def test_a_workbench_file_can_be_read_for_read_document(wb, wb_url):
+    # 2026-12-10: read_document was called with workbench paths six times in one step;
+    # it now reads the file from the workbench when no knowledge document matches.
+    from app.attachments import read_workbench_text
+    from app.models import ToolServer
+
+    await _call(wb_url, "chat-a", "write_file", {"path": "dk/barrels.py", "content": "ROLL = 1\n"})
+    srv = ToolServer(name="workbench-1", url=wb_url, resource_id="r1")
+    assert await read_workbench_text(srv, "dk/barrels.py", chat="chat-a") == "ROLL = 1"
+    with pytest.raises(RuntimeError):
+        await read_workbench_text(srv, "dk/missing.py", chat="chat-a")
