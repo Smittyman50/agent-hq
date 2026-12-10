@@ -36,7 +36,9 @@ SCRIPTS["holder"] = holder
 
 @pytest.fixture
 def quick_lock(monkeypatch):
-    monkeypatch.setattr(Runtime, "LOCK_TTL", 2)
+    # Short enough to test in seconds, long enough that a slow run (SQLite calls block the
+    # event loop) doesn't let the lock lapse on its own before the turn reaches the model.
+    monkeypatch.setattr(Runtime, "LOCK_TTL", 6)
     monkeypatch.setattr(Runtime, "LOCK_RENEW", 0.2)
 
 
@@ -99,7 +101,7 @@ async def test_a_reclaimed_job_is_left_to_the_worker_running_it_now(hq, quick_lo
 
 async def test_a_turn_that_keeps_its_lock_finishes(hq, quick_lock):
     t, job, key = await _start_held_turn(hq)
-    await asyncio.sleep(3)  # longer than the lock's life: renewals keep it
+    await asyncio.sleep(7)  # longer than the lock's life: renewals keep it
     assert await hq.broker.r.get(key) is not None
     GATE["open"].set()
     assert (await hq.wait_agent_replies(t["id"], 1))[0] == "Late answer"
