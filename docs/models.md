@@ -33,6 +33,7 @@ Each agent has two settings under its model (Settings → Agents): **Thinking** 
 - **OpenAI-compatible servers** get the unified setting too, but PydanticAI only acts on it for model names it recognises; for others the setting is ignored and the model keeps its default.
 - The editor checks the chosen model and says under the settings whether thinking reaches it and whether it takes levels.
 - The **fallback model** uses the same level, translated for its own provider, and **sub-agents** inherit the level of the agent that created them. *Model default* sends nothing at all.
+- **Reasoning for planning** is a separate level for [next actions](agents.md#next-actions-big-requests-worked-one-step-at-a-time): drafting the plan and revising it, *High* unless you choose another. A plan is one short request that every step depends on, so it can afford more reasoning than the steps, which run at the agent's own level. On Basalt's qwen4, *High* reasoned about eight times as much as *Low* (1,089 tokens against 134) on the same prompt. A coding agent does well planning at High and building at Medium: a step that doesn't finish gets one more try at the planning level before the plan is changed.
 
 Higher levels help on hard, multi-step tasks but are slower, and on local models they cost GPU time; a supervisor that mostly routes work is usually fine on Low or Off.
 

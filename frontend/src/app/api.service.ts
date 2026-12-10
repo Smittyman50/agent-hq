@@ -24,6 +24,7 @@ export interface AgentDef {
   fallback_provider_id: string | null;
   fallback_model: string;
   thinking?: ThinkingLevel; // how much the model reasons; '' = the model's default
+  plan_thinking?: ThinkingLevel | null; // how hard it reasons when planning next actions; null = high
   pool: string;
   tool_server_ids: string[];
   delegates: string[];

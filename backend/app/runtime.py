@@ -2197,11 +2197,13 @@ class Runtime:
         return built
 
     async def run_agent(self, agent: AgentDef, prompt: str, deps: RunDeps, *,
-                        history: list | None = None, as_worker: bool = False, step: bool = False):
-        """Run the agent (see _run_agent), then let go of any shared desktop this run took."""
+                        history: list | None = None, as_worker: bool = False, step: bool = False,
+                        think: str | None = None):
+        """Run the agent (see _run_agent), then let go of any shared desktop this run took.
+        `think` replaces the agent's thinking level for this run (its fallback included)."""
         try:
             return await self._run_agent(agent, prompt, deps, history=history, as_worker=as_worker,
-                                         step=step)
+                                         step=step, think=think)
         finally:
             if deps.replay is None:
                 shared = resources.shared_desktops([srv.id for srv in desktop_servers(agent)])
@@ -2212,7 +2214,8 @@ class Runtime:
                         log.warning("couldn't release shared desktop %s: %s", res_id, e)
 
     async def _run_agent(self, agent: AgentDef, prompt: str, deps: RunDeps, *,
-                         history: list | None = None, as_worker: bool = False, step: bool = False):
+                         history: list | None = None, as_worker: bool = False, step: bool = False,
+                         think: str | None = None):
         """Run on the agent's model; on failure or escalation, rerun on its fallback model.
 
         Every run is written to the usage ledger. Sub-agents run under their caps: a limit
@@ -2242,9 +2245,12 @@ class Runtime:
         progress: list = []  # what the main model did before it failed, for the fallback
         in_flight: list[int | None] = [None]  # tokens the failed request had written, if known
 
+        run_think = think
+
         async def attempt(on_fallback: bool, text: str | None, resume: list | None = None,
                           think: str | None = None, limits: UsageLimits | None = None):
             nonlocal history
+            think = think if think is not None else run_think
             kw = {**run_kw, "usage_limits": limits} if limits else run_kw
             # Warn near the limit only when running out would end the turn: not when the
             # fallback would take over, nor in a sub-agent, whose delegator decides.
@@ -2594,6 +2600,22 @@ class Runtime:
                 if ctx.is_valid:  # tracing on: where to find this step in Phoenix
                     step["trace_id"] = format(ctx.trace_id, "032x")
                 res = await self._run_step(agent, plan, step, sp, deps, as_worker)
+                # A step that didn't finish gets one more try with more room to reason (the
+                # planning level) before the plan is changed around it: most steps are
+                # routine and run lighter, a hard one gets the reasoning it needs.
+                harder = nextactions.harder_retry_level(agent)
+                if res.status in ("failed", "partial") and harder and not step.get("harder"):
+                    step["harder"] = harder
+                    await self.save_message(
+                        deps.thread_id, Role.event,
+                        f"{agent.name}'s step {step['n']} ended {res.status}; trying it once more "
+                        f"with {harder} reasoning.", agent_id=agent.id, kind="step_harder",
+                        step=step["n"], level=harder)
+                    await self._save_plan(plan)
+                    res = await self._run_step(
+                        agent, plan, step, sp + nextactions.HARDER_NOTE.format(
+                            status=res.status, summary=_brief(res.summary.strip() or "(no summary)", 400)),
+                        deps, as_worker, think=harder)
                 finish_step_span(span, res.status, res.summary)
             step["status"] = res.status
             step["summary"] = res.summary.strip()
@@ -2624,14 +2646,14 @@ class Runtime:
                                           steps=len(plan["steps"]))
 
     async def _run_step(self, agent: AgentDef, plan: dict, step: dict, text: str, deps: RunDeps,
-                        as_worker: bool) -> WorkResult:
+                        as_worker: bool, think: str | None = None) -> WorkResult:
         """One next action as its own run. A tool server that can't be reached (most likely
         being recreated by a deploy) gets a wait and another try before the step fails."""
         tries = 0
         while True:
             try:
                 out, _ = await self.run_agent(agent, text, deps, history=None,
-                                              as_worker=as_worker, step=True)
+                                              as_worker=as_worker, step=True, think=think)
                 return as_work_result(out)
             except asyncio.CancelledError:
                 raise  # Stop or shutdown: run_with_plan decides what that means for the plan
@@ -2653,10 +2675,17 @@ class Runtime:
                 return WorkResult(status="failed", summary=f"This step hit an error: {_brief(str(e), 400)}")
 
     async def _planning_model(self, agent: AgentDef):
-        """The agent's own main model, counted on the Activity page, with less thinking."""
+        """The agent's own main model, counted on the Activity page, at its planning level
+        (plan_thinking, else high).
+
+        It used to plan with less thinking than its steps ran with: Hi-Tech, set to high,
+        planned at low (134 reasoning tokens on Basalt's qwen4 against high's 1,089), the
+        opposite of what the setting was for. A plan is one short request that every step
+        depends on, so it gets the most; the steps run at the agent's own level."""
         model = activity.MeteredModel(build_agent_model(agent), redis=self.broker.r, agent_id=agent.id,
                                       agent_name=agent.name, model=agent.model or "")
-        merged = {**(await thinking.settings_for(agent, override="less") or {}), **limit_settings(agent)}
+        merged = {**(await thinking.settings_for(agent, override=nextactions.plan_level(agent)) or {}),
+                  **limit_settings(agent)}
         return model, (ModelSettings(**merged) if merged else None)
 
     async def _ask_planner(self, agent: AgentDef, rules: str, text: str, deps: RunDeps, what: str) -> str:

@@ -81,6 +81,16 @@ import { Avatar } from './avatar';
           @if (thinkingInfo()?.note) { {{ thinkingInfo()!.note }} }
           Also used by its fallback model and the sub-agents it creates.
         </p>
+        <label class="narrow">Reasoning for planning <small>when it breaks a request into next actions, and revises the plan</small>
+          <select name="plan_thinking" [ngModel]="d.plan_thinking ?? ''" (ngModelChange)="d.plan_thinking = $event || null"
+            [disabled]="thinkingInfo()?.levels === false">
+            @for (t of planLevels; track t.value) { <option [value]="t.value">{{ t.label }}</option> }
+          </select></label>
+        <p class="hint inline-hint">
+          A plan is one short request that every step depends on, so it can afford more reasoning than the steps, which
+          run at the level above. When a step doesn't finish and this level is higher, the step gets one more try at it
+          before the plan is changed.
+        </p>
         <label class="narrow">Context window <small>tokens; blank = ask the provider</small>
           <input name="ctxwin" type="number" min="1024" step="1024" [(ngModel)]="d.context_window"
             [placeholder]="ctx()?.detected ? 'Auto: ' + ctx()!.detected!.toLocaleString() : 'Auto'"></label>
@@ -377,6 +387,15 @@ export class AgentsPage implements OnInit {
   reasoningLevels = [
     { value: '', label: 'Provider default' },
     { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'Extra high' },
+    { value: 'max', label: 'Max' },
+  ] as const;
+  planLevels = [
+    { value: '', label: 'High (default)' },
+    { value: 'off', label: 'Off' },
     { value: 'low', label: 'Low' },
     { value: 'medium', label: 'Medium' },
     { value: 'high', label: 'High' },

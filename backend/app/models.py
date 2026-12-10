@@ -128,6 +128,10 @@ class AgentDef(SQLModel, table=True):
     # own default, "off", "on" (the provider's default effort), or an effort level:
     # minimal, low, medium, high, xhigh, max. Applies to the fallback model too.
     thinking: str | None = ""
+    # How much it reasons when planning next actions and revising the plan (same values;
+    # None = high). Planning is one short request per task that every step depends on, so it
+    # gets more than the steps: on Basalt's qwen4, high is about eight times low's reasoning.
+    plan_thinking: str | None = None
     # Which worker pool runs this agent. Workers subscribe to one or more pools, so
     # this is how you pin an agent to a machine (e.g. the host next to its desktop).
     pool: str = "default"

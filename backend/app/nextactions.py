@@ -53,7 +53,11 @@ log = logging.getLogger("agent_hq.nextactions")
 MODES = ("auto", "always", "off")
 RUNNING_TTL = 7 * 24 * 3600
 MIN_WORDS = 3          # auto: messages shorter than this never plan ("yes", "thanks!")
-PLAN_TIMEOUT = 120     # seconds for one planning or revise request
+PLAN_TIMEOUT = 300     # seconds for one planning or revise request (high reasoning takes longer)
+PLAN_THINKING = "high"  # the planning level when the agent doesn't set one
+# Effort levels in order, for "is the steps' level below the planner's?". "" (the model's
+# default) and "on" (the provider's default) aren't on the scale.
+ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 CLIP_RESULT = 1500     # characters of a step's details kept on the plan
 FINISHED = ("done", "partial", "failed", "skipped", "stopped")
 # Plans a job picked up again after a worker restart carries on with (see resume).
@@ -415,3 +419,23 @@ async def for_thread(r, thread_id: str, limit: int = 20) -> list[dict]:
 
 def finished_ttl() -> int:
     return max(60, int(settings.pad_ttl_hours * 3600))
+
+
+def plan_level(agent) -> str:
+    """How hard the agent reasons when planning and revising: its plan_thinking, else high."""
+    return getattr(agent, "plan_thinking", None) or PLAN_THINKING
+
+
+def harder_retry_level(agent) -> str | None:
+    """The level to retry a step that didn't finish at: the planning level, when the agent's
+    steps run lower on the scale. None when they don't (or the levels aren't comparable)."""
+    step, plan = (agent.thinking or "").lower(), plan_level(agent).lower()
+    if step in ORDER and plan in ORDER and ORDER.index(plan) > ORDER.index(step):
+        return plan
+    return None
+
+
+HARDER_NOTE = (
+    "\n\n[An earlier attempt at this step ended {status}: {summary} You now have more room to "
+    "reason. Check what that attempt already changed (read the files, run the tests), work out "
+    "why it didn't finish, then finish the step.]")

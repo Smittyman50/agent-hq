@@ -417,3 +417,116 @@ async def test_a_worker_going_away_waits_for_the_plan_to_be_saved(hq, planning_o
     await worker.stop(graceful=False)
     plan = await nextactions.load(hq.runtime.broker.r, job.id)
     assert plan["status"] == "interrupted"
+
+
+# --------------------------------------------------------------------------- reasoning levels
+
+def leveled_planner(fail_first_try_of: int | None = None):
+    """Plans three steps and records the thinking level each request was sent with; a step
+    can fail on its first try and finish on the next."""
+    tries: dict[int, int] = {}
+
+    def level(info: AgentInfo):
+        return info.model_request_parameters.thinking
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        rules, prompt = _instructions(messages), _last_prompt(messages)
+        first = _first_prompt(messages)
+        if first.startswith("[Next actions: step"):
+            prompt = first
+        if rules.startswith("You plan next actions for"):
+            SEEN.setdefault("levels", []).append(("plan", level(info)))
+            return ModelResponse(parts=[TextPart(PLAN)])
+        if rules.startswith("You keep the plan of next actions"):
+            SEEN.setdefault("levels", []).append(("revise", level(info)))
+            return ModelResponse(parts=[TextPart("KEEP")])
+        if prompt.startswith("[Next actions: step"):
+            n = int(prompt.split("step ", 1)[1].split(" ", 1)[0])
+            tries[n] = tries.get(n, 0) + 1
+            SEEN.setdefault("levels", []).append((f"step {n}", level(info)))
+            SEEN.setdefault("step_texts", []).append(prompt)
+            if n == fail_first_try_of and tries[n] == 1:
+                return _result(info, "failed", "The barrel tests still fail.")
+            return _result(info, "done", f"Did step {n}")
+        if "[You worked through this request as next actions" in prompt:
+            if info.output_tools:
+                return _result(info, "done", "Game built", "")
+            return ModelResponse(parts=[TextPart("Your game is ready.")])
+        return ModelResponse(parts=[TextPart("direct")])
+
+    fn.plans = True
+    return fn
+
+
+def _leveled_model(fail_first_try_of: int | None = None) -> str:
+    """A fake model that takes thinking levels (as reasoning models do), running the script."""
+    from pydantic_ai.models.function import FunctionModel
+
+    from app.llm import register_model_factory
+
+    script = leveled_planner(fail_first_try_of)
+    register_model_factory("levelfake", lambda name: FunctionModel(
+        script, model_name=name, profile={"supports_thinking": True}))
+    return "levelfake:qwen4"
+
+
+async def test_plans_reason_harder_than_steps(hq, planning_on):
+    # 2026-12-10: planning ran at low (134 reasoning tokens on Basalt's qwen4) while Hi-Tech's
+    # steps ran at high (1,089): the reverse of what the setting was for.
+    model = _leveled_model()
+    await hq.start_worker()
+    a = await hq.agent(name="Hi-Tech", model=model, thinking="medium")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "build me a zork inspired text based game")
+    await hq.wait_agent_replies(t["id"], 1)
+    levels = dict(SEEN["levels"])
+    assert levels["plan"] == "high"
+    assert {levels["step 1"], levels["step 2"], levels["step 3"]} == {"medium"}
+
+
+async def test_the_planning_level_can_be_set(hq, planning_on):
+    model = _leveled_model()
+    await hq.start_worker()
+    a = await hq.agent(name="Hi-Tech", model=model, thinking="low", plan_thinking="xhigh")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "build me a zork inspired text based game")
+    await hq.wait_agent_replies(t["id"], 1)
+    assert dict(SEEN["levels"])["plan"] == "xhigh"
+    bad = await hq.http.put(f"/api/agents/{a['id']}", json={**a, "plan_thinking": "extreme"})
+    assert bad.status_code == 422
+
+
+async def test_a_step_that_fails_gets_one_try_at_the_planning_level(hq, planning_on):
+    model = _leveled_model(fail_first_try_of=2)
+    await hq.start_worker()
+    a = await hq.agent(name="Hi-Tech", model=model, thinking="medium")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "build me a zork inspired text based game")
+    await hq.wait_agent_replies(t["id"], 1)
+    step2 = [lv for who, lv in SEEN["levels"] if who == "step 2"]
+    assert step2 == ["medium", "high"]  # the routine try, then one with more room
+    assert "An earlier attempt at this step ended failed: The barrel tests still fail." in SEEN["step_texts"][2]
+    assert not any(who == "revise" for who, _ in SEEN["levels"])  # it finished: no replan
+    plan = await nextactions.load(hq.runtime.broker.r, hq.jobs()[-1].id)
+    assert [s["status"] for s in plan["steps"]] == ["done", "done", "done"]
+    assert any((m.meta or {}).get("kind") == "step_harder" for m in hq.messages(t["id"]))
+
+
+async def test_no_harder_try_when_steps_already_run_at_the_planning_level(hq, planning_on):
+    model = _leveled_model(fail_first_try_of=2)
+    await hq.start_worker()
+    a = await hq.agent(name="Hi-Tech", model=model, thinking="high")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "build me a zork inspired text based game")
+    await hq.wait_agent_replies(t["id"], 1)
+    assert [lv for who, lv in SEEN["levels"] if who == "step 2"] == ["high"]  # straight to the replan
+    assert any(who == "revise" for who, _ in SEEN["levels"])
+
+
+def test_harder_retry_level():
+    A = SimpleNamespace
+    assert nextactions.harder_retry_level(A(thinking="medium", plan_thinking=None)) == "high"
+    assert nextactions.harder_retry_level(A(thinking="high", plan_thinking=None)) is None
+    assert nextactions.harder_retry_level(A(thinking="low", plan_thinking="medium")) == "medium"
+    assert nextactions.harder_retry_level(A(thinking="", plan_thinking=None)) is None  # model default: unknown
+    assert nextactions.harder_retry_level(A(thinking="on", plan_thinking=None)) is None

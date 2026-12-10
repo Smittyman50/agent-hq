@@ -31,6 +31,8 @@ class AgentIn(BaseModel):
     fallback_model: str = ""
     # "" (model default) | off | on | minimal | low | medium | high | xhigh | max
     thinking: str | None = ""
+    # Same values, for planning next actions; None = high.
+    plan_thinking: str | None = None
     memory_enabled: bool = True
     pool: str = "default"
     tool_server_ids: list[str] = []
@@ -122,6 +124,8 @@ def _check_provider(s: Session, body: AgentIn) -> None:
         raise HTTPException(422, "next_actions must be one of: " + ", ".join(MODES))
     if (body.thinking or "") not in LEVELS:
         raise HTTPException(422, "thinking must be one of: " + ", ".join(l or "(model default)" for l in LEVELS))
+    if body.plan_thinking is not None and body.plan_thinking not in LEVELS:
+        raise HTTPException(422, "plan_thinking must be one of: " + ", ".join(l or "(model default)" for l in LEVELS))
     if body.vision_coords not in ("relative_1000", "pixels"):
         raise HTTPException(422, "vision_coords must be relative_1000 or pixels")
 
