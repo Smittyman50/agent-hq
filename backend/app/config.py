@@ -30,7 +30,7 @@ def _host_name() -> str:
                 name = HOST_HOSTNAME_FILE.read_text().strip()
         except OSError:
             name = ""
-    return name.split(".")[0]  # shockwave.home.arpa -> shockwave
+    return name.split(".")[0]  # docker1.home.arpa -> docker1
 
 
 def default_worker_name() -> str:
@@ -38,7 +38,7 @@ def default_worker_name() -> str:
 
     AHQ_WORKER_NAME wins if set. Outside a container the machine's hostname is used, as
     before. In a container the hostname is the container ID, so the name becomes
-    <AHQ_WORKER_PREFIX>-<host>-<last 4 of the container ID>, e.g. worker-shockwave-7090:
+    <AHQ_WORKER_PREFIX>-<host>-<last 4 of the container ID>, e.g. worker-docker1-7090:
     which service, which machine, and which replica.
     """
     explicit = _env("WORKER_NAME", "").strip()
@@ -72,7 +72,7 @@ class Settings:
     channels_enabled: bool = field(default_factory=lambda: _env("CHANNELS", "1").lower() not in ("0", "false", "no"))
     telegram_api_url: str = field(default_factory=lambda: _env("TELEGRAM_API_URL", "https://api.telegram.org").rstrip("/"))
     discord_api_url: str = field(default_factory=lambda: _env("DISCORD_API_URL", "https://discord.com/api/v10").rstrip("/"))
-    # Optional address of the web UI, e.g. http://shockwave:8000, used for links in notifications.
+    # Optional address of the web UI, e.g. http://docker1:8000, used for links in notifications.
     public_url: str = field(default_factory=lambda: _env("PUBLIC_URL", "").rstrip("/"))
     mqtt_max_payload: int = field(default_factory=lambda: int(_env("MQTT_MAX_PAYLOAD", "4000")))
     # Inbound webhooks (POST /hooks/<name>): largest body accepted, and how much of it
@@ -183,7 +183,7 @@ class Settings:
     # How often a running job checks whether you pressed Stop, in seconds.
     stop_poll: float = field(default_factory=lambda: float(_env("STOP_POLL", "1")))
     # Worker identity and pools (used by `python -m app.worker` and by the embedded worker).
-    # See default_worker_name(): AHQ_WORKER_NAME, or e.g. worker-shockwave-7090 in Docker.
+    # See default_worker_name(): AHQ_WORKER_NAME, or e.g. worker-docker1-7090 in Docker.
     worker_name: str = field(default_factory=default_worker_name)
     worker_pools: list[str] = field(
         default_factory=lambda: [p.strip() for p in _env("WORKER_POOLS", "default").split(",") if p.strip()])

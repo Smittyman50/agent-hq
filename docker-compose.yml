@@ -11,7 +11,7 @@ x-app: &app
   build: .
   restart: unless-stopped
   env_file: [.env]
-  # The host's name, for readable worker names like worker-shockwave-7090. (Or set
+  # The host's name, for readable worker names like worker-docker1-7090. (Or set
   # AHQ_HOST_NAME in .env, e.g. on Docker Desktop, where this file doesn't exist.)
   volumes: ["/etc/hostname:/etc/host_hostname:ro"]
   # "workbench" lets workers (and the API, to list tools) reach the agents' workbenches;
@@ -50,7 +50,7 @@ services:
     # waits for it instead of killing it after 10 s and rerunning those turns from scratch.
     stop_grace_period: 10m
     # No fixed AHQ_WORKER_NAME, so replicas stay unique: each is named
-    # worker-<host>-<last 4 of its container ID>, e.g. worker-shockwave-7090.
+    # worker-<host>-<last 4 of its container ID>, e.g. worker-docker1-7090.
     environment:
       AHQ_WORKER_PREFIX: worker
     deploy:

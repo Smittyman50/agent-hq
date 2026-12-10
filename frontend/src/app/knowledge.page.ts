@@ -189,7 +189,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
                   the repo with a read-only token. Only changed notes are re-read.</p>
               }
               <label>Clone URL <small>https, as Gitea shows it</small>
-                <input name="nurl" [(ngModel)]="draft.url" placeholder="https://gitea.home.arpa/mike/obsidian-vault.git" required></label>
+                <input name="nurl" [(ngModel)]="draft.url" placeholder="https://gitea.home.arpa/me/obsidian-vault.git" required></label>
               <div class="inline">
                 <label>User <small>the token's account</small><input name="nuser" [(ngModel)]="draft.username" placeholder="agent-hq" autocomplete="off"></label>
                 <label>Token <input name="ntoken" type="password" [(ngModel)]="draft.token" autocomplete="new-password"></label>

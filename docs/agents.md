@@ -214,12 +214,12 @@ An approval is a grant for that agent in that conversation, and it expires. Your
 - **If the conversation is the agent's own,** it carries on with (or without) the sub-agents.
 - **If the agent asked while working on a task delegated to it,** the conversation's owner is told and delegates the task again.
 
-**MQTT notifications.** New requests and your decisions are published as JSON to `AHQ_MQTT_NOTIFY_TOPIC` (default `agent-hq/notifications`) on the broker in `AHQ_MQTT_URL`, using a client ID of their own. This is now the **MQTT** channel under Settings → Notifications, where you can turn it off, change its topic or narrow what it gets (see [Notifications](notifications.md#notifications-telegram-discord-and-mqtt)). Set `AHQ_PUBLIC_URL` (for example `http://shockwave:8000`) to include a link to the request.
+**MQTT notifications.** New requests and your decisions are published as JSON to `AHQ_MQTT_NOTIFY_TOPIC` (default `agent-hq/notifications`) on the broker in `AHQ_MQTT_URL`, using a client ID of their own. This is now the **MQTT** channel under Settings → Notifications, where you can turn it off, change its topic or narrow what it gets (see [Notifications](notifications.md#notifications-telegram-discord-and-mqtt)). Set `AHQ_PUBLIC_URL` (for example `http://docker1:8000`) to include a link to the request.
 
 ```json
 {"type": "subagent_request", "request_id": "…", "agent": "Duke", "why": "…",
- "subagents": [{"role": "Feed reader", "purpose": "…", "label": "qwen3:14b @ Einstein Ollama", "est_minutes": 5}],
- "total_minutes": 5, "hours": 2, "link": "http://shockwave:8000/requests?id=…", "at": "…"}
+ "subagents": [{"role": "Feed reader", "purpose": "…", "label": "qwen3:14b @ GPU server Ollama", "est_minutes": 5}],
+ "total_minutes": 5, "hours": 2, "link": "http://docker1:8000/requests?id=…", "at": "…"}
 {"type": "subagent_decision", "request_id": "…", "agent": "Duke", "status": "approved", "grant": {…}, "note": "…"}
 ```
 

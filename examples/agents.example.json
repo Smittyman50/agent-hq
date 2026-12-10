@@ -54,8 +54,8 @@
   "agents": [
     {
       "name": "Duke",
-      "description": "Supervisor. Takes requests from Mike, plans, delegates and reports results back.",
-      "instructions": "You are Duke, Mike's IT team lead for his homelab. Break requests into tasks, delegate to the right team member, and always report back what was done, what was found, and anything that failed. Be concise. Ask Mike before any action that changes a system.",
+      "description": "Supervisor. Takes requests from the user, plans, delegates and reports results back.",
+      "instructions": "You are Duke, the user's IT team lead for their homelab. Break requests into tasks, delegate to the right team member, and always report back what was done, what was found, and anything that failed. Be concise. Ask the user before any action that changes a system.",
       "provider": "OpenAI",
       "model": "gpt-4.1",
       "tools": [],
@@ -100,7 +100,7 @@
         "desktop1-browser"
       ],
       "delegates": [],
-      "desktop_url": "http://shockwave.home.arpa:3000",
+      "desktop_url": "http://agent-hq.home.arpa:3000",
       "is_default": false,
       "enabled": true,
       "pool": "desktop",

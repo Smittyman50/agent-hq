@@ -171,7 +171,7 @@ async def test_install_runs_the_package_locked_down_behind_its_token(hq, registr
     monkeypatch.setattr(settings, "secret_key", "a long passphrase for tests")
     fs = await _fs(hq)
     body = {"entry": fs, "package": 0, "name": "files", "env": {"FS_TOKEN": "t0p", "FS_COLOR": "never"},
-            "args": ["/data", "--log-level", "info"], "egress_rules": ["gitgard.home.arpa:3000"]}
+            "args": ["/data", "--log-level", "info"], "egress_rules": ["gitea.home.arpa:3000"]}
     r = await hq.http.post("/api/catalog/install", json=body)
     assert r.status_code == 201, r.text
     res, srv = r.json()["resource"], r.json()["server"]
@@ -179,7 +179,7 @@ async def test_install_runs_the_package_locked_down_behind_its_token(hq, registr
     assert res["package"]["command"] == ["npx", "-y", "@someone/fs-server@2.0.1", "/data", "--log-level", "info"]
     assert "token" not in res["package"] and res["package"]["env"]["FS_TOKEN"].startswith(wh.SEALED)
     assert res["package"]["env"]["FS_COLOR"] == "never"  # the catalog says it isn't secret
-    assert res["egress_rules"] == ["registry.npmjs.org:443", "gitgard.home.arpa:3000"]
+    assert res["egress_rules"] == ["registry.npmjs.org:443", "gitea.home.arpa:3000"]
     assert srv["url"] == "http://files:8790/mcp" and srv["approval_rules"] == {"*": "ask"}
     assert srv["catalog_name"] == "io.github.someone/filesystem" and srv["resource_id"] == res["id"]
 
@@ -218,7 +218,7 @@ async def test_install_runs_the_package_locked_down_behind_its_token(hq, registr
     assert fs["added_as"] == "files"
     r = await hq.http.post("/api/catalog/install", json={**body, "package": 1, "name": "files-py", "args": []})
     assert r.json()["resource"]["package"]["command"] == ["uvx", "fs-server==2.0.1"]
-    assert r.json()["resource"]["egress_rules"] == ["gitgard.home.arpa:3000"]
+    assert r.json()["resource"]["egress_rules"] == ["gitea.home.arpa:3000"]
 
     await hq.http.delete(f"/api/resources/{res['id']}")
     assert "ahq-files" not in docker.containers

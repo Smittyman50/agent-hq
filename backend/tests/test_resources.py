@@ -350,9 +350,9 @@ async def test_workbench_signs_in_to_the_egress_proxy_with_its_own_rules(hq, doc
                                                  "rules": [], "open": False}
 
     r = await hq.http.put(f"/api/resources/{res['id']}", json={"egress_rules": [
-        "GitGard.home.arpa:3000", " *.github.com ", "192.168.10.0/24:443", "", "*.github.com"]})
+        "Gitea.home.arpa:3000", " *.github.com ", "192.168.10.0/24:443", "", "*.github.com"]})
     assert r.status_code == 200, r.text
-    assert r.json()["egress_rules"] == ["gitgard.home.arpa:3000", "*.github.com", "192.168.10.0/24:443"]
+    assert r.json()["egress_rules"] == ["gitea.home.arpa:3000", "*.github.com", "192.168.10.0/24:443"]
     assert (await _egress(hq))["workbenches"]["workbench-1"]["rules"] == r.json()["egress_rules"]
     for bad in ("bad host!", "pypi.org:99999", "10.0.0.0/33"):
         r = await hq.http.put(f"/api/resources/{res['id']}", json={"egress_rules": [bad]})
@@ -382,14 +382,14 @@ async def test_egress_defaults_and_blocked_requests(hq, docker):
     assert (await hq.http.put("/api/resources/network", json={"defaults": ["no way"]})).status_code == 422
 
     for who, host, port in (("workbench-1", "api.github.com", 443), ("workbench-1", "api.github.com", 443),
-                            ("workbench-9", "example.com", 443), ("workbench-1", "gitgard.home.arpa", 3000)):
+                            ("workbench-9", "example.com", 443), ("workbench-1", "gitea.home.arpa", 3000)):
         await hq.broker.r.xadd(resources.EGRESS_BLOCKED, {"workbench": who, "host": host, "port": str(port),
                                                           "reason": "not allowed", "at": "1"})
     mine = (await hq.http.get(f"/api/resources/{res['id']}/blocked")).json()
-    assert [(b["host"], b["port"]) for b in mine] == [("gitgard.home.arpa", 3000), ("api.github.com", 443)]
+    assert [(b["host"], b["port"]) for b in mine] == [("gitea.home.arpa", 3000), ("api.github.com", 443)]
     everyone = (await hq.http.get("/api/resources/network")).json()["blocked"]
     assert {b["workbench"] for b in everyone} == {"workbench-1", "workbench-9"}
 
-    r = await hq.http.post(f"/api/resources/{res['id']}/allow", json={"rule": "gitgard.home.arpa:3000"})
-    assert r.json()["egress_rules"] == ["gitgard.home.arpa:3000"]
-    assert (await _egress(hq))["workbenches"]["workbench-1"]["rules"] == ["gitgard.home.arpa:3000"]
+    r = await hq.http.post(f"/api/resources/{res['id']}/allow", json={"rule": "gitea.home.arpa:3000"})
+    assert r.json()["egress_rules"] == ["gitea.home.arpa:3000"]
+    assert (await _egress(hq))["workbenches"]["workbench-1"]["rules"] == ["gitea.home.arpa:3000"]

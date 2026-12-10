@@ -3,7 +3,7 @@
 After a job, an agent may *reflect*: it rereads the conversation, the tool calls it made,
 how the job turned out and what you said about it, then proposes new or better skills
 (sent to Requests → Skill proposals, or applied at once, per its learning mode) and saves
-short lessons to its memory ("Mike wants the backup report as a table, failures first").
+short lessons to its memory ("The user wants the backup report as a table, failures first").
 
 A job gets a look when there's a reason to (Settings → Skills → Learning):
 
@@ -328,7 +328,7 @@ class SkillIdea(BaseModel):
 
 
 class Lesson(BaseModel):
-    text: str = Field(description="one self-contained sentence, e.g. \"Mike wants backup "
+    text: str = Field(description="one self-contained sentence, e.g. \"The user wants backup "
                       "reports as a table with failures first.\"")
     kind: Literal["preference", "fact", "procedure", "incident"] = "preference"
     only_for_me: bool = Field(default=False, description="true if it only matters for your "

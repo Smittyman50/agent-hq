@@ -1,6 +1,6 @@
 # HTTPS front door for Agent HQ, with certificates from your step-ca over ACME.
 #
-#   AHQ_SITE   the name you browse to, e.g. shockwave.home.arpa (set in .env)
+#   AHQ_SITE   the name you browse to, e.g. agent-hq.home.arpa (set in .env)
 #   ACME_CA    your step-ca's ACME directory, e.g. https://ca.home.arpa/acme/acme/directory
 #   root_ca.crt  your step-ca root certificate, next to this file (step ca root root_ca.crt)
 #

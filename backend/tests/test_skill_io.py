@@ -104,8 +104,8 @@ def test_render_then_parse_gives_back_the_same_skill():
 def test_git_links_to_folders_become_clone_url_branch_and_path():
     assert skills_io.parse_git_url("https://github.com/anthropics/skills/tree/main/skills/pdf") == (
         "https://github.com/anthropics/skills", "main", "skills/pdf")
-    assert skills_io.parse_git_url("https://gitgard.home.arpa/smittyman/skills/src/branch/dev/ops/SKILL.md") == (
-        "https://gitgard.home.arpa/smittyman/skills", "dev", "ops")
+    assert skills_io.parse_git_url("https://gitea.home.arpa/me/skills/src/branch/dev/ops/SKILL.md") == (
+        "https://gitea.home.arpa/me/skills", "dev", "ops")
     assert skills_io.parse_git_url("https://gitlab.com/g/r/-/tree/main/x") == ("https://gitlab.com/g/r", "main", "x")
     assert skills_io.parse_git_url("https://github.com/o/r.git", "main", "/a/") == ("https://github.com/o/r.git", "main", "a")
 

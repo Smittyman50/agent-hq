@@ -22,8 +22,8 @@ def test_rules_parse():
     r = eg.parse_rule("pypi.org")
     assert (r.kind, r.host, r.ports) == ("host", "pypi.org", frozenset({80, 443}))
     assert eg.parse_rule("*.github.com").kind == "wildcard"
-    assert eg.parse_rule("gitgard.home.arpa:3000").ports == frozenset({3000})
-    assert eg.parse_rule("gitgard.home.arpa:*").ports is None
+    assert eg.parse_rule("gitea.home.arpa:3000").ports == frozenset({3000})
+    assert eg.parse_rule("gitea.home.arpa:*").ports is None
     assert eg.parse_rule("192.168.10.0/24:443").kind == "net"
     assert eg.parse_rule("192.168.10.5").kind == "ip"
     assert eg.parse_rule("[fd00::1]:8080").ports == frozenset({8080})
@@ -35,14 +35,14 @@ def test_rules_parse():
 
 def test_decide():
     who = eg.Identity("workbench-1", eg.parse_rules(
-        ["pypi.org:443", "*.github.com", "gitgard.home.arpa:3000", "192.168.10.0/24:443"]))
+        ["pypi.org:443", "*.github.com", "gitea.home.arpa:3000", "192.168.10.0/24:443"]))
     assert eg.decide(who, "pypi.org", 443, ["1.1.1.1"]) == ["1.1.1.1"]
     assert eg.decide(who, "pypi.org", 80, ["1.1.1.1"]) is None
     assert eg.decide(who, "api.github.com", 443, ["2.2.2.2"]) == ["2.2.2.2"]
     assert eg.decide(who, "github.com", 80, ["2.2.2.2"]) == ["2.2.2.2"]
     assert eg.decide(who, "evilgithub.com", 443, ["2.2.2.2"]) is None
-    assert eg.decide(who, "gitgard.home.arpa", 3000, ["192.168.1.9"]) == ["192.168.1.9"]
-    assert eg.decide(who, "gitgard.home.arpa", 443, ["192.168.1.9"]) is None
+    assert eg.decide(who, "gitea.home.arpa", 3000, ["192.168.1.9"]) == ["192.168.1.9"]
+    assert eg.decide(who, "gitea.home.arpa", 443, ["192.168.1.9"]) is None
     # A network rule lets names that resolve into it through, to those addresses only.
     assert eg.decide(who, "grafana.home.arpa", 443, ["192.168.10.7", "8.8.8.8"]) == ["192.168.10.7"]
     assert eg.decide(who, "example.com", 443, ["93.184.216.34"]) is None
@@ -59,11 +59,11 @@ def _config(rules: list[str], *, defaults=("pypi.org:443",), open_=False) -> eg.
 
 
 def test_identify():
-    c = _config(["gitgard.home.arpa:3000"])
+    c = _config(["gitea.home.arpa:3000"])
     anon = c.identify(None)
     assert anon.name == "(no sign-in)" and [r.text for r in anon.rules] == ["pypi.org:443"]
     me = c.identify(_basic("workbench-2", "s3cret"))
-    assert me.name == "workbench-2" and [r.text for r in me.rules] == ["pypi.org:443", "gitgard.home.arpa:3000"]
+    assert me.name == "workbench-2" and [r.text for r in me.rules] == ["pypi.org:443", "gitea.home.arpa:3000"]
     assert c.identify(_basic("workbench-2", "wrong")) is None
     assert c.identify(_basic("workbench-9", "s3cret")) is None
     assert c.identify("Bearer x") is None

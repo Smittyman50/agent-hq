@@ -283,7 +283,7 @@ def _prompt(s: Schedule, due: datetime | None) -> str:
     when = aware(due or utcnow()).astimezone(zone(s.timezone))
     return (f"[Scheduled task \"{s.name}\" ({describe(s)}), run for {when:%A %Y-%m-%d %H:%M} "
             f"{s.timezone}]\n\n{s.task.strip()}\n\n"
-            "This was started by a schedule, not typed by Mike just now. Do the task and reply "
+            "This was started by a schedule, not typed by the user just now. Do the task and reply "
             "with the results in this conversation.")
 
 

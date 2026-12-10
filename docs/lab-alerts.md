@@ -60,7 +60,7 @@ Add a `domain: network` or `domain: systems` label to your alert rules, then:
 receivers:
   - name: agent-hq
     webhook_configs:
-      - url: https://shockwave.home.arpa/hooks/alertmanager
+      - url: https://agent-hq.home.arpa/hooks/alertmanager
         send_resolved: false          # each notice wakes an agent; resolved ones rarely need it
         http_config:
           authorization: { type: Bearer, credentials_file: /etc/alertmanager/agent-hq.token }
@@ -72,7 +72,7 @@ Route the alerts you want watched to `agent-hq`. Alertmanager's own grouping and
 ### Graylog
 
 **Alerts → Notifications → Create** → **Custom HTTP Notification** (Graylog 5+).
-- URL `https://shockwave.home.arpa/hooks/graylog`, method POST.
+- URL `https://agent-hq.home.arpa/hooks/graylog`, method POST.
 - Header `X-Webhook-Token: <secret>`.
 - JSON body like:
 
@@ -86,7 +86,7 @@ Give event definitions a custom field `domain` (`network` / `systems`) to route 
 ### Proxmox VE
 
 **Datacenter → Notifications → Add → Webhook.**
-- Method **POST**, URL `https://shockwave.home.arpa/hooks/proxmox`.
+- Method **POST**, URL `https://agent-hq.home.arpa/hooks/proxmox`.
 - Secret `token` = the hook's secret.
 - Headers `X-Webhook-Token: {{ secrets.token }}` and `Content-Type: application/json`.
 - Body:
@@ -100,7 +100,7 @@ Add a **matcher** for severity warning and error (not info), targeting this webh
 
 ### TrueNAS SCALE
 
-**System → Alert Settings → Add (Alert Service)**: type **Slack**, Webhook URL `https://shockwave.home.arpa/hooks/truenas?token=<secret>`, level Warning. TrueNAS posts `{"text": "..."}`, which the subscription reads as `{payload.text}`. Use **Send Test Alert**, then check the hook's delivery log.
+**System → Alert Settings → Add (Alert Service)**: type **Slack**, Webhook URL `https://agent-hq.home.arpa/hooks/truenas?token=<secret>`, level Warning. TrueNAS posts `{"text": "..."}`, which the subscription reads as `{payload.text}`. Use **Send Test Alert**, then check the hook's delivery log.
 
 ### MikroTik
 
@@ -108,7 +108,7 @@ Link and host events can go to Graylog over remote syslog (`/system logging acti
 
 ```
 /tool netwatch add host=192.168.1.10 comment="nas" down-script={
-  /tool fetch url="https://shockwave.home.arpa/hooks/mikrotik" http-method=post output=none \
+  /tool fetch url="https://agent-hq.home.arpa/hooks/mikrotik" http-method=post output=none \
     http-header-field="X-Webhook-Token: <secret>,X-Event: host-down,Content-Type: application/json" \
     http-data=("{\"device\":\"" . [/system identity get name] . "\",\"message\":\"nas 192.168.1.10 unreachable\"}")
 }
@@ -117,7 +117,7 @@ Link and host events can go to Graylog over remote syslog (`/system logging acti
 ### Gitea (failed builds)
 
 On the Pi pipeline repository: **Settings → Webhooks → Add → Gitea**.
-- URL `https://shockwave.home.arpa/hooks/gitea`, content type `application/json`.
+- URL `https://agent-hq.home.arpa/hooks/gitea`, content type `application/json`.
 - The hook's secret in *Secret*.
 - Under *Custom events*, only the workflow-run events, if your Gitea version lists them.
 

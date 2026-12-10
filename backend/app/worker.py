@@ -3,7 +3,7 @@
 Run as many as you like, on any machines that can reach Postgres and Valkey:
 
     python -m app.worker --pools default --concurrency 4
-    python -m app.worker --pools desktop --name shockwave
+    python -m app.worker --pools desktop --name docker1-desktop
 
 Reliability:
 * A job is acknowledged only after it finishes. While it runs, the worker refreshes

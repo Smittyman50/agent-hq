@@ -86,7 +86,7 @@ APPROVE_WORDS = {"approve", "approved", "yes", "y", "ok", "okay", "allow", "go",
 DENY_WORDS = {"deny", "denied", "no", "n", "reject", "stop", "refuse", "back"}
 PAIR_MINUTES = 10
 
-# Who is deciding, for the outcome line on every copy ("via Telegram (Mike)").
+# Who is deciding, for the outcome line on every copy ("via Telegram (Alex)").
 _via: contextvars.ContextVar[str] = contextvars.ContextVar("notice_via", default="in Agent HQ")
 
 

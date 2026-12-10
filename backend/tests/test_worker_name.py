@@ -15,24 +15,24 @@ def _setup(monkeypatch, tmp_path, hostname, *, container=True, host_file=None, *
 
 
 def test_container_name_is_prefix_host_and_short_id(monkeypatch, tmp_path):
-    _setup(monkeypatch, tmp_path, "451a164d7090", host_file="shockwave.home.arpa\n")
-    assert config.default_worker_name() == "worker-shockwave-7090"
+    _setup(monkeypatch, tmp_path, "451a164d7090", host_file="docker1.home.arpa\n")
+    assert config.default_worker_name() == "worker-docker1-7090"
 
 
 def test_replicas_differ_and_prefix_is_per_service(monkeypatch, tmp_path):
-    _setup(monkeypatch, tmp_path, "9f0c2b1e3a55", host_file="shockwave", WORKER_PREFIX="hq")
-    assert config.default_worker_name() == "hq-shockwave-3a55"
+    _setup(monkeypatch, tmp_path, "9f0c2b1e3a55", host_file="docker1", WORKER_PREFIX="hq")
+    assert config.default_worker_name() == "hq-docker1-3a55"
 
 
 def test_host_name_from_env_when_no_file(monkeypatch, tmp_path):
-    _setup(monkeypatch, tmp_path, "451a164d7090", HOST_NAME="einstein")
-    assert config.default_worker_name() == "worker-einstein-7090"
+    _setup(monkeypatch, tmp_path, "451a164d7090", HOST_NAME="gpu1")
+    assert config.default_worker_name() == "worker-gpu1-7090"
     _setup(monkeypatch, tmp_path, "451a164d7090")
     assert config.default_worker_name() == "worker-7090"
 
 
 def test_explicit_name_and_bare_metal_unchanged(monkeypatch, tmp_path):
-    _setup(monkeypatch, tmp_path, "451a164d7090", host_file="shockwave", WORKER_NAME="worker-desktop")
+    _setup(monkeypatch, tmp_path, "451a164d7090", host_file="docker1", WORKER_NAME="worker-desktop")
     assert config.default_worker_name() == "worker-desktop"
-    _setup(monkeypatch, tmp_path, "computron", container=False)
-    assert config.default_worker_name() == "computron"
+    _setup(monkeypatch, tmp_path, "laptop", container=False)
+    assert config.default_worker_name() == "laptop"

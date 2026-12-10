@@ -1214,7 +1214,7 @@ class Notice(SQLModel, table=True):
     severity: str = ""
     event: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     status: str = "open"        # open | settled
-    outcome: str = ""           # e.g. "Approved via Telegram (Mike)"
+    outcome: str = ""           # e.g. "Approved via Telegram (Alex)"
     created_at: datetime = Field(default_factory=_now, index=True)
     settled_at: datetime | None = None
 

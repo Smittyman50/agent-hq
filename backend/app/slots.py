@@ -15,7 +15,7 @@ Seen 2026-12-03: Gemma and Inkling requests sent to Basalt together, each slot f
 server swapping between them until both timed out.
 
 Per-model limits (a provider setting, model -> slots): a model can have its own number,
-which replaces the provider's for that model. Basalt 0.7.1 on einstein: Inkling 4, Gemma 2,
+which replaces the provider's for that model. Basalt 0.7.1 on one GPU: Inkling 4, Gemma 2,
 Qwen4 1. One model at a time: the running model gets its own number of slots. Otherwise the
 model's requests also hold a lease in ahq:slots:<id>:m:<model>, and need a free slot both
 there and in the provider's set (when the provider has a limit too).

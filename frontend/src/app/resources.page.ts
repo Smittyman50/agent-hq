@@ -170,7 +170,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
                 (<a href="" (click)="$event.preventDefault(); openNetwork()">change</a>).</p>
               <label>This one may also reach <small>one rule per line</small>
                 <textarea name="rules" rows="4" [(ngModel)]="edit.egress_text"
-                  placeholder="gitgard.home.arpa:3000&#10;*.github.com&#10;192.168.10.0/24:443"></textarea></label>
+                  placeholder="gitea.home.arpa:3000&#10;*.github.com&#10;192.168.10.0/24:443"></textarea></label>
               <p class="hint inline-hint">{{ RULES_HELP }}</p>
             }
             @if (r.proxy_current === false) {

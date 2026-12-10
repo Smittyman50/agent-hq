@@ -275,7 +275,7 @@ def test_old_databases_get_new_columns(tmp_path, monkeypatch):
     c = sqlite3.connect(tmp_path / "agent_hq.db")
     c.execute("create table modelprovider (id varchar primary key, name varchar, kind varchar, "
               "base_url varchar, api_key varchar, oauth json, enabled boolean, created_at datetime)")
-    c.execute("insert into modelprovider values ('p1', 'Einstein', 'ollama', null, null, null, 1, null)")
+    c.execute("insert into modelprovider values ('p1', 'GPU server', 'ollama', null, null, null, 1, null)")
     c.commit()
     c.close()
     reload_settings()

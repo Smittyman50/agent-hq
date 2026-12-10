@@ -5,7 +5,7 @@ Adding tools from MCP servers and the catalog, the bundled tool servers, the hom
 ## Adding tools
 
 Register MCP servers on the **Settings → Tools** page:
-- **HTTP:** a URL like `http://perceptor:8811/mcp`
+- **HTTP:** a URL like `http://mcp-host:8811/mcp`
 - **stdio:** a command plus arguments, which is launched **on whichever worker runs the agent**, so it must be installed there
 
 Click **Test connection** to list the server's tools (this connects from the API host), then tick the server on any agent, or tick **All agents** on the server to give it to every agent (sub-agents included). Desktops and workbenches aren't registered here: create them under **Settings → Desktops & workbenches** (see [Desktops and workbenches](desktops-and-workbenches.md#desktops-and-workbenches)). Tool names are prefixed with the server name by default (`proxmox_list_vms`) so they never collide.

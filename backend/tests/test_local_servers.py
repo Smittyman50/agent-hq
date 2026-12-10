@@ -99,7 +99,7 @@ async def test_giving_up_closes_the_stream():
 # --------------------------------------------------------------------------- one model at a time
 
 async def test_one_model_at_a_time_shares_the_slots_within_a_model(hq):
-    """Basalt on einstein: four slots, but only for the model that's loaded. Gemma's
+    """Basalt on one GPU: four slots, but only for the model that's loaded. Gemma's
     requests run together; Inkling's wait until they're done, then run together."""
     slots.use(hq.broker.r)
     log: list[tuple[str, str]] = []
@@ -165,7 +165,7 @@ async def test_a_one_model_provider_wraps_its_models(hq):
     from app.llm import build_model_for
 
     p = (await hq.http.post("/api/providers", json={
-        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1",
+        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://gpu1:8000/v1",
         "max_concurrent": 4, "one_model_at_a_time": True})).json()
     assert p["one_model_at_a_time"] is True
     m = build_model_for(p["id"], "gemma4", "test")
@@ -176,7 +176,7 @@ async def test_a_one_model_provider_wraps_its_models(hq):
     assert isinstance(t.wrapped, speed.TimedModel) and t.model == "gemma4"
     # Updating without the field keeps it.
     p = (await hq.http.put(f"/api/providers/{p['id']}", json={
-        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"})).json()
+        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://gpu1:8000/v1"})).json()
     assert p["one_model_at_a_time"] is True
 
 
@@ -187,7 +187,7 @@ async def test_each_model_gets_its_own_slots_on_a_one_model_provider(hq):
     from app.llm import build_model_for
 
     p = (await hq.http.post("/api/providers", json={
-        "name": "Basalt 0.7.1", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1",
+        "name": "Basalt 0.7.1", "kind": "openai_compatible", "base_url": "http://gpu1:8000/v1",
         "max_concurrent": 4, "one_model_at_a_time": True,
         "model_max_concurrent": {"inkling": 4, "gemma": 2, "qwen4": 1, "dropped": 0}})).json()
     assert p["model_max_concurrent"] == {"inkling": 4, "gemma": 2, "qwen4": 1}
@@ -195,7 +195,7 @@ async def test_each_model_gets_its_own_slots_on_a_one_model_provider(hq):
         m = build_model_for(p["id"], model, "test")
         assert isinstance(m, slots.SlotLimitedModel) and m.limit == n and m.model == model
     # Updating without the field keeps it; an empty map clears it.
-    base = {"name": "Basalt 0.7.1", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"}
+    base = {"name": "Basalt 0.7.1", "kind": "openai_compatible", "base_url": "http://gpu1:8000/v1"}
     p = (await hq.http.put(f"/api/providers/{p['id']}", json=base)).json()
     assert p["model_max_concurrent"]["qwen4"] == 1
     p = (await hq.http.put(f"/api/providers/{p['id']}", json={**base, "model_max_concurrent": {}})).json()
@@ -212,10 +212,10 @@ async def test_each_model_has_its_own_context_window_on_the_provider(hq):
     from app import context
 
     p = (await hq.http.post("/api/providers", json={
-        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1",
+        "name": "Basalt", "kind": "openai_compatible", "base_url": "http://gpu1:8000/v1",
         "model_context_windows": {"qwen4": 65536, "inkling": 131072, "dropped": 0}})).json()
     assert p["model_context_windows"] == {"qwen4": 65536, "inkling": 131072}
-    base = {"name": "Basalt", "kind": "openai_compatible", "base_url": "http://einstein:8000/v1"}
+    base = {"name": "Basalt", "kind": "openai_compatible", "base_url": "http://gpu1:8000/v1"}
     assert (await hq.http.put(f"/api/providers/{p['id']}", json=base)).json()["model_context_windows"]["qwen4"] == 65536
     bad = await hq.http.put(f"/api/providers/{p['id']}", json={**base, "model_context_windows": {"qwen4": 500}})
     assert bad.status_code == 422

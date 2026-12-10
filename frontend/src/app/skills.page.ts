@@ -85,7 +85,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
           }
           @case ('git') {
             <label>Repository URL <small>or a link to a folder in it (GitHub, Gitea, GitLab)</small>
-              <input [(ngModel)]="git.url" placeholder="https://github.com/org/skills or https://gitgard/me/skills/src/branch/main/ops"></label>
+              <input [(ngModel)]="git.url" placeholder="https://github.com/org/skills or https://gitea.home.arpa/me/skills/src/branch/main/ops"></label>
             <div class="limit-grid two">
               <label>Branch <small>optional</small><input [(ngModel)]="git.branch" placeholder="default branch"></label>
               <label>Path <small>optional: only skills under it</small><input [(ngModel)]="git.path" placeholder="skills/"></label>

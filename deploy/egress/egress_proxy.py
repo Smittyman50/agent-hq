@@ -11,7 +11,7 @@ one of its rules allows the host and port:
 Rules, one per entry:
     pypi.org                 that host, ports 80 and 443
     *.github.com             github.com and every subdomain
-    gitgard.home.arpa:3000   one port ("host:*" for any port)
+    gitea.home.arpa:3000   one port ("host:*" for any port)
     192.168.10.0/24:443      any address in a network (host names that resolve into it too)
     192.168.10.5             one address
 

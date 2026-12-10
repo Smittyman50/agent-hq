@@ -56,7 +56,7 @@ On Discord, notices are embeds coloured by kind (alerts by severity), and agents
   - The agent's answer to a turn you started from the chat is sent back to the chat.
   - So is anything in the channel's own conversation.
   - After you answer from the chat, that conversation's background reports and follow-ups go there too, for **Follow-ups for** minutes (default 30). Goal turns, events and schedules don't follow you there.
-- **Every copy is settled:** whichever way a request is decided (web UI, Telegram, Discord, another paired account), each message about it is edited to show the outcome ("✅ Approved via Phone (Mike)") and loses its buttons. Tapping a stale button says what already happened.
+- **Every copy is settled:** whichever way a request is decided (web UI, Telegram, Discord, another paired account), each message about it is edited to show the outcome ("✅ Approved via Phone (Alex)") and loses its buttons. Tapping a stale button says what already happened.
 
 **Decide from the chat** can be turned off per channel. Requests then arrive with a link only, and you decide them in Agent HQ, behind its sign-in and two-factor. Every decision, reply, chat, pairing and refusal on a channel is logged under its **Recent activity**, with the sender.
 

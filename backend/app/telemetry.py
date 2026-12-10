@@ -1,6 +1,6 @@
 """OpenTelemetry for Arize Phoenix (directly or through an OpenTelemetry Collector).
 
-Set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://perceptor:4318, OTLP over HTTP) and:
+Set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://otel-collector:4318, OTLP over HTTP) and:
 
 * Every agent run, model call and tool call becomes a span. The OpenInference span
   processor reshapes PydanticAI's spans into the conventions Phoenix renders natively

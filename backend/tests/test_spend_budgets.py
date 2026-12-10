@@ -101,7 +101,7 @@ def budget(**kw) -> SpendBudget:
 def test_providers_are_sorted_into_local_plan_and_api(hq):
     assert budgets.classify(None) == "unknown"
     assert budgets.classify(ModelProvider(name="a", kind=ProviderKind.ollama, base_url="http://10.0.0.5:11434")) == "local"
-    for url in ("http://192.168.1.20:8000/v1", "http://einstein.home.arpa:8000/v1", "http://gpu:8000/v1",
+    for url in ("http://192.168.1.20:8000/v1", "http://gpu1.home.arpa:8000/v1", "http://gpu:8000/v1",
                 "http://localhost:1234/v1", "http://vllm.lan/v1", None):
         assert budgets.classify(ModelProvider(name="b", kind=ProviderKind.openai_compatible, base_url=url)) == "local", url
     assert budgets.classify(ModelProvider(name="c", kind=ProviderKind.openai_compatible,
@@ -201,7 +201,7 @@ def test_periods_follow_your_time_zone(hq, monkeypatch):
 async def test_budget_api_validates_and_lists(hq):
     duke = agent_row("Duke")
     sub = agent_row("Duke #1", is_subagent=True, parent_agent_id=duke.id)
-    ol = provider("Ollama", ProviderKind.ollama, "http://einstein:11434")
+    ol = provider("Ollama", ProviderKind.ollama, "http://gpu1:11434")
     t = (await hq.http.get("/api/budgets/targets")).json()
     assert [a["name"] for a in t["agents"]] == ["Duke"]  # not sub-agents
     assert t["providers"] == [{"id": ol.id, "name": "Ollama", "runs_on": "local"}]
@@ -292,7 +292,7 @@ async def test_an_agent_budget_warns_once_per_level_and_period(hq, sent):
 async def test_provider_budgets_on_local_minutes_and_api_cost(hq, sent):
     budgets.store_prices(budgets._slim(PRICE_LIST), source="test")
     duke = agent_row("Duke")
-    ol = provider("Ollama", ProviderKind.ollama, "http://einstein:11434")
+    ol = provider("Ollama", ProviderKind.ollama, "http://gpu1:11434")
     oa = provider("OpenAI", ProviderKind.openai)
     gpu = budget(scope="provider", target_id=ol.id, metric="local_minutes", limit=10)
     money = budget(scope="provider", target_id=oa.id, metric="cost_usd", limit=1.0, period="month")
@@ -349,7 +349,7 @@ async def test_report_splits_by_where_it_ran_and_totals_goals(hq):
     budgets.store_prices(budgets._slim(PRICE_LIST), source="test")
     a = await hq.agent(name="Duke", model="fake:echo")
     duke = agent_row("Mainframe")
-    ol = provider("Ollama", ProviderKind.ollama, "http://einstein:11434")
+    ol = provider("Ollama", ProviderKind.ollama, "http://gpu1:11434")
     gpt = provider("ChatGPT", ProviderKind.chatgpt)
     oa = provider("OpenAI", ProviderKind.openai)
     t = await hq.thread(a["id"])
@@ -398,7 +398,7 @@ async def test_agents_that_choose_models_can_check_their_budgets(hq, monkeypatch
     monkeypatch.setitem(SCRIPTS, "budgeter", budgeter)
     budgets.store_prices(budgets._slim(PRICE_LIST), source="test")
     await hq.start_worker()
-    ol = provider("Ollama", ProviderKind.ollama, "http://einstein:11434")
+    ol = provider("Ollama", ProviderKind.ollama, "http://gpu1:11434")
     oa = provider("OpenAI", ProviderKind.openai)
     with db.session() as s:
         row = s.get(ModelProvider, ol.id)
@@ -440,7 +440,7 @@ async def test_agents_that_choose_models_can_check_their_budgets(hq, monkeypatch
 
 async def test_budgets_go_with_their_agent_or_provider(hq):
     a = await hq.agent(name="Duke", model="fake:echo")
-    ol = provider("Ollama", ProviderKind.ollama, "http://einstein:11434")
+    ol = provider("Ollama", ProviderKind.ollama, "http://gpu1:11434")
     budget(scope="agent", target_id=a["id"], limit=10)
     budget(scope="provider", target_id=ol.id, limit=10)
     assert (await hq.http.delete(f"/api/agents/{a['id']}")).status_code == 204

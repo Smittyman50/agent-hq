@@ -243,15 +243,15 @@ async def test_memory_scopes_follow_the_agent_answering(hq):
     duke, scarlett, _, t = await _crew(hq)
     await memory.add("Scarlett's own note: the RSS feed list lives in feeds.opml",
                      scope="agent", agent_id=scarlett["id"])
-    await memory.add("Duke's own note: the RSS feed for the lab is on gitgard",
+    await memory.add("Duke's own note: the RSS feed for the lab is on gitserver",
                      scope="agent", agent_id=duke["id"])
     await hq.say(t["id"], "@Scarlett where is the RSS feed list?")
     await hq.wait_agent_replies(t["id"], 1)
     await hq.say(t["id"], "and you, Duke? where is the RSS feed list?")
     await hq.wait_agent_replies(t["id"], 2)
     s_ins, d_ins = SEEN["scarlett"][0]["instructions"], SEEN["duke"][0]["instructions"]
-    assert "feeds.opml" in s_ins and "gitgard" not in s_ins
-    assert "gitgard" in d_ins and "feeds.opml" not in d_ins
+    assert "feeds.opml" in s_ins and "gitserver" not in s_ins
+    assert "gitserver" in d_ins and "feeds.opml" not in d_ins
 
 
 async def test_deleting_a_member_keeps_the_huddle(hq):

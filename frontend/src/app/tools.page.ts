@@ -86,7 +86,7 @@ const KEPT = '(saved, encrypted)';
                   <p class="hint inline-hint"><b>{{ a.name }}</b>{{ a.required ? ' (required)' : '' }}: {{ a.description || 'see the repository' }}</p>
                 }
                 <label>It may also reach <small>one rule per line, besides PyPI{{ n.pkg.registry === 'npm' ? ' and the npm registry' : '' }}; e.g. the API it talks to</small>
-                  <textarea name="iegress" rows="2" [(ngModel)]="n.egressText" placeholder="api.example.com&#10;gitgard.home.arpa:3000"></textarea></label>
+                  <textarea name="iegress" rows="2" [(ngModel)]="n.egressText" placeholder="api.example.com&#10;gitea.home.arpa:3000"></textarea></label>
                 <p class="hint inline-hint">Every tool starts on <b>Ask me</b> and no agent has it until you tick it. If it needs a
                   host you didn't list, its page under Desktops &amp; workbenches shows the blocked request with an Allow button.</p>
                 @if (catalogError()) { <p class="error">{{ catalogError() }}</p> }
@@ -135,7 +135,7 @@ const KEPT = '(saved, encrypted)';
             <option value="stdio">stdio (command run by the backend)</option>
           </select></label>
         @if (d.transport === 'http') {
-          <label>URL<input name="url" [(ngModel)]="d.url" placeholder="http://perceptor:8811/mcp"></label>
+          <label>URL<input name="url" [(ngModel)]="d.url" placeholder="http://mcp-host:8811/mcp"></label>
           <label>Headers <small>Name: value, one per line; stored encrypted when AHQ_SECRET_KEY is set</small>
             <textarea name="headers" rows="2" [ngModel]="headersText(d)" (ngModelChange)="setHeaders(d, $event)"
               placeholder="Authorization: Bearer …"></textarea></label>

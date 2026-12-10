@@ -332,7 +332,7 @@ def fake_ollama():
 
 async def test_window_comes_from_ollama(hq, fake_ollama):
     context._cache.clear()
-    p = (await hq.http.post("/api/providers", json={"name": "Einstein", "kind": "ollama", "base_url": fake_ollama})).json()
+    p = (await hq.http.post("/api/providers", json={"name": "GPU server", "kind": "ollama", "base_url": fake_ollama})).json()
     loaded = load_agent((await hq.agent(name="A", provider_id=p["id"], model="qwen3:14b"))["id"])
     modelfile = load_agent((await hq.agent(name="B", provider_id=p["id"], model="gpt-oss:20b"))["id"])
     unknown = load_agent((await hq.agent(name="C", provider_id=p["id"], model="llama3.2:3b"))["id"])

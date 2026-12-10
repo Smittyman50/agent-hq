@@ -1,7 +1,7 @@
 // Zabbix media type script: sends problems and recoveries to Agent HQ's webhook.
 // Alerts -> Media types -> Create media type -> Type: Webhook, paste this as the Script,
 // and add these parameters (docs/lab-alerts.md):
-//   url       https://shockwave.home.arpa/hooks/zabbix
+//   url       https://agent-hq.home.arpa/hooks/zabbix
 //   token     the hook's secret (from Settings -> Events -> Webhooks)
 //   domain    {EVENT.TAGS.domain}     tag hosts or templates domain=network / domain=systems
 //   event_id  {EVENT.ID}

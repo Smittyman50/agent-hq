@@ -136,7 +136,7 @@ account owns the tables, so it could change the findings; the signatures make th
    AHQ_SENTRY_TELEGRAM_TOKEN=<the bot's token>
    AHQ_SENTRY_TELEGRAM_CHAT=          # step 5
    AHQ_SENTRY_KEY=<openssl rand -hex 32>
-   AHQ_SENTRY_LINK=https://agent-hq.example.lan   # your Agent HQ address, for links in alerts
+   AHQ_SENTRY_LINK=https://agent-hq.home.arpa   # your Agent HQ address, for links in alerts
    ```
 
 5. **Find your chat ID** and put it in `AHQ_SENTRY_TELEGRAM_CHAT`:
