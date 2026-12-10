@@ -1,6 +1,6 @@
 """Run the sentry, or set it up.
 
-    python -m app.sentry                 run it (the sentry service in docker-compose.yml)
+    python -m app.sentry                 run it (what the ahq-sentry container runs)
     python -m app.sentry chats           the chats that have messaged its bot: find your chat ID
     python -m app.sentry test-alert      send a test message to AHQ_SENTRY_TELEGRAM_CHAT
     python -m app.sentry check           read the database once and print what it can see

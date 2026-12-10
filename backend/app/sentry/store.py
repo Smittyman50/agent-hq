@@ -39,7 +39,7 @@ class Store:
 
     def session(self) -> Session:
         if self.engine is None:
-            raise RuntimeError("not set up: set AHQ_SENTRY_DB_URL in deploy/sentry/sentry.env (docs/sentry.md)")
+            raise RuntimeError("not set up: AHQ_SENTRY_DB_URL isn't set (start the sentry from Reports -> Sentry; docs/sentry.md)")
         return Session(self.engine, expire_on_commit=False)
 
     def ping(self) -> None:

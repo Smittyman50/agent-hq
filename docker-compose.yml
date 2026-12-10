@@ -107,26 +107,6 @@ services:
   # like, each with its own integrations, read or write access and credentials. They live in
   # an overlay: docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d
 
-  # The sentry (docs/sentry.md): watches what the agents do and reports to you alone, on a
-  # Telegram bot of its own. It isn't an agent and nothing in Agent HQ can reach it: it has
-  # a network of its own, reads the database with a read-only role, and keeps its settings
-  # (database URL, bot token, signing key) in deploy/sentry/sentry.env, not in .env.
-  # Setup: docs/sentry.md. Until then it runs idle and /healthz answers 503.
-  sentry:
-    build: .
-    restart: unless-stopped
-    command: ["python", "-m", "app.sentry"]
-    env_file:
-      - path: ./deploy/sentry/sentry.env
-        required: false
-    environment:
-      AHQ_SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
-    volumes:
-      - sentry-reports:/var/log/agent-hq-sentry:ro   # the tool servers' refused calls (rule R1)
-    networks: [sentry]
-    # /healthz and /metrics for Prometheus or Zabbix (nothing else is served).
-    ports: ["${AHQ_SENTRY_HTTP_BIND:-9810}:9810"]
-
   # HTTPS for the UI (certificate from your step-ca) and sign-in-protected desktop viewers.
   # Setup: deploy/caddy/Caddyfile and the README's "HTTPS" section.
   caddy:
@@ -211,6 +191,7 @@ volumes:
   caddy-data:
   caddy-config:
   # Tool servers write the calls they refused here; the sentry reads them (docs/sentry.md).
+  # The sentry itself is run from Reports -> Sentry, which mounts this volume read-only.
   sentry-reports:
   # Workbench data lives in volumes Agent HQ mounts (ahq-<name>, or agent-hq_workbench-1
   # for the one taken over from compose). They're not listed here, so `docker compose
@@ -232,5 +213,3 @@ networks:
   # The tool servers' own way out to the internet and your LAN (feeds, the MQTT broker,
   # Proxmox...), shared with nothing else.
   tools-out:
-  # The sentry's own: out to the database and Telegram, shared with nothing else.
-  sentry:

@@ -1,8 +1,8 @@
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
-import { DatePipe, JsonPipe } from '@angular/common';
+import { DatePipe, JsonPipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { Api, SentryFinding, SentrySettings, SentrySeverity } from './api.service';
+import { Api, SentryFinding, SentryService, SentrySettings, SentrySeverity } from './api.service';
 import { Session } from './session';
 
 const THRESHOLD_LABELS: Record<string, string> = {
@@ -17,14 +17,14 @@ const THRESHOLD_LABELS: Record<string, string> = {
  *  marks them, and changes its settings (with your password or 2FA code). */
 @Component({
   selector: 'hq-sentry',
-  imports: [FormsModule, DatePipe, JsonPipe, RouterLink],
+  imports: [FormsModule, DatePipe, JsonPipe, NgTemplateOutlet, RouterLink],
   template: `
   <div class="editor wide">
     <div class="inline head-row">
       <h2>Sentry</h2>
       @if (settings(); as st) {
-        <span class="pill" [class.done]="st.enabled && alive()" [class.failed]="!alive()">
-          {{ !alive() ? 'not reporting' : st.enabled ? 'watching' : 'off' }}</span>
+        <span class="pill" [class.done]="st.enabled && alive()" [class.failed]="service()?.enabled && !alive()">
+          {{ !service()?.enabled ? 'not running' : !alive() ? 'not reporting' : st.enabled ? 'watching' : 'rules off' }}</span>
       }
       <span class="spacer"></span>
       <select [ngModel]="statusFilter()" (ngModelChange)="statusFilter.set($event); load()">
@@ -41,6 +41,93 @@ const THRESHOLD_LABELS: Record<string, string> = {
       read-only database account, applies plain rules, and alerts you on a Telegram bot of its own. No agent can see,
       call or change it. Acknowledge a finding here or from the alert.</p>
 
+
+    @if (service(); as sv) {
+      <section class="sentry-run">
+        <div class="inline">
+          <b>Running it</b>
+          <span class="pill" [class.done]="sv.status === 'running'" [class.failed]="sv.status === 'error' || sv.status === 'unhealthy'">
+            {{ statusWord(sv.status) }}</span>
+          @if (sv.message) { <span class="muted small">{{ sv.message }}</span> }
+          <span class="spacer"></span>
+          @if (sv.enabled && !editing()) {
+            <button class="ghost mini" (click)="editRun()">Change</button>
+            <button class="ghost mini" (click)="runAction('restart')">Restart</button>
+            <button class="ghost mini danger" (click)="runAction('stop')">Stop the sentry</button>
+          }
+        </div>
+        @if (sv.error) { <p class="bad">{{ sv.error }}</p> }
+        @if (sv.log_tail && (sv.status === 'unhealthy' || sv.status === 'error')) {
+          <details><summary>Its log</summary><pre>{{ sv.log_tail }}</pre></details> }
+        @if (!sv.docker) {
+          <p class="bad">Agent HQ has no Docker access, so it can't run the sentry: start the docker-proxy service
+            and set AHQ_DOCKER_URL (see the desktops and workbenches guide).</p>
+        } @else if (!sv.postgres) {
+          <p class="bad">The sentry needs Agent HQ on Postgres: it reads with a database account of its own.</p>
+        } @else if (!sv.enabled || editing()) {
+          <form class="run-form" (ngSubmit)="startRun()">
+            @if (!sv.enabled) {
+              <p class="hint">Agent HQ starts the sentry in a container of its own, with a read-only database account
+                it creates for it, and keeps it running. It alerts you on a Telegram bot of its own: make one with
+                &#64;BotFather (/newbot), not the bot Agent HQ uses, and send it any message.</p>
+            }
+            <label>Telegram bot token
+              <input name="tgtoken" type="password" [(ngModel)]="run.telegram_token" autocomplete="off"
+                [placeholder]="sv.telegram_token_set ? 'saved (leave blank to keep it)' : '123456789:AA...'"></label>
+            <div class="inline">
+              <label class="grow">Your chat ID<input name="tgchat" [(ngModel)]="run.telegram_chat" inputmode="numeric"></label>
+              <button type="button" class="ghost" (click)="findChats()">Find my chat</button>
+            </div>
+            @if (chats().length) {
+              <div class="chats">
+                @for (c of chats(); track c.id) {
+                  <button type="button" class="mini" [class.ghost]="run.telegram_chat !== '' + c.id"
+                    (click)="run.telegram_chat = '' + c.id">{{ c.name || c.id }} ({{ c.type }})</button>
+                }
+              </div>
+            }
+            <label>Agent HQ's address, for links in alerts<input name="link" [(ngModel)]="run.link"></label>
+            <div class="inline">
+              <label>Health and metrics port<input name="port" type="number" min="1" max="65535" [(ngModel)]="run.port"></label>
+              <label>Reachable from<select name="bind" [(ngModel)]="run.bind">
+                <option value="0.0.0.0">your network (for Prometheus or Zabbix)</option>
+                <option value="127.0.0.1">this host only</option></select></label>
+            </div>
+            <details><summary>Database (advanced)</summary>
+              <label>The database's address as the sentry reaches it <small>blank: the same as Agent HQ's</small>
+                <input name="dbhost" [(ngModel)]="run.db_host" placeholder="db.home.arpa:5432"></label>
+              <label>Database password <small>only if you created the ahq_sentry role by hand (deploy/sentry/roles.sql)</small>
+                <input name="dbpw" type="password" [(ngModel)]="run.db_password" autocomplete="off"></label>
+            </details>
+            <ng-container *ngTemplateOutlet="confirm"></ng-container>
+            @if (runError()) { <p class="bad">{{ runError() }}</p> }
+            <div class="inline">
+              <button type="submit" [disabled]="busy()">{{ sv.enabled ? 'Save and restart it' : 'Start the sentry' }}</button>
+              @if (editing()) { <button type="button" class="ghost" (click)="editing.set(false)">Cancel</button> }
+            </div>
+          </form>
+        } @else if (asking()) {
+          <form class="run-form" (ngSubmit)="confirmAction()">
+            <p>{{ asking() === 'stop' ? 'Stop the sentry? Its findings and settings stay, but nothing is watched until you start it again.' : 'Restart the sentry?' }}</p>
+            <ng-container *ngTemplateOutlet="confirm"></ng-container>
+            @if (runError()) { <p class="bad">{{ runError() }}</p> }
+            <div class="inline"><button type="submit" [class.danger]="asking() === 'stop'" [disabled]="busy()">
+              {{ asking() === 'stop' ? 'Stop it' : 'Restart it' }}</button>
+              <button type="button" class="ghost" (click)="asking.set(null)">Cancel</button></div>
+          </form>
+        } @else {
+          <p class="muted small">Health on port {{ sv.port }} ({{ sv.bind === '127.0.0.1' ? 'this host only' : 'your network' }}):
+            /healthz and /metrics, for Prometheus or Zabbix to watch. Alerts go to chat {{ sv.telegram_chat }}.</p>
+        }
+      </section>
+    }
+    <ng-template #confirm>
+      @if (session.user()?.totp_enabled) {
+        <label>Your 2FA code<input name="ccode" [(ngModel)]="code" autocomplete="one-time-code" inputmode="numeric" required></label>
+      } @else {
+        <label>Your password<input name="cpw" type="password" [(ngModel)]="password" autocomplete="current-password" required></label>
+      }
+    </ng-template>
     @if (settings(); as st) {
       <div class="cards">
         @for (s of severities; track s) {
@@ -53,7 +140,7 @@ const THRESHOLD_LABELS: Record<string, string> = {
             <span class="muted small">Telegram {{ hb.telegram.configured ? (hb.telegram.ok === false ? 'failing: ' + hb.telegram.last_error : 'set up') : 'not set up' }}
               · findings {{ hb.integrity ? 'signed' : 'unsigned (no AHQ_SENTRY_KEY)' }}
               · tool server reports {{ hb.report_dir ? 'read' : 'not mounted' }}</span>
-          } @else { <span class="muted small">The sentry hasn't run yet: see docs/sentry.md to set it up.</span> }
+          } @else { <span class="muted small">The sentry hasn't run yet: start it above.</span> }
         </div>
       </div>
     }
@@ -140,6 +227,10 @@ const THRESHOLD_LABELS: Record<string, string> = {
     .sentry-settings { border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
     .thresholds { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px 16px; margin: 8px 0; }
     .sentry-settings select { min-width: 160px; }
+    .sentry-run { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0; }
+    .run-form { margin-top: 8px; display: grid; gap: 8px; max-width: 720px; }
+    .run-form .grow { flex: 1; } .chats { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sentry-run pre { max-height: 240px; overflow: auto; font-size: 12px; }
     .ok { color: var(--ok); }
   `],
 })
@@ -165,6 +256,14 @@ export class SentryPage implements OnInit, OnDestroy {
   code = '';
   private timer: ReturnType<typeof setInterval> | undefined;
 
+  service = signal<SentryService | null>(null);
+  editing = signal(false);
+  asking = signal<'stop' | 'restart' | null>(null);
+  busy = signal(false);
+  runError = signal('');
+  chats = signal<{ id: number; type: string; name: string }[]>([]);
+  run = { telegram_token: '', telegram_chat: '', port: 9810, bind: '0.0.0.0', link: '', db_host: '', db_password: '' };
+
   thresholdKeys = computed(() => Object.keys(this.settings()?.default_thresholds ?? {}));
   alive = computed(() => {
     const at = this.settings()?.heartbeat_at;
@@ -176,9 +275,58 @@ export class SentryPage implements OnInit, OnDestroy {
     if (f) { this.openId.set(f); this.statusFilter.set(''); }
     this.load();
     this.loadSettings();
-    this.timer = setInterval(() => { this.load(); this.loadSettings(false); }, 30000);
+    this.loadService();
+    this.timer = setInterval(() => { this.load(); this.loadSettings(false); this.loadService(); }, 15000);
   }
   ngOnDestroy() { clearInterval(this.timer); }
+
+  loadService() {
+    this.api.sentryService().subscribe(sv => {
+      const first = !this.service();
+      this.service.set(sv);
+      if (first) this.fillRun(sv);
+    });
+  }
+  fillRun(sv: SentryService) {
+    this.run = { telegram_token: '', telegram_chat: sv.telegram_chat, port: sv.port, bind: sv.bind,
+                 link: sv.link || sv.default_link || window.location.origin, db_host: sv.db_host, db_password: '' };
+  }
+  statusWord(s: string) {
+    return ({ off: 'not running', starting: 'starting', running: 'running', unhealthy: 'not reporting in',
+              error: 'problem' } as Record<string, string>)[s] ?? s;
+  }
+  editRun() { const sv = this.service(); if (sv) this.fillRun(sv); this.runError.set(''); this.editing.set(true); }
+  private creds() { return { password: this.password || undefined, code: this.code || undefined }; }
+  findChats() {
+    this.runError.set('');
+    this.api.sentryChats(this.run.telegram_token).subscribe({
+      next: r => {
+        this.chats.set(r.chats);
+        if (!r.chats.length) this.runError.set('No chats yet: send the bot any message in Telegram, then try again.');
+        else if (r.chats.length === 1) this.run.telegram_chat = '' + r.chats[0].id;
+      },
+      error: e => this.runError.set(e?.error?.detail ?? 'Could not ask Telegram'),
+    });
+  }
+  startRun() {
+    this.busy.set(true); this.runError.set('');
+    this.api.runSentry({ ...this.run, ...this.creds() }).subscribe({
+      next: sv => { this.service.set(sv); this.editing.set(false); this.password = ''; this.code = '';
+                    this.run.telegram_token = ''; this.run.db_password = ''; this.busy.set(false); },
+      error: e => { this.runError.set(e?.error?.detail ?? 'Could not start the sentry'); this.busy.set(false); },
+    });
+  }
+  runAction(what: 'stop' | 'restart') { this.runError.set(''); this.asking.set(what); }
+  confirmAction() {
+    const what = this.asking();
+    if (!what) return;
+    this.busy.set(true);
+    const call = what === 'stop' ? this.api.stopSentry(this.creds()) : this.api.restartSentry(this.creds());
+    call.subscribe({
+      next: sv => { this.service.set(sv); this.asking.set(null); this.password = ''; this.code = ''; this.busy.set(false); },
+      error: e => { this.runError.set(e?.error?.detail ?? 'Could not do that'); this.busy.set(false); },
+    });
+  }
 
   load() {
     this.api.sentryFindings({ status: this.statusFilter(), severity: this.severityFilter(), limit: 200 })

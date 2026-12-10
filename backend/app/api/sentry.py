@@ -65,17 +65,28 @@ class SettingsIn(BaseModel):
     code: str | None = None   # your 2FA code, if you use 2FA
 
 
+def _ctx(request: Request) -> dict[str, str]:
+    h = {k.lower(): v for k, v in request.headers.items()}
+    return {"ip": auth.client_ip(h, request.client.host if request.client else None),
+            "user_agent": h.get("user-agent", "")[:300]}
+
+
+def _confirmed(request: Request, password: str | None, code: str | None) -> Any:
+    """You, from your browser, with your password (or 2FA code if you use 2FA)."""
+    me = _browser_only(request)
+    ok = (auth.check_totp(me.totp_secret, (code or "").strip()) if me.totp_secret
+          else bool(password) and auth.check_password(me, password or ""))
+    if not ok:
+        auth.record("sentry_settings_refused", username=me.username, detail="wrong password or code",
+                    **_ctx(request))
+        raise HTTPException(403, "Your 2FA code isn't right." if me.totp_secret else "Your password isn't right.")
+    return me
+
+
 @router.put("/settings")
 def put_settings(body: SettingsIn, request: Request) -> dict[str, Any]:
-    me = _browser_only(request)
-    ok = (auth.check_totp(me.totp_secret, (body.code or "").strip()) if me.totp_secret
-          else bool(body.password) and auth.check_password(me, body.password or ""))
-    h = {k.lower(): v for k, v in request.headers.items()}
-    ctx = {"ip": auth.client_ip(h, request.client.host if request.client else None),
-           "user_agent": h.get("user-agent", "")[:300]}
-    if not ok:
-        auth.record("sentry_settings_refused", username=me.username, detail="wrong password or code", **ctx)
-        raise HTTPException(403, "Your 2FA code isn't right." if me.totp_secret else "Your password isn't right.")
+    me = _confirmed(request, body.password, body.code)
+    ctx = _ctx(request)
     rules: dict[str, Any] = {}
     for rid, r in body.rules.items():
         if rid not in RULES:
@@ -160,3 +171,99 @@ def summary(request: Request) -> dict[str, Any]:
         return {"open": dict(s.exec(select(SentryFinding.severity, func.count())
                                     .where(SentryFinding.status == "open")
                                     .group_by(SentryFinding.severity)).all())}
+
+
+# --------------------------------------------------------------------------- running it
+
+
+class ServiceIn(BaseModel):
+    telegram_token: str = ""      # blank: keep the saved one
+    telegram_chat: str
+    port: int = 9810
+    bind: str = "0.0.0.0"
+    link: str = ""
+    db_host: str = ""
+    db_password: str = ""         # only if you created the role by hand (roles.sql)
+    password: str | None = None
+    code: str | None = None
+
+
+class ConfirmIn(BaseModel):
+    password: str | None = None
+    code: str | None = None
+
+
+class ChatsIn(BaseModel):
+    telegram_token: str = ""
+
+
+@router.get("/service")
+def get_service(request: Request) -> dict[str, Any]:
+    _browser_only(request)
+    from .. import resources
+    from ..sentry import deploy
+
+    return deploy.view(resources.docker().enabled)
+
+
+@router.put("/service", status_code=202)
+async def put_service(body: ServiceIn, request: Request) -> dict[str, Any]:
+    """Run the sentry with these settings, or apply new ones (its container is recreated)."""
+    me = _confirmed(request, body.password, body.code)
+    from .. import resources
+    from ..sentry import deploy
+
+    if not resources.docker().enabled:
+        raise HTTPException(409, "Agent HQ has no Docker access, so it can't run the sentry: start the "
+                                 "docker-proxy service and set AHQ_DOCKER_URL (docs/desktops-and-workbenches.md)")
+    try:
+        out = await deploy.deploy(telegram_token=body.telegram_token, telegram_chat=body.telegram_chat,
+                                  port=body.port, bind=body.bind, link=body.link, db_host=body.db_host,
+                                  db_password=body.db_password)
+    except deploy.SetupError as e:
+        raise HTTPException(422, str(e)) from e
+    auth.record("sentry_started", username=me.username, detail=f"port {body.port}", **_ctx(request))
+    return out
+
+
+@router.post("/service/restart")
+async def restart_service(body: ConfirmIn, request: Request) -> dict[str, Any]:
+    _confirmed(request, body.password, body.code)
+    from .. import resources
+    from ..sentry import deploy
+
+    if not deploy.get_config()["enabled"]:
+        raise HTTPException(409, "the sentry isn't running")
+    try:
+        out = await deploy.restart()
+    except resources.DockerError as e:
+        raise HTTPException(502, str(e)) from e
+    deploy.wake()
+    return out
+
+
+@router.post("/service/stop")
+async def stop_service(body: ConfirmIn, request: Request) -> dict[str, Any]:
+    """Stop running it (its container is removed; findings and settings stay)."""
+    me = _confirmed(request, body.password, body.code)
+    from .. import resources
+    from ..sentry import deploy
+
+    try:
+        out = await deploy.remove()
+    except resources.DockerError as e:
+        raise HTTPException(502, str(e)) from e
+    auth.record("sentry_stopped", username=me.username, **_ctx(request))
+    return out
+
+
+@router.post("/service/chats")
+async def find_chats(body: ChatsIn, request: Request) -> dict[str, Any]:
+    """The chats that have messaged the sentry's bot, to pick yours."""
+    _browser_only(request)
+    from ..sentry import deploy
+
+    try:
+        return {"chats": await deploy.find_chats(body.telegram_token)}
+    except deploy.SetupError as e:
+        raise HTTPException(422, str(e)) from e

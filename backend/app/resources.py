@@ -156,6 +156,15 @@ class Docker:
         await self._req("POST", f"/networks/{network}/disconnect",
                         json={"Container": name, "Force": True}, ok=(404,))
 
+    async def network(self, name: str) -> dict | None:
+        r = await self._req("GET", f"/networks/{name}", ok=(404,))
+        return None if r.status_code == 404 else r.json()
+
+    async def create_network(self, name: str, labels: dict[str, str] | None = None) -> None:
+        """A plain bridge network (reaches your LAN and the internet through the host)."""
+        await self._req("POST", "/networks/create", ok=(409,),
+                        json={"Name": name, "Driver": "bridge", "Labels": labels or {}})
+
     async def image_exists(self, image: str) -> bool:
         r = await self._req("GET", f"/images/{image}/json", ok=(404,))
         return r.status_code != 404

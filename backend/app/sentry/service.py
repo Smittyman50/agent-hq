@@ -418,9 +418,9 @@ async def serve_health(sentry: Sentry, host: str, port: int) -> asyncio.Abstract
 def from_env() -> Sentry:
     url = _env("DB_URL")
     if not url:
-        log.error("AHQ_SENTRY_DB_URL isn't set, so the sentry can't watch anything yet. Create its "
-                  "read-only database role (deploy/sentry/roles.sql) and put the URL in "
-                  "deploy/sentry/sentry.env (docs/sentry.md). It keeps running, reporting 503 on /healthz.")
+        log.error("AHQ_SENTRY_DB_URL isn't set, so the sentry can't watch anything yet. Start it from "
+                  "Reports -> Sentry, or see docs/sentry.md#running-it-yourself. It keeps running, "
+                  "reporting 503 on /healthz.")
     key = _env("KEY")
     if not key:
         log.warning("AHQ_SENTRY_KEY isn't set: findings aren't signed, so changes to them can't be detected.")

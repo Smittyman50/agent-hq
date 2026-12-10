@@ -91,6 +91,10 @@ async def lifespan(app: FastAPI):
         from . import embedder as _embedder
 
         background.append(asyncio.create_task(_embedder.loop()))
+        # The sentry, when you run it from Reports -> Sentry: kept running on the current image.
+        from .sentry import deploy as _sentry_deploy
+
+        background.append(asyncio.create_task(_sentry_deploy.loop()))
         from . import titles
 
         background.append(asyncio.create_task(titles.backfill(broker)))

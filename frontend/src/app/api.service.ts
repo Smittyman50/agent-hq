@@ -782,6 +782,17 @@ export interface SentrySettings {
   rules: SentryRule[]; thresholds: Record<string, number>; default_thresholds: Record<string, number>;
   severities: SentrySeverity[]; heartbeat: SentryHeartbeat | null; heartbeat_at: string | null;
 }
+export interface SentryService {
+  enabled: boolean; telegram_chat: string; telegram_token_set: boolean; port: number; bind: string;
+  link: string; db_host: string; db_password_manual: boolean;
+  status: 'off' | 'starting' | 'running' | 'unhealthy' | 'error'; message: string; error: string | null;
+  log_tail: string; started_at: string | null; heartbeat: SentryHeartbeat | null; heartbeat_at: string | null;
+  docker: boolean; postgres: boolean; default_link: string;
+}
+export interface SentryServiceIn {
+  telegram_token: string; telegram_chat: string; port: number; bind: string; link: string;
+  db_host: string; db_password: string; password?: string; code?: string;
+}
 export interface SentrySettingsIn {
   enabled: boolean; rules: Record<string, { enabled: boolean; severity: SentrySeverity }>;
   thresholds: Record<string, number>; password?: string; code?: string;
@@ -1176,6 +1187,17 @@ export class Api {
   }
   sentrySettings() { return this.http.get<SentrySettings>('/api/sentry/settings'); }
   saveSentrySettings(v: SentrySettingsIn) { return this.http.put<SentrySettings>('/api/sentry/settings', v); }
+  sentryService() { return this.http.get<SentryService>('/api/sentry/service'); }
+  runSentry(v: SentryServiceIn) { return this.http.put<SentryService>('/api/sentry/service', v); }
+  restartSentry(v: { password?: string; code?: string }) {
+    return this.http.post<SentryService>('/api/sentry/service/restart', v);
+  }
+  stopSentry(v: { password?: string; code?: string }) {
+    return this.http.post<SentryService>('/api/sentry/service/stop', v);
+  }
+  sentryChats(telegram_token: string) {
+    return this.http.post<{ chats: { id: number; type: string; name: string }[] }>('/api/sentry/service/chats', { telegram_token });
+  }
   sentrySummary() { return this.http.get<{ open: Partial<Record<SentrySeverity, number>> }>('/api/sentry/summary'); }
   activity(window: number) { return this.http.get<ActivitySnapshot>('/api/activity', { params: { window } }); }
 

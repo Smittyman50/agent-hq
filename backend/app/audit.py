@@ -46,6 +46,9 @@ WATCHED: dict[str, tuple[str, str, set[str]]] = {
     "sentrysetting": ("sentry", "id", {"updated_at"}),
 }
 _ALWAYS_IGNORED = {"created_at"}
+# SystemSetting rows watched like tables: key -> target kind. The sentry's own run settings
+# (app/sentry/deploy.py) are its settings too, so a change not made from your browser is R2.
+WATCHED_SETTINGS: dict[str, str] = {"sentry_deploy": "sentry"}
 
 
 def set_user(name: str, user_id: str, via: str):
@@ -94,13 +97,23 @@ def _meta(table: str, obj) -> dict[str, Any]:
 
 
 def _record_changes(session: Session, flush_context, instances) -> None:
-    from .models import ConfigChange
-
     who = actor.get()
     rows = []
     for action, objs in (("create", session.new), ("update", session.dirty), ("delete", session.deleted)):
         for obj in list(objs):
             table = getattr(obj, "__tablename__", None)
+            if table == "systemsetting" and getattr(obj, "key", "") in WATCHED_SETTINGS:
+                kind, name_field, ignored = WATCHED_SETTINGS[obj.key], "key", set()
+                if action == "update":
+                    if not session.is_modified(obj, include_collections=False):
+                        continue
+                    fields = _changed_settings(obj)
+                    if not fields:
+                        continue
+                else:
+                    fields = sorted((obj.value or {}).keys()) if action == "create" else []
+                rows.append(_row(who, kind, obj, name_field, action, fields, table))
+                continue
             if table not in WATCHED:
                 continue
             kind, name_field, ignored = WATCHED[table]
@@ -114,13 +127,28 @@ def _record_changes(session: Session, flush_context, instances) -> None:
                 fields = []
             else:
                 fields = []
-            rows.append(ConfigChange(
-                actor_kind=who["kind"], actor_id=who.get("id") or "", actor_name=who.get("name") or "",
-                via=who.get("via") or "", job_id=who.get("job_id"), target_kind=kind,
-                target_id=str(getattr(obj, "id", "") or ""), target_name=str(getattr(obj, name_field, "") or "")[:200],
-                action=action, fields=fields, meta=_meta(table, obj)))
+            rows.append(_row(who, kind, obj, name_field, action, fields, table))
     for r in rows:
         session.add(r)
+
+
+def _row(who: dict[str, Any], kind: str, obj, name_field: str, action: str, fields: list[str], table: str):
+    from .models import ConfigChange
+
+    return ConfigChange(
+        actor_kind=who["kind"], actor_id=who.get("id") or "", actor_name=who.get("name") or "",
+        via=who.get("via") or "", job_id=who.get("job_id"), target_kind=kind,
+        target_id=str(getattr(obj, "id", None) or getattr(obj, "key", "") or ""),
+        target_name=str(getattr(obj, name_field, "") or "")[:200],
+        action=action, fields=fields, meta=_meta(table, obj))
+
+
+def _changed_settings(obj) -> list[str]:
+    """The keys of a SystemSetting's value that changed (values aren't recorded)."""
+    hist = inspect(obj).attrs["value"].history
+    before = (list(hist.deleted) or [{}])[0] or {}
+    after = (list(hist.added) or [obj.value])[0] or {}
+    return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
 _installed = False

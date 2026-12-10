@@ -13,7 +13,7 @@ The services in `docker-compose.yml` (and the lab tools overlay) sit on these Do
 | `tools` (internal) | no | `hq`, the workers, and the tool servers: `web-reader`, `mqtt-publisher`, the lab tools instances, `gitea-mcp` |
 | `tools-out` | yes | only the tool servers: their way out to feeds, your MQTT broker, Proxmox and the rest |
 | `docker-api` (internal) | no | `hq` and `docker-proxy` |
-| `sentry` | yes | only the `sentry` service: out to Postgres and its Telegram bot ([Sentry](sentry.md)) |
+| `ahq-sentry` | yes | only the sentry's container, made by Agent HQ when you start it: out to Postgres and its Telegram bot ([Sentry](sentry.md)) |
 
 Postgres, Valkey and Mosquitto run from `deploy/infra` in their own compose project and are reached over the host and LAN, each with its own password.
 

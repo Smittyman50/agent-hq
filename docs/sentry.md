@@ -5,10 +5,10 @@ doesn't block anything (approvals, network placement and tool-server tokens do t
 sure you hear quickly, from something no agent can influence, when a control is bypassed or
 misconfigured. Back to the [overview](../README.md).
 
-It isn't an agent. It runs as its own service (`sentry` in `docker-compose.yml`, `python -m
-app.sentry`), reads Agent HQ's records with a read-only database role, applies plain rules
-written as code, and alerts you on a Telegram bot of its own. No agent can see it, call it,
-delegate to it, @mention it or change it.
+It isn't an agent. It runs in a container of its own, which you start from **Reports → Sentry**
+and Agent HQ keeps running, reads Agent HQ's records with a read-only database role, applies
+plain rules written as code, and alerts you on a Telegram bot of its own. No agent can see it,
+call it, delegate to it, @mention it or change it.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ flowchart LR
     end
     PG[("Postgres")]
     VOL[/"sentry-reports volume"/]
-    subgraph sentry["sentry (its own network)"]
+    subgraph sentry["ahq-sentry container (its own network)"]
         RULES["rules R1–R6"]
         FIND[("findings,<br/>signed")]
     end
@@ -75,11 +75,15 @@ are kept on **Reports → Sentry** (hourly and daily digests are planned for pha
 
 ## Reports → Sentry
 
+**Running it.** The top of the page starts, changes, restarts and stops the sentry (see
+[Setting it up](#setting-it-up)) and shows how it's doing: starting, running, not reporting in
+(with its log), or a problem.
+
 The findings list (open by default, filter by status and severity), with the detail, the
 evidence, a link to the conversation, and **Acknowledge**, **False positive** and **Reopen**.
 The cards show open findings by severity and when the sentry last reported in.
 
-**Settings** turn the sentry on or off, turn rules on or off, set each rule's severity and the
+**Settings** turn the sentry's rules on or off as a whole, turn rules on or off, set each rule's severity and the
 thresholds. Saving needs your password, or your 2FA code if you use 2FA. R2 can't be turned
 off. The sentry tells you on Telegram whenever its settings change, and while it's off it still
 watches its own settings and findings.
@@ -92,106 +96,111 @@ sentry.
 
 | Control | What enforces it |
 |---|---|
-| Its own process | The `sentry` service: not a worker, not loaded by the runtime, same image as `hq` with its own command |
-| Read-only access | The `ahq_sentry` Postgres role (`deploy/sentry/roles.sql`): `SELECT` on the two logs and on only the columns its rules need (never a credential column), `SELECT` on its settings, and write access to its own two tables only |
-| Its own secrets | Database URL, bot token and signing key in `deploy/sentry/sentry.env`, not in `.env`, so nothing in Agent HQ holds them |
-| Not reachable by agents | Its own `sentry` network; it joins no network an agent's container is on. Only `/healthz` and `/metrics` are served |
+| Its own process | The `ahq-sentry` container: not a worker, not loaded by the runtime, Agent HQ's own image with its own command, read-only root file system, no capabilities |
+| Read-only access | The `ahq_sentry` Postgres role (`app/sentry/roles.py`): `SELECT` on the two logs and on only the columns its rules need (never a credential column), `SELECT` on its settings, and write access to its own two tables only |
+| Its own secrets | Its database password, bot token and signing key are its own, generated or entered on the Sentry tab, and stored sealed with `AHQ_SECRET_KEY` (see the trade-off below) |
+| Not reachable by agents | The `ahq-sentry` network, made for it and shared with nothing; it joins no network an agent's container is on. Only `/healthz` and `/metrics` are served |
 | Invisible to agents | No tool, roster entry or knowledge collection exposes it; its API refuses API tokens |
 | Its own channel | Its own Telegram bot, called directly, not through Agent HQ's notification channels. Only button presses from your chat are acted on |
+| Changes to how it runs | Starting, changing and stopping it need your password or 2FA code. Its run settings are watched like its other settings (R2), and it says on Telegram whenever it starts or stops |
 | Tamper evidence | Each finding is signed with `AHQ_SENTRY_KEY` (HMAC), and so is its count; every 5 minutes it checks that none was changed or deleted (R2). Acknowledging isn't a change it flags |
 | Heartbeat | `/healthz` (503 when it hasn't read the database for 2 minutes) and `/metrics` for something outside Agent HQ to watch |
 
-Limits worth knowing: it runs on the same host as everything else, so someone with root there
-could stop it (the heartbeat makes that visible, but can't prevent it). Agent HQ's own database
-account owns the tables, so it could change the findings; the signatures make that visible.
+Limits worth knowing:
+
+- **Agent HQ starts it, so Agent HQ holds its secrets.** That's what lets you run it from the
+  UI. Someone who took over hq could read the sentry's database password and bot token, or stop
+  its container. What still holds: the role can't change anything in Agent HQ, its alerts don't
+  pass through Agent HQ, it says on Telegram when it stops, and the heartbeat is watched from
+  outside. If you want the sentry's secrets out of Agent HQ altogether, run it yourself instead
+  ([Running it yourself](#running-it-yourself)).
+- It runs on the same host as everything else, so someone with root there could stop it (the
+  heartbeat makes that visible, but can't prevent it).
+- Agent HQ's own database account owns the tables, so it could change the findings; the
+  signatures make that visible.
 
 ## Setting it up
 
-1. **Deploy this version.** Agent HQ creates the new tables on startup. The `sentry` service
-   starts too and waits, answering `503` on `/healthz`, until you finish here.
+Everything is on **Reports → Sentry**. It needs Agent HQ on Postgres and Docker access (the
+`docker-proxy` service, as for desktops and workbenches).
 
-2. **Create its database role.** Run `deploy/sentry/roles.sql` once, as the database's owner,
-   with a password of your choice. With the Postgres from `deploy/infra`, on the host that runs it
-   (it prints nothing on success):
+1. **Make a Telegram bot for it** with [@BotFather](https://t.me/BotFather) (`/newbot`). Use a new
+   bot, not the one Agent HQ's notifications use: the point is a channel Agent HQ never touches.
+   Send the new bot any message.
+2. **Fill in Running it:** paste the bot's token, click **Find my chat** and pick your chat,
+   check Agent HQ's address (used for links in alerts), and choose the health port (9810) and
+   whether your network or only the Docker host can reach it.
+3. **Start the sentry** (your password or 2FA code). Agent HQ then:
+   - creates the `ahq_sentry` database role with a generated password and its grants, and
+     checks that it can sign in;
+   - makes a signing key for its findings;
+   - starts the container `ahq-sentry` on its own network, with the tool servers' report volume
+     mounted read-only and `/healthz` and `/metrics` on the port you chose;
+   - keeps it running: a missing or stopped container is started again, and after a deploy it
+     moves to the new image by itself (every `AHQ_SENTRY_CHECK_INTERVAL` seconds, 60).
 
-   ```bash
-   cd deploy/infra
-   PW=$(openssl rand -hex 24); echo "$PW"
-   docker compose exec -T postgres psql -U agent_hq -d agent_hq \
-     -v sentry_password="'$PW'" < ../sentry/roles.sql
-   ```
-
-   With a Postgres of your own, run it with `psql` against Agent HQ's database the same way
-   (`-v sentry_password="'<password>'" -f deploy/sentry/roles.sql`), as the user that owns
-   Agent HQ's tables.
-
-3. **Make a Telegram bot for it** with [@BotFather](https://t.me/BotFather) (`/newbot`). Use a new
-   bot, not Agent HQ's: the point is a channel Agent HQ can't touch. Send the new bot any message.
-
-4. **Fill in `deploy/sentry/sentry.env`** on the host that runs Agent HQ's compose stack (copy
-   `sentry.env.example`; it's git-ignored):
-
-   ```bash
-   AHQ_SENTRY_DB_URL=postgresql://ahq_sentry:<password from step 2>@<database host>:5432/agent_hq
-   AHQ_SENTRY_TELEGRAM_TOKEN=<the bot's token>
-   AHQ_SENTRY_TELEGRAM_CHAT=          # step 5
-   AHQ_SENTRY_KEY=<openssl rand -hex 32>
-   AHQ_SENTRY_LINK=https://agent-hq.home.arpa   # your Agent HQ address, for links in alerts
-   ```
-
-5. **Find your chat ID** and put it in `AHQ_SENTRY_TELEGRAM_CHAT`:
-
-   ```bash
-   docker compose run --rm --no-deps sentry python -m app.sentry chats
-   ```
-
-6. **Start it and check it:**
-
-   ```bash
-   docker compose up -d sentry
-   docker compose exec sentry python -m app.sentry check        # what it can read
-   docker compose exec sentry python -m app.sentry test-alert   # a test message on Telegram
-   curl -s http://localhost:9810/healthz
-   ```
-
-   You get "Sentry started" on Telegram, and the Sentry tab shows when it last reported in.
-
-7. **Tool server reports (R1).** `web-reader` and `mqtt-publisher` already write to the
-   `sentry-reports` volume. If you run lab tools from your own overlay rather than
-   `deploy/lab/compose.example.yml`, give each instance the volume and the variable as the
-   example does:
-
-   ```yaml
-   volumes: ["sentry-reports:/var/log/agent-hq-sentry"]
-   environment:
-     SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
-   ```
-
-   Package servers (`mcp-runner`) check their token in mcp-proxy and don't report refused calls.
-
-8. **Watch the heartbeat** from outside Agent HQ (it's published on port 9810; set
-   `AHQ_SENTRY_HTTP_BIND=127.0.0.1:9810` in `.env` to keep it local):
-
+   Within a few seconds you get "Sentry started" on Telegram and the page shows it running.
+4. **Watch its heartbeat** from outside Agent HQ:
    - **Prometheus:** scrape `http://<agent-hq-host>:9810/metrics` and alert on
      `up{job="agent-hq-sentry"} == 0 or sentry_up == 0 or time() - sentry_last_poll_timestamp_seconds > 300`.
      `sentry_findings_open{severity="critical"} > 0` is worth a second alert.
    - **Zabbix:** an HTTP agent item on `http://<agent-hq-host>:9810/healthz` (required status code 200),
      with a trigger on `nodata(5m)` or a non-200 status.
 
-## Settings in sentry.env
+**Change** applies new settings (its container is recreated), **Restart** restarts it, and
+**Stop the sentry** removes its container. Its findings and settings stay.
 
-| Variable | Default | |
-|---|---|---|
-| `AHQ_SENTRY_DB_URL` | (required) | The `ahq_sentry` role's connection URL |
-| `AHQ_SENTRY_TELEGRAM_TOKEN`, `AHQ_SENTRY_TELEGRAM_CHAT` | | Its bot and your chat. Without them findings are kept but you aren't alerted |
-| `AHQ_SENTRY_KEY` | | Signs findings so changes to them show up (R2). Keep it out of `.env` |
-| `AHQ_SENTRY_LINK` | `AHQ_PUBLIC_URL` | Agent HQ's address as you open it in a browser, for links in alerts |
-| `AHQ_SENTRY_POLL_SECONDS` | 10 | How often it reads |
-| `AHQ_SENTRY_KEEP_DAYS` | 180 | Acknowledged findings older than this are deleted |
-| `AHQ_SENTRY_HTTP_PORT` | 9810 | `/healthz` and `/metrics` |
+**Tool server reports (R1).** `web-reader`, `mqtt-publisher` and the lab tools in
+`deploy/lab/compose.example.yml` write to the `sentry-reports` volume. If you run lab tools from
+an overlay of your own, give each instance the volume and the variable as the example does:
 
-In Agent HQ's `.env`: `AHQ_AUDIT_KEEP_DAYS` (90) for the two logs, `AHQ_AUDIT_TOOL_CALLS=0` to stop
-logging tool calls (the sentry then can't run R3 or R6), and `AHQ_SENTRY_HTTP_BIND`.
+```yaml
+volumes: ["sentry-reports:/var/log/agent-hq-sentry"]
+environment:
+  SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
+```
+
+Package servers (`mcp-runner`) check their token in mcp-proxy and don't report refused calls.
+
+**When Agent HQ's database account can't create roles** (a managed Postgres, say), Start says
+so. Run `deploy/sentry/roles.sql` once as the database's owner with a password of your choice:
+
+```bash
+psql "<Agent HQ's database URL>" -v sentry_password="'<password>'" -f deploy/sentry/roles.sql
+```
+
+then enter that password under **Database (advanced) → Database password**. The same section
+sets the database's address as the sentry reaches it, if that differs from Agent HQ's (the
+sentry's network can reach your LAN, but not names that only exist on Agent HQ's networks).
+
+### Running it yourself
+
+To keep the sentry's secrets out of Agent HQ altogether, leave it stopped on the Sentry tab and
+run it yourself, on any machine that reaches the database and Telegram, from Agent HQ's image:
+
+```bash
+cp deploy/sentry/sentry.env.example deploy/sentry/sentry.env   # fill it in
+docker run -d --name agent-hq-sentry --restart unless-stopped \
+  --env-file deploy/sentry/sentry.env -p 9810:9810 \
+  -v agent-hq_sentry-reports:/var/log/agent-hq-sentry:ro \
+  agent-hq-hq python -m app.sentry
+```
+
+Create its role with `roles.sql` as above. `python -m app.sentry chats` lists the chats that
+messaged its bot, `check` shows what it can read, and `test-alert` sends a test message.
+
+### Its settings
+
+On the Sentry tab: the bot token and your chat, Agent HQ's address for links, the health port
+and who can reach it, and (advanced) the database's address and a role password you made by
+hand. In Agent HQ's `.env`: `AHQ_AUDIT_KEEP_DAYS` (90) for the two logs, `AHQ_AUDIT_TOOL_CALLS=0`
+to stop logging tool calls (the sentry then can't run R3 or R6), `AHQ_SENTRY_IMAGE` (default:
+the image hq runs on) and `AHQ_SENTRY_CHECK_INTERVAL` (60).
+
+When you run it yourself, `deploy/sentry/sentry.env` takes `AHQ_SENTRY_DB_URL`,
+`AHQ_SENTRY_TELEGRAM_TOKEN`, `AHQ_SENTRY_TELEGRAM_CHAT`, `AHQ_SENTRY_KEY` (signs findings),
+`AHQ_SENTRY_LINK`, `AHQ_SENTRY_POLL_SECONDS` (10), `AHQ_SENTRY_KEEP_DAYS` (180: acknowledged
+findings older than this are deleted) and `AHQ_SENTRY_HTTP_PORT` (9810).
 
 ## Secrets in traces
 
@@ -205,10 +214,14 @@ token shapes anywhere in text (`Bearer ...`, `sk-...`, `ghp_...`, `xox?-...`, AW
 
 ## Troubleshooting
 
-- **`/healthz` says 503 with "not set up".** `AHQ_SENTRY_DB_URL` is missing from
-  `deploy/sentry/sentry.env`.
-- **"permission denied for table ..."** in its log. Run `roles.sql` again after an upgrade that
-  added what the sentry reads.
-- **No alerts.** `python -m app.sentry test-alert`; check the chat ID, and that you messaged the bot.
-- **An R2 right after you changed the settings in the database by hand.** That's it working:
+- **Start says the role can't be created.** See [when Agent HQ's database account can't create
+  roles](#setting-it-up).
+- **Not reporting in.** Open **Its log** on the Sentry tab. "can't read Agent HQ's database"
+  usually means the database's address doesn't resolve from the sentry's network: set it under
+  **Database (advanced)**.
+- **"permission denied for table ..."** in its log. Click **Change** and save, so Agent HQ
+  grants what a newer version reads (or run `roles.sql` again if you made the role by hand).
+- **No alerts.** Check the chat ID (send the bot a message, then **Find my chat**). The page
+  shows when Telegram refuses its messages.
+- **An R2 right after you changed its settings in the database by hand.** That's it working:
   change them on the Sentry tab instead.

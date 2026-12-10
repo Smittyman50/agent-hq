@@ -161,6 +161,10 @@ class Settings:
     # Hugging Face text-embeddings-inference for this host's CPU, x86 or ARM), the address hq
     # and the workers reach it at, and how often Agent HQ checks that it embeds (seconds).
     embedder_image: str = field(default_factory=lambda: _env("EMBEDDER_IMAGE", ""))
+    # The sentry (docs/sentry.md), run from Reports -> Sentry: its image (empty = the image hq
+    # runs on) and how often hq checks that it's running (seconds).
+    sentry_image: str = field(default_factory=lambda: _env("SENTRY_IMAGE", ""))
+    sentry_check_interval: float = field(default_factory=lambda: float(_env("SENTRY_CHECK_INTERVAL", "60")))
     embedder_url: str = field(default_factory=lambda: _env("EMBEDDER_URL", "http://embedder").rstrip("/"))
     embedder_check_interval: float = field(default_factory=lambda: float(_env("EMBEDDER_CHECK_INTERVAL", "60")))
     # An HTTP proxy the embedder downloads its model through, if your network needs one.
