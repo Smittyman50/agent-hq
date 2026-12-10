@@ -178,6 +178,10 @@ services:
     env_file: [.env]          # AHQ_REDIS_URL: where it reads the rules and logs what it blocks
     networks: [default, workbench]
     read_only: true
+    # Every connection it lets through or refuses, for the sentry (docs/sentry.md, rule R9).
+    volumes: ["sentry-reports:/var/log/agent-hq-sentry"]
+    environment:
+      SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
 
 volumes:
   hq-data:

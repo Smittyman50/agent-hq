@@ -23,7 +23,12 @@ GRANTS = [
     "GRANT SELECT (id, source_id, collection_id, path, title, text, hash, updated_at) ON knowledgedoc TO ahq_sentry",
     "GRANT SELECT (id, collection_id, kind, name, url, obsidian) ON knowledgesource TO ahq_sentry",
     "GRANT SELECT (id, name, enabled, auto_recall, own_content) ON knowledgecollection TO ahq_sentry",
-    "GRANT SELECT (id, name) ON agentdef TO ahq_sentry",
+    "GRANT SELECT (id, name, is_subagent, parent_agent_id, spawned_by_job_id, created_at, updated_at, "
+    "retired, subagent_mode, subagent_limits) ON agentdef TO ahq_sentry",
+    "GRANT SELECT (id, kind, origin_thread_id, requester_agent_id, assignee_agent_id, attempts, created_at) "
+    "ON job TO ahq_sentry",
+    'GRANT SELECT (agent_id, status, decided_at, expires_at, "grant") ON subagentrequest TO ahq_sentry',
+    "GRANT SELECT (agent_id, at, input_tokens, output_tokens) ON usagerecord TO ahq_sentry",
     # Its settings: read only (you change them on Reports -> Sentry).
     "GRANT SELECT ON sentrysetting TO ahq_sentry",
     # Its own records.
@@ -31,6 +36,13 @@ GRANTS = [
     "GRANT USAGE, SELECT ON SEQUENCE sentryfinding_id_seq TO ahq_sentry",
     "GRANT SELECT, INSERT, UPDATE ON sentrystate TO ahq_sentry",
 ]
+
+
+def grants_version() -> str:
+    """Changes whenever GRANTS do, so Agent HQ re-applies them after an upgrade."""
+    import hashlib
+
+    return hashlib.sha256("\n".join(GRANTS).encode()).hexdigest()[:12]
 
 
 class RoleError(RuntimeError):

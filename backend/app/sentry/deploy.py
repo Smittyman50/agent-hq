@@ -68,6 +68,7 @@ CONFIG_DEFAULTS: dict[str, Any] = {
 STATE_DEFAULTS: dict[str, Any] = {
     "status": "off",          # off | starting | running | unhealthy | error
     "message": "", "error": None, "image": None, "started_at": None, "log_tail": "",
+    "grants": None,           # roles.grants_version() last applied to its database role
 }
 
 
@@ -244,6 +245,23 @@ async def _remove_compose_sentry(d: resources.Docker) -> None:
         await d.remove(name)
 
 
+async def _regrant(cfg: dict[str, Any]) -> None:
+    """A newer version may read more: give its role the current grants (once per version)."""
+    want = roles.grants_version()
+    if get_state().get("grants") == want or not settings.db_url.startswith("postgresql"):
+        return
+    if cfg.get("db_password_manual"):
+        set_state(message="This version of the sentry reads more of the database: run "
+                          "deploy/sentry/roles.sql again (you created its role by hand).")
+        return
+    try:
+        await asyncio.to_thread(roles.ensure_role, db.engine(), secret(cfg, "db_password"))
+        set_state(grants=want)
+    except roles.RoleError as e:
+        log.warning("sentry: couldn't update its database role: %s", e)
+        set_state(message=f"Couldn't update its database role: {e}")
+
+
 _lock = asyncio.Lock()
 
 
@@ -269,6 +287,7 @@ async def _ensure(d: resources.Docker) -> dict[str, Any]:
     if not d.enabled:
         return set_state(status="error", message="", error="Agent HQ has no Docker access, so it can't run "
                          "the sentry (start docker-proxy and set AHQ_DOCKER_URL)")
+    await _regrant(cfg)
     try:
         await _remove_compose_sentry(d)
         image = await image_for(d)
@@ -354,6 +373,8 @@ async def deploy(*, telegram_token: str = "", telegram_chat: str, port: int, bin
     except roles.RoleError as e:
         raise SetupError(str(e)) from e
     save_config(enabled=True, **values)
+    if not manual:
+        set_state(grants=roles.grants_version())
     st = get_state()
     if st["status"] in ("off", "error"):
         set_state(status="starting", message="Starting…", error=None)

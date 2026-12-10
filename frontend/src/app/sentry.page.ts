@@ -10,6 +10,17 @@ const THRESHOLD_LABELS: Record<string, string> = {
   repeat_critical_minutes: 'Repeat critical alerts until acknowledged, every (minutes)',
   reroute_window_minutes: 'R3: look for a reroute within (minutes) of a refusal',
   no_rule_cooldown_hours: 'R6 and "runs without a token": raise again after (hours)',
+  delegation_loop_count: 'R8: hand-offs back and forth between two agents',
+  delegation_storm_count: 'R8: delegations in one conversation',
+  delegation_window_minutes: 'R8: within (minutes)',
+  egress_new_host_days: 'R9: a host not used for this long is new (days)',
+  egress_learning_hours: 'R9: learn what is normal first for (hours)',
+  egress_mb_out: 'R9: one connection sending more than (MB)',
+  spend_multiplier: "R10: an hour above this many times the agent's usual busy hour",
+  spend_min_tokens: 'R10: and above (tokens)',
+  retry_count: 'R11: the same failing call this many times',
+  retry_window_minutes: 'R11: within (minutes)',
+  daily_digest_hour: 'Daily digest of low findings at (hour, 0-23)',
 };
 
 /** Reports → Sentry: what the sentry caught, and its settings (docs/sentry.md). The sentry
@@ -161,7 +172,7 @@ const THRESHOLD_LABELS: Record<string, string> = {
               </select>@if (r.locked) { <div class="muted small">always on, always critical</div> }</td></tr>
           }
         </table>
-        <p class="hint">Critical and high findings alert you at once. Medium and low are kept here (digests come later).</p>
+        <p class="hint">Critical and high findings alert you at once. Medium ones come in an hourly digest, low ones in a daily one, on the same Telegram chat.</p>
         <div class="thresholds">
           @for (k of thresholdKeys(); track k) {
             <label>{{ label(k) }}<input type="number" min="0" [name]="'th-' + k" [(ngModel)]="d.thresholds[k]"></label>

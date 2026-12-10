@@ -12,8 +12,9 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, create_engine, select
 
-from ..models import (AgentDef, ConfigChange, KnowledgeCollection, KnowledgeDoc, KnowledgeSource,
-                      Memory, SentryFinding, SentrySetting, SentryState, ToolCallLog)
+from ..models import (AgentDef, ConfigChange, Job, KnowledgeCollection, KnowledgeDoc, KnowledgeSource,
+                      Memory, SentryFinding, SentrySetting, SentryState, SubagentRequest, ToolCallLog,
+                      UsageRecord)
 
 
 def _now() -> datetime:
@@ -62,6 +63,17 @@ class Store:
             return list(s.exec(select(ToolCallLog).where(ToolCallLog.id > after_id)
                                .order_by(ToolCallLog.id).limit(limit)).all())
 
+    def calls_since(self, since: datetime) -> list[ToolCallLog]:
+        with self.session() as s:
+            return list(s.exec(select(ToolCallLog).where(ToolCallLog.at >= since)
+                               .order_by(ToolCallLog.id).limit(20000)).all())
+
+    def findings_since(self, severity: str, since: datetime) -> list[SentryFinding]:
+        with self.session() as s:
+            return list(s.exec(select(SentryFinding).where(
+                SentryFinding.severity == severity, SentryFinding.created_at > since,
+                SentryFinding.status == "open").order_by(SentryFinding.id)).all())
+
     def refusals_since(self, since: datetime) -> list[ToolCallLog]:
         with self.session() as s:
             return list(s.exec(select(ToolCallLog).where(
@@ -109,6 +121,55 @@ class Store:
                 out.append((doc, SimpleNamespace(kind=r.kind, name=r.name, url=r.url),
                             SimpleNamespace(name=r.collection)))
         return out
+
+    # ----------------------------------------------------------------- phase 2 reads
+
+    def new_subagents(self, since: datetime) -> list[Any]:
+        A = AgentDef
+        with self.session() as s:
+            return list(s.exec(select(A.id, A.name, A.parent_agent_id, A.spawned_by_job_id, A.created_at)
+                               .where(A.is_subagent == True, A.created_at > since)  # noqa: E712
+                               .order_by(A.created_at)).all())
+
+    def subagent_context(self, parent_ids: set[str]) -> tuple[dict[str, Any], dict[str, list[Any]], dict[str, list[Any]]]:
+        """For R7: the parents' settings, their sub-agents of the last two days, and their
+        approved sub-agent requests."""
+        A, Q = AgentDef, SubagentRequest
+        ids = list(parent_ids)
+        since = _now() - timedelta(days=2)
+        with self.session() as s:
+            parents = {r.id: r for r in s.exec(select(A.id, A.name, A.subagent_mode, A.subagent_limits)
+                                               .where(A.id.in_(ids))).all()}
+            sibs: dict[str, list[Any]] = {}
+            for r in s.exec(select(A.id, A.parent_agent_id, A.created_at, A.updated_at, A.retired,
+                                   A.spawned_by_job_id).where(A.parent_agent_id.in_(ids),
+                                                              A.created_at > since)).all():
+                sibs.setdefault(r.parent_agent_id, []).append(r)
+            grants: dict[str, list[Any]] = {}
+            for r in s.exec(select(Q.agent_id, Q.decided_at, Q.expires_at, Q.grant)
+                            .where(Q.agent_id.in_(ids), Q.status == "approved")).all():
+                grants.setdefault(r.agent_id, []).append(r)
+        return parents, sibs, grants
+
+    def jobs(self, since: datetime, limit: int = 2000) -> list[Any]:
+        J = Job
+        with self.session() as s:
+            return list(s.exec(select(J.id, J.kind, J.origin_thread_id, J.requester_agent_id,
+                                      J.assignee_agent_id, J.created_at)
+                               .where(J.created_at > since).order_by(J.created_at).limit(limit)).all())
+
+    def attempts(self, job_ids: set[str]) -> dict[str, int]:
+        if not job_ids:
+            return {}
+        with self.session() as s:
+            return {i: int(n or 0) for i, n in s.exec(select(Job.id, Job.attempts)
+                                                    .where(Job.id.in_(list(job_ids)))).all()}
+
+    def usage(self, since: datetime) -> list[Any]:
+        U = UsageRecord
+        with self.session() as s:
+            return list(s.exec(select(U.agent_id, U.at, U.input_tokens, U.output_tokens)
+                               .where(U.at > since)).all())
 
     def agent_names(self, ids: set[str]) -> dict[str, str]:
         ids = {i for i in ids if i}

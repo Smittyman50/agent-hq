@@ -19,6 +19,9 @@ The rules live in Valkey (written by Agent HQ, key ahq:egress:config) and are re
 every few seconds, so changes apply without a restart. Refused requests are logged to
 the ahq:egress:blocked stream, which the UI shows with an Allow button.
 
+For the sentry (docs/sentry.md, rule R9), each connection, let through or refused, is also
+written as one line to $SENTRY_REPORT_DIR/egress.jsonl: who, where, and bytes each way.
+
 Handles HTTPS (CONNECT tunnels) and plain HTTP (one request per connection). Only tools
 that use a proxy (pip, git over HTTPS, curl, requests...) come through here; nothing else
 can leave the workbench network.
@@ -215,6 +218,7 @@ class ConfigSource:
 
     async def blocked(self, who: str, host: str, port: int, reason: str) -> None:
         log.info("blocked %s -> %s:%s (%s)", who, host, port, reason)
+        report_to_sentry("egress_blocked", who=who, host=host, port=port, reason=reason)
         if self.r is None:
             return
         try:
@@ -250,9 +254,28 @@ def decide(who: Identity, host: str, port: int, addrs: list[str]) -> list[str] |
     return None
 
 
-async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+SENTRY_REPORT_DIR = os.environ.get("SENTRY_REPORT_DIR", "")
+
+
+def report_to_sentry(kind: str, **detail) -> None:
+    """One line for the sentry in $SENTRY_REPORT_DIR/egress.jsonl (best effort)."""
+    if not SENTRY_REPORT_DIR:
+        return
+    path = os.path.join(SENTRY_REPORT_DIR, "egress.jsonl")
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > 2_000_000:
+            os.replace(path, path + ".1")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": time.time(), "server": "egress", "kind": kind, **detail}) + "\n")
+    except OSError as e:
+        log.debug("can't write the sentry report: %s", e)
+
+
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, count: list[int] | None = None) -> None:
     try:
         while data := await reader.read(65536):
+            if count is not None:
+                count[0] += len(data)
             writer.write(data)
             await writer.drain()
     except (ConnectionError, asyncio.IncompleteReadError):
@@ -265,11 +288,13 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
             pass
 
 
-async def _relay(reader, writer, up_r, up_w, *, tunnel: bool) -> None:
+async def _relay(reader, writer, up_r, up_w, *, tunnel: bool, sent: list[int] | None = None,
+                 got: list[int] | None = None) -> None:
     """Copy both ways. Plain HTTP ends when the server's response does; a tunnel when
-    both sides are done (or a minute after one side is, so half-open ones don't linger)."""
-    to_up = asyncio.create_task(_pipe(reader, up_w))
-    to_client = asyncio.create_task(_pipe(up_r, writer))
+    both sides are done (or a minute after one side is, so half-open ones don't linger).
+    `sent` and `got` count the bytes out to the server and back."""
+    to_up = asyncio.create_task(_pipe(reader, up_w, sent))
+    to_client = asyncio.create_task(_pipe(up_r, writer, got))
     if not tunnel:
         await to_client
         to_up.cancel()
@@ -360,6 +385,7 @@ class Proxy:
             _reply(writer, "502 Bad Gateway", f"Can't connect to {host}:{port}: {err}\n")
             return
         up_r, up_w = upstream
+        sent, got, started = [0], [0], time.monotonic()
         try:
             if method.upper() == "CONNECT":
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -374,9 +400,11 @@ class Proxy:
                 out.append("Connection: close")  # one request per connection: the next may be elsewhere
                 up_w.write(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
                 await up_w.drain()
-            await _relay(reader, writer, up_r, up_w, tunnel=method.upper() == "CONNECT")
+            await _relay(reader, writer, up_r, up_w, tunnel=method.upper() == "CONNECT", sent=sent, got=got)
         finally:
             up_w.close()
+            report_to_sentry("egress", who=who.name, host=host, port=port, sent=sent[0], received=got[0],
+                             seconds=round(time.monotonic() - started, 1))
 
 
 async def main() -> None:

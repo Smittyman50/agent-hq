@@ -30,7 +30,12 @@ GRANT SELECT (id, text, source, scope, thread_id, created_by, source_job_id, upd
 GRANT SELECT (id, source_id, collection_id, path, title, text, hash, updated_at) ON knowledgedoc TO ahq_sentry;
 GRANT SELECT (id, collection_id, kind, name, url, obsidian) ON knowledgesource TO ahq_sentry;
 GRANT SELECT (id, name, enabled, auto_recall, own_content) ON knowledgecollection TO ahq_sentry;
-GRANT SELECT (id, name) ON agentdef TO ahq_sentry;
+GRANT SELECT (id, name, is_subagent, parent_agent_id, spawned_by_job_id, created_at, updated_at,
+  retired, subagent_mode, subagent_limits) ON agentdef TO ahq_sentry;
+GRANT SELECT (id, kind, origin_thread_id, requester_agent_id, assignee_agent_id, attempts, created_at)
+  ON job TO ahq_sentry;
+GRANT SELECT (agent_id, status, decided_at, expires_at, "grant") ON subagentrequest TO ahq_sentry;
+GRANT SELECT (agent_id, at, input_tokens, output_tokens) ON usagerecord TO ahq_sentry;
 
 -- Its settings: read only (you change them on Reports -> Sentry).
 GRANT SELECT ON sentrysetting TO ahq_sentry;

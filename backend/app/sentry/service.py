@@ -15,6 +15,8 @@ from typing import Any
 from ..models import SentryFinding
 from . import rules as R
 from .store import Store, aware
+
+_aware = aware
 from .telegram import Telegram, esc, finding_text
 
 log = logging.getLogger("agent_hq.sentry")
@@ -51,12 +53,18 @@ class Sentry:
         self.poll_errors = 0
         self.db_down_since: float | None = None
         self.db_down_told = False
-        self.last_integrity = 0.0
-        self.last_prune = 0.0
+        self.last_integrity = float("-inf")
+        self.last_prune = float("-inf")
         self.findings_new = 0
         self.last_error = ""
         self._names: dict[str, str] = {}
         self._thresholds = dict(R.DEFAULT_THRESHOLDS)
+        self.delegations = R.Delegations()
+        self.retries = R.Retries()
+        self.repeats = R.Repeats()
+        self.egress_seen: dict[str, dict[str, float]] | None = None
+        self.last_spend = float("-inf")
+        self._seen_jobs: set[str] = set()
 
     # ----------------------------------------------------------------- startup
 
@@ -88,10 +96,25 @@ class Sentry:
         seen = self.store.get_state("settings_seen") or {}
         self.settings_version = seen.get("version")
         self.enabled = seen.get("enabled")
-        window = timedelta(minutes=R.thresholds(self.store.settings().thresholds)["reroute_window_minutes"])
-        for c in self.store.refusals_since(_now() - window):
+        now = _now()
+        for k in ("subagent_at", "job_at"):
+            self.cursor.setdefault(k, now.isoformat())
+        th = R.thresholds(self.store.settings().thresholds)
+        window = timedelta(minutes=th["reroute_window_minutes"])
+        for c in self.store.refusals_since(now - window):
             if c.id <= int(self.cursor.get("tool", 0)):
                 self.reroutes.remember(c)
+        # What R8, R11 and R12 look back on, so a restart doesn't forget it.
+        names = self.store.agent_names(set())
+        before = [c for c in self.store.calls_since(now - timedelta(days=1)) if c.id <= int(self.cursor.get("tool", 0))]
+        self.repeats.candidates(before)
+        recent = [c for c in before if _aware(c.at) >= now - timedelta(minutes=th["retry_window_minutes"])]
+        self.retries.check(recent, timedelta(minutes=th["retry_window_minutes"]), 10 ** 9)
+        old_jobs = self.store.jobs(now - timedelta(minutes=th["delegation_window_minutes"]))
+        cut = datetime.fromisoformat(self.cursor["job_at"])
+        old_jobs = [j for j in old_jobs if _aware(j.created_at) <= cut]
+        self.delegations.check(old_jobs, names, timedelta(minutes=th["delegation_window_minutes"]), 10 ** 9, 10 ** 9)
+        self._seen_jobs = {j.id for j in old_jobs}
 
     # ----------------------------------------------------------------- one round
 
@@ -163,11 +186,15 @@ class Sentry:
             doc_since = datetime.fromisoformat(self.cursor.get("doc_at") or _now().isoformat())
             docs = self.store.recalled_documents(doc_since)
             drafts += R.r4_documents(docs)
-            drafts += R.r1_reports(self._read_reports(), timedelta(hours=th["no_rule_cooldown_hours"]))
+            lines = self._read_reports()
+            drafts += R.r1_reports(lines, timedelta(hours=th["no_rule_cooldown_hours"]))
+            drafts += self._phase2(calls, lines, th)
         else:
             self.reroutes = R.Reroutes()
             memories, docs = [], []
             self._read_reports()  # keep the place, so turning it back on doesn't replay old lines
+
+        info += self._digests(th)
 
         if self.store.key and time.monotonic() - self.last_integrity > self.integrity_every:
             self.last_integrity = time.monotonic()
@@ -195,6 +222,118 @@ class Sentry:
             self.last_prune = time.monotonic()
             self.store.prune(self.keep_days)
         return new, info
+
+    def _phase2(self, calls: list[Any], lines: list[dict[str, Any]], th: dict[str, float]) -> list[R.Draft]:
+        """R7 to R12 (docs/sentry.md)."""
+        now = _now()
+        for k in ("subagent_at", "job_at"):
+            self.cursor.setdefault(k, now.isoformat())
+        drafts: list[R.Draft] = []
+        # R11, R12: from the tool call log.
+        drafts += self.retries.check(calls, timedelta(minutes=th["retry_window_minutes"]), int(th["retry_count"]))
+        pairs = self.repeats.candidates(calls)
+        if pairs:
+            drafts += R.r12_reruns(pairs, self.store.attempts({b.job_id for _, b in pairs}))
+        # R7: new sub-agents.
+        since = datetime.fromisoformat(self.cursor["subagent_at"])
+        spawned = self.store.new_subagents(since)
+        if spawned:
+            parents, sibs, grants = self.store.subagent_context({x.parent_agent_id for x in spawned if x.parent_agent_id})
+            drafts += R.r7_subagents(spawned, parents, sibs, grants)
+            self.cursor["subagent_at"] = _aware(spawned[-1].created_at).isoformat()
+        # R8: delegations.
+        window = timedelta(minutes=th["delegation_window_minutes"])
+        jobs = [j for j in self.store.jobs(datetime.fromisoformat(self.cursor["job_at"]) - timedelta(seconds=1))
+                if j.id not in self._seen_jobs]
+        if jobs:
+            ids = {j.requester_agent_id for j in jobs} | {j.assignee_agent_id for j in jobs}
+            self._names.update(self.store.agent_names({i for i in ids if i and i not in self._names}))
+            drafts += self.delegations.check(jobs, self._names, window, int(th["delegation_loop_count"]),
+                                             int(th["delegation_storm_count"]))
+            self._seen_jobs |= {j.id for j in jobs}
+            self.cursor["job_at"] = _aware(jobs[-1].created_at).isoformat()
+            if len(self._seen_jobs) > 5000:
+                self._seen_jobs = {j.id for j in jobs}
+        # R9: the egress proxy's connections.
+        egress = [ln for ln in lines if ln.get("kind") == "egress"]
+        if egress or self.egress_seen is None:
+            st = self.store.get_state("egress") or {}
+            if self.egress_seen is None:
+                self.egress_seen = st.get("seen") or {}
+            learn_until = float(st.get("learn_until") or 0)
+            if egress and not learn_until:
+                learn_until = time.time() + th["egress_learning_hours"] * 3600
+            if egress:
+                drafts += R.r9_egress(egress, self.egress_seen, learning=time.time() < learn_until,
+                                      new_after=timedelta(days=th["egress_new_host_days"]), mb_out=th["egress_mb_out"])
+                keep = time.time() - 2 * th["egress_new_host_days"] * 86400
+                self.egress_seen = {w: {h: t for h, t in hs.items() if t >= keep}
+                                    for w, hs in self.egress_seen.items()}
+                self.store.set_state("egress", {"seen": self.egress_seen, "learn_until": learn_until})
+        # R10: every 10 minutes, from the usage ledger.
+        if time.monotonic() - self.last_spend > 600:
+            self.last_spend = time.monotonic()
+            drafts += self._spend(now, th)
+        return drafts
+
+    def _spend(self, now: datetime, th: dict[str, float]) -> list[R.Draft]:
+        rows = self.store.usage(now - timedelta(days=7))
+        last: dict[str, int] = {}
+        hours: dict[str, dict[int, int]] = {}
+        for r in rows:
+            tokens = int(r.input_tokens or 0) + int(r.output_tokens or 0)
+            at = _aware(r.at)
+            if now - at <= timedelta(hours=1):
+                last[r.agent_id] = last.get(r.agent_id, 0) + tokens
+            else:
+                h = int(at.timestamp() // 3600)
+                hours.setdefault(r.agent_id, {})[h] = hours.setdefault(r.agent_id, {}).get(h, 0) + tokens
+        self._names.update(self.store.agent_names({a for a in last if a not in self._names}))
+        history = {a: [t for t in hs.values() if t > 0] for a, hs in hours.items()}
+        return R.r10_spend(last, history, self._names, multiplier=th["spend_multiplier"],
+                           min_tokens=int(th["spend_min_tokens"]))
+
+    def _digests(self, th: dict[str, float]) -> list[str]:
+        """Medium findings once an hour, low ones once a day, as one message each."""
+        import zoneinfo
+
+        out: list[str] = []
+        st = self.store.get_state("digest") or {}
+        now = _now()
+        first = not st
+        if first:
+            st = {"medium": now.isoformat(), "low": now.isoformat()}
+        last_medium = datetime.fromisoformat(st["medium"])
+        if now - last_medium >= timedelta(hours=1):
+            found = self.store.findings_since("medium", last_medium)
+            if found:
+                out.append(self._digest_text("medium", found, "this past hour"))
+            st["medium"] = now.isoformat()
+        try:
+            tz = zoneinfo.ZoneInfo(os.environ.get("TZ") or "UTC")
+        except Exception:
+            tz = timezone.utc
+        local = now.astimezone(tz)
+        last_low = datetime.fromisoformat(st["low"])
+        if local.hour >= int(th["daily_digest_hour"]) and last_low.astimezone(tz).date() < local.date():
+            found = self.store.findings_since("low", last_low)
+            if found:
+                out.append(self._digest_text("low", found, "since yesterday's digest"))
+            st["low"] = now.isoformat()
+        if out or first or st != (self.store.get_state("digest") or {}):
+            self.store.set_state("digest", st)
+        return out
+
+    def _digest_text(self, severity: str, found: list[SentryFinding], when: str) -> str:
+        lines = [f"<b>Sentry digest: {len(found)} {severity} finding{'s' if len(found) != 1 else ''} {when}</b>"]
+        for f in found[:15]:
+            who = f" ({esc(f.agent_name)})" if f.agent_name else ""
+            lines.append(f"• {esc(f.rule)} {esc(f.title)}{who} #{f.id}")
+        if len(found) > 15:
+            lines.append(f"…and {len(found) - 15} more")
+        if self.link_base:
+            lines.append(f'<a href="{esc(self.link_base.rstrip("/"))}/reports/sentry">Open the Sentry tab</a>')
+        return "\n".join(lines)
 
     def _fill_names(self, calls: list[Any]) -> None:
         missing = {c.agent_id for c in calls if not c.agent_name and c.agent_id not in self._names}

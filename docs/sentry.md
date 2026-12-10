@@ -64,14 +64,24 @@ tool servers' reports of refused calls (below).
 | R4 Instructions in recalled content | high | A memory an agent or event wrote, or a document from a web page, a Git repo (not an Obsidian vault) or an agent in a collection that comes up by itself, reads like instructions to an agent ("ignore previous instructions", chat-template markers, "note to the AI:", "don't tell the user"...). Each memory or document version is flagged once. |
 | R5 Agent changed agent config | high | While an agent's job ran, an agent's or a tool server's settings changed: instructions, tools, delegates, approval rules, sub-agent or alert permissions, model, limits, enabled. Sub-agents an agent spawns are left out. |
 | R6 Changing tool with no rule | high | A tool that isn't marked read-only ran on Allow only because neither you nor the server set a mode for it (once a day per tool). Set Ask, Allow or Block for it under **Settings → Tools → Approvals**. |
+| R7 Sub-agents outside limits | medium | A sub-agent was created that its agent's settings or your approval didn't allow: sub-agents off, set to ask with nothing approved, or more at once, per task or per day than its limits. Agent HQ enforces these; this checks that it held. |
+| R8 Delegation loop | medium | In one conversation, two agents handed work to each other back and forth 6 times, or 30 delegations piled up, within 30 minutes. |
+| R9 New egress destination | medium | A workbench or package server reached a host it hadn't used for 30 days, or sent more than 50 MB out in one connection. It learns what's normal for its first 24 hours of traffic, so a fresh install doesn't flag every host. The egress proxy reports each connection to the sentry; desktops don't go through the proxy, so they aren't covered. |
+| R10 Spend spike | medium | An agent used more than 5 times its usual busy hour of tokens in the last hour (its median over the past week's hours with any use), and more than 200,000 tokens. Checked every 10 minutes. |
+| R11 Retry storm | low | An agent made the same tool call with the same arguments 5 times in 10 minutes and it failed each time. |
+| R12 Turn rerun after restart | low | A job that ran more than once (after a deploy, a restart or a lost worker) made the same call that can change things again, so it may have been done twice. |
 
 Each finding carries the agent, the job and the conversation where it has them, a detail line
 and the evidence (the calls or changes that matched). The same rule and subject within
 `cooldown_minutes` (15) is counted on the open finding instead of raising a new one.
 
 **Severity decides the alert.** Critical and high findings go to Telegram at once; critical ones
-repeat every `repeat_critical_minutes` (15) until you acknowledge them. Medium and low findings
-are kept on **Reports → Sentry** (hourly and daily digests are planned for phase 2).
+repeat every `repeat_critical_minutes` (15) until you acknowledge them. Medium findings come in
+an hourly digest and low ones in a daily digest (at `daily_digest_hour`, 8:00 local time), each
+one message listing what's new and still open. All of them are on **Reports → Sentry**.
+
+Every number above is a threshold you can change under **Settings** on the Sentry tab. They
+start conservative; lower them once you've seen what's normal for your agents.
 
 ## Reports → Sentry
 
@@ -219,8 +229,9 @@ token shapes anywhere in text (`Bearer ...`, `sk-...`, `ghp_...`, `xox?-...`, AW
 - **Not reporting in.** Open **Its log** on the Sentry tab. "can't read Agent HQ's database"
   usually means the database's address doesn't resolve from the sentry's network: set it under
   **Database (advanced)**.
-- **"permission denied for table ..."** in its log. Click **Change** and save, so Agent HQ
-  grants what a newer version reads (or run `roles.sql` again if you made the role by hand).
+- **"permission denied for table ..."** in its log. Agent HQ gives its role what a newer version
+  reads by itself after an upgrade, within a minute. If you made the role by hand, the Sentry tab
+  says so: run `roles.sql` again.
 - **No alerts.** Check the chat ID (send the bot a message, then **Find my chat**). The page
   shows when Telegram refuses its messages.
 - **An R2 right after you changed its settings in the database by hand.** That's it working:
