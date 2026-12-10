@@ -164,6 +164,8 @@ class Settings:
     # The sentry (docs/sentry.md), run from Reports -> Sentry: its image (empty = the image hq
     # runs on) and how often hq checks that it's running (seconds).
     sentry_image: str = field(default_factory=lambda: _env("SENTRY_IMAGE", ""))
+    # How often hq checks that the bundled tool servers have their bearer tokens (app/tool_tokens.py).
+    tool_token_interval: float = field(default_factory=lambda: float(_env("TOOL_TOKEN_INTERVAL", "30")))
     sentry_check_interval: float = field(default_factory=lambda: float(_env("SENTRY_CHECK_INTERVAL", "60")))
     embedder_url: str = field(default_factory=lambda: _env("EMBEDDER_URL", "http://embedder").rstrip("/"))
     embedder_check_interval: float = field(default_factory=lambda: float(_env("EMBEDDER_CHECK_INTERVAL", "60")))

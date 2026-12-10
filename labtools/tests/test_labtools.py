@@ -386,3 +386,39 @@ def test_no_token_means_no_check():
     from labtools.server import token_middleware
 
     assert token_middleware("") == []
+
+
+async def test_a_token_from_agent_hq_is_read_from_its_file(tmp_path):
+    """TOKEN_FROM_AGENT_HQ=1: calls wait (503) until Agent HQ writes the token file, then
+    need it; the status endpoint says which it is without showing the token."""
+    from starlette.middleware import Middleware
+
+    from labtools.server import BearerToken
+
+    path = tmp_path / "agent-hq-token"
+    app = build(["probes"]).http_app(middleware=[Middleware(BearerToken, token_file=str(path))])
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "test", "version": "1"}}}
+    accept = {"Accept": "application/json, text/event-stream"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://lab") as http:
+            st = (await http.get("/agent-hq/token")).json()
+            assert st == {"source": "none", "managed": True, "authorized": False}
+            assert (await http.post("/mcp", json=init, headers=accept)).status_code == 503
+            path.write_text("from-hq-123\n")
+            good = {**accept, "Authorization": "Bearer from-hq-123"}
+            assert (await http.post("/mcp", json=init, headers=accept)).status_code == 401
+            assert (await http.post("/mcp", json=init, headers=good)).status_code == 200
+            st = (await http.get("/agent-hq/token", headers=good)).json()
+            assert st == {"source": "file", "managed": True, "authorized": True}
+            assert "from-hq" not in (await http.get("/agent-hq/token")).text
+
+
+def test_a_fixed_token_wins_over_agent_hq():
+    from labtools.server import token_middleware
+
+    [mw] = token_middleware("mine", managed=True)
+    assert mw.kwargs == {"token": "mine"}
+    [mw] = token_middleware("", managed=True)
+    assert mw.kwargs["token_file"].endswith("agent-hq-token")

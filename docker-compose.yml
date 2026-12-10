@@ -74,8 +74,9 @@ services:
     networks: [tools, tools-out]
     volumes: ["sentry-reports:/var/log/agent-hq-sentry"]   # refused calls, for the sentry
     environment:
-      # Set it, then add the header "Authorization: Bearer <token>" to the server under
-      # Settings -> Tools (docs/tools.md#tool-server-tokens). Unset: no token checked.
+      # Its bearer token: Agent HQ makes one, gives it to this container and sends it with
+      # every call (docs/tools.md#tool-server-tokens). WEBREADER_TOKEN in .env sets your own.
+      TOKEN_FROM_AGENT_HQ: "1"
       WEBREADER_TOKEN: ${WEBREADER_TOKEN:-}
       SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
       SEARXNG_URL: ${SEARXNG_URL:-}                     # e.g. http://searxng.home.arpa:8888
@@ -91,7 +92,8 @@ services:
     networks: [tools, tools-out]
     volumes: ["sentry-reports:/var/log/agent-hq-sentry"]   # refused calls, for the sentry
     environment:
-      MQTT_PUBLISH_TOKEN: ${MQTT_PUBLISH_TOKEN:-}                   # like WEBREADER_TOKEN above
+      TOKEN_FROM_AGENT_HQ: "1"                                      # like web-reader above
+      MQTT_PUBLISH_TOKEN: ${MQTT_PUBLISH_TOKEN:-}
       SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
       MQTT_PUBLISH_URL: ${MQTT_PUBLISH_URL:-}                       # its own broker user, with write access
       MQTT_PUBLISH_ALLOW: ${MQTT_PUBLISH_ALLOW:-agent-hq/agents/#}  # topics `publish` may use

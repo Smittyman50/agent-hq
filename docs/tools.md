@@ -18,12 +18,27 @@ The worker image is a slim Python image without `npx` or `uvx`, so a stdio serve
 
 Your approvals apply when an agent calls a tool through Agent HQ. The bundled tool servers (the web reader, the MQTT publisher and the [lab tools](labtools.md)) also refuse any call that doesn't carry their bearer token, so nothing else that can reach them can call a tool directly. They're on the internal `tools` network with only `hq` and the workers (see [Security](security.md)), and the token is the second lock.
 
-Each server reads its token from the environment: `WEBREADER_TOKEN` and `MQTT_PUBLISH_TOKEN` in `.env`, and `LABTOOLS_TOKEN` in each lab instance's `deploy/lab/<name>.env`. Use a different one for each. With no token set, a server checks nothing and logs a warning when it starts. To turn one on without a gap:
+**Agent HQ looks after these tokens for you.** The bundled servers run with
+`TOKEN_FROM_AGENT_HQ=1` (set in `docker-compose.yml` and `deploy/lab/compose.example.yml`), so
+there's nothing to edit:
 
-1. Make a token: `openssl rand -hex 32`.
-2. Under **Settings → Tools**, open the server and add the header `Authorization: Bearer <token>`. A server without a token ignores it, so nothing breaks yet.
-3. Set the token in its env file and restart it: `docker compose up -d web-reader` (for a lab instance, with `-f deploy/lab/compose.example.yml`).
-4. Click **Test connection**. If it fails with 401, the header and the env value don't match.
+- Register the server under **Settings → Tools** as usual (for example
+  `http://web-reader:8800/mcp`). Within half a minute Agent HQ makes a token for it, writes it
+  into that server's container only (`/tmp/agent-hq-token`, through the Docker API), and adds
+  the matching `Authorization: Bearer …` header. The server shows a **token** tag in the list.
+- Each server gets its own token, and no other container can read it: not the other tool
+  servers, not the agents' desktops or workbenches.
+- A recreated container comes back without its token and refuses calls (503) until Agent HQ
+  gives it back, within `AHQ_TOOL_TOKEN_INTERVAL` seconds (30).
+- It needs Docker access (the `docker-proxy` service), and only servers on Agent HQ's own
+  networks (a container name such as `web-reader`, no dots) are asked about tokens.
+
+**Your own token instead.** `WEBREADER_TOKEN` and `MQTT_PUBLISH_TOKEN` in `.env`, or
+`LABTOOLS_TOKEN` in a lab instance's `deploy/lab/<name>.env`, fix the token yourself; Agent HQ
+then leaves it alone, and you add the same `Authorization: Bearer <token>` header under
+**Settings → Tools** (the server's page says when they don't match). A server started without
+`TOKEN_FROM_AGENT_HQ` and without a token checks nothing, logs a warning, and is reported by the
+[sentry](sentry.md) (rule R1).
 
 ### The MCP server catalog
 

@@ -65,7 +65,7 @@ cp deploy/lab/instance.env.example deploy/lab/lab-network.env         # one per 
 docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d --build
 ```
 
-Register each instance under **Settings → Tools** (HTTP, `http://lab-network:8820/mcp`, untick *Prefix tool names*) and tick it on the agents that should have it. **Test connection** lists its tools. Give each instance its own `LABTOOLS_TOKEN` in its env file and the matching `Authorization: Bearer <token>` header on the server, so only Agent HQ can call it ([Tool server tokens](tools.md#tool-server-tokens)). The instances are on the internal `tools` network, which agent desktops and workbenches can't reach.
+Register each instance under **Settings → Tools** (HTTP, `http://lab-network:8820/mcp`, untick *Prefix tool names*) and tick it on the agents that should have it. **Test connection** lists its tools. Agent HQ gives each instance a bearer token of its own and sends it with every call, so only Agent HQ can call it; there's nothing to set ([Tool server tokens](tools.md#tool-server-tokens)). The instances are on the internal `tools` network, which agent desktops and workbenches can't reach.
 
 ## The inventory
 

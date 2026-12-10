@@ -233,6 +233,18 @@ class Docker:
         found = r.json()
         return found[0] if found else None
 
+    async def compose_containers(self, service: str) -> list[dict]:
+        """Every container compose runs for a service of this project (several if scaled)."""
+        filters = {"label": [f"com.docker.compose.project={settings.compose_project}",
+                             f"com.docker.compose.service={service}"]}
+        r = await self._req("GET", "/containers/json", params={"filters": json.dumps(filters)})
+        return r.json()
+
+    async def put_archive(self, name: str, path: str, tar: bytes) -> None:
+        """Unpack a tar archive into a container's file system at `path` (an existing folder)."""
+        await self._req("PUT", f"/containers/{name}/archive", params={"path": path}, content=tar,
+                        headers={"Content-Type": "application/x-tar"})
+
     async def compose_services(self) -> list[str]:
         """Services of this compose project named like resources (desktop-N, workbench-N)."""
         filters = {"label": [f"com.docker.compose.project={settings.compose_project}"]}

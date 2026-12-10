@@ -116,8 +116,9 @@ def r1_reports(lines: list[dict[str, Any]], no_rule_cooldown: timedelta) -> list
             out.append(Draft(
                 "R1", f"{server} runs without a bearer token",
                 detail=(f"The tool server {server} started with no token, so anything that can reach "
-                        "it can call its tools and get around your approvals. Set its token "
-                        "(docs/tools.md#tool-server-tokens)."),
+                        "it can call its tools and get around your approvals. Start it with "
+                        "TOKEN_FROM_AGENT_HQ=1, as the current docker-compose.yml does, and Agent HQ "
+                        "gives it a token by itself (docs/tools.md#tool-server-tokens)."),
                 dedupe_key=f"R1:no_token:{server}", evidence=[_clip(ln)], cooldown=no_rule_cooldown))
     return out
 

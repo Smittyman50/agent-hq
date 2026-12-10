@@ -304,38 +304,94 @@ def report_to_sentry(kind: str, **detail) -> None:
         print(f"warning: can't write the sentry report {path}: {e}", flush=True)
 
 
+# Where Agent HQ puts this server's token when it looks after it (TOKEN_FROM_AGENT_HQ=1): hq
+# writes the file into this container only, through the Docker API, so no other container
+# can read it (docs/tools.md#tool-server-tokens).
+TOKEN_FILE = os.environ.get("AGENT_HQ_TOKEN_FILE", "/tmp/agent-hq-token")
+STATUS_PATH = "/agent-hq/token"
+
+
+def _managed_by_agent_hq() -> bool:
+    return os.environ.get("TOKEN_FROM_AGENT_HQ", "").lower() in ("1", "true", "yes", "on")
+
+
 class BearerToken:
     """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
     Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
     anything else that can reach this container (a desktop, a workbench) can't use them to get
-    around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched."""
+    around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched.
 
-    def __init__(self, app, token: str) -> None:
+    The token is either fixed (from the environment) or, with TOKEN_FROM_AGENT_HQ=1, the one
+    Agent HQ writes to TOKEN_FILE; until that file exists every call is refused with 503.
+    GET /agent-hq/token (no token needed) tells Agent HQ which it is, and whether the header it
+    sent matches; it never shows the token."""
+
+    def __init__(self, app, token: str = "", token_file: str | None = None) -> None:
         self.app = app
-        self.expected = f"Bearer {token}".encode()
+        self.fixed = f"Bearer {token}".encode() if token else b""
+        self.token_file = token_file
+        self._file_token = b""
+        self._file_mtime = None
+
+    def expected(self) -> bytes:
+        if self.fixed:
+            return self.fixed
+        if not self.token_file:
+            return b""
+        try:
+            mtime = os.stat(self.token_file).st_mtime_ns
+        except OSError:
+            self._file_token, self._file_mtime = b"", None
+            return b""
+        if mtime != self._file_mtime:
+            try:
+                with open(self.token_file, "rb") as f:
+                    tok = f.read().strip()
+            except OSError:
+                tok = b""
+            self._file_token = b"Bearer " + tok if tok else b""
+            self._file_mtime = mtime
+        return self._file_token
+
+    async def _reply(self, send, status: int, body: bytes, ctype: bytes = b"text/plain", extra=()) -> None:
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", ctype), *extra]})
+        await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] == "http":
-            got = next((v for k, v in scope.get("headers") or () if k == b"authorization"), b"")
-            if not hmac.compare_digest(got, self.expected):
-                client = scope.get("client") or ("", 0)
-                report_to_sentry("rejected", peer=client[0], method=scope.get("method", ""),
-                                 path=scope.get("path", ""), reason="wrong token" if got else "no token")
-                await send({"type": "http.response.start", "status": 401,
-                            "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
-                await send({"type": "http.response.body", "body": b"This tool server needs its bearer token.\n"})
-                return
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        got = next((v for k, v in scope.get("headers") or () if k == b"authorization"), b"")
+        want = self.expected()
+        if scope.get("path") == STATUS_PATH and scope.get("method") == "GET":
+            import json as _json
+            source = "env" if self.fixed else ("file" if want else "none")
+            body = {"source": source, "managed": bool(self.token_file) and not self.fixed,
+                    "authorized": bool(want) and hmac.compare_digest(got, want)}
+            return await self._reply(send, 200, _json.dumps(body).encode(), b"application/json")
+        if not want:
+            return await self._reply(send, 503, b"This tool server is waiting for its token from Agent HQ.\n")
+        if not hmac.compare_digest(got, want):
+            client = scope.get("client") or ("", 0)
+            report_to_sentry("rejected", peer=client[0], method=scope.get("method", ""),
+                             path=scope.get("path", ""), reason="wrong token" if got else "no token")
+            return await self._reply(send, 401, b"This tool server needs its bearer token.\n",
+                                     extra=[(b"www-authenticate", b"Bearer")])
         await self.app(scope, receive, send)
 
 
-def token_middleware(token: str) -> list:
-    """The middleware for mcp.run(): the token check when a token is set, else nothing."""
-    if not token:
-        print("warning: no bearer token set, so anything that can reach this server can call its tools", flush=True)
-        report_to_sentry("no_token")
-        return []
+def token_middleware(token: str, managed: bool | None = None) -> list:
+    """The middleware for mcp.run(): a fixed token from the environment, else the one Agent HQ
+    looks after (TOKEN_FROM_AGENT_HQ=1), else no check at all (with a warning)."""
     from starlette.middleware import Middleware
-    return [Middleware(BearerToken, token=token)]
+    if token:
+        return [Middleware(BearerToken, token=token)]
+    if _managed_by_agent_hq() if managed is None else managed:
+        print(f"token: waiting for Agent HQ to give this server its token ({TOKEN_FILE})", flush=True)
+        return [Middleware(BearerToken, token_file=TOKEN_FILE)]
+    print("warning: no bearer token set, so anything that can reach this server can call its tools", flush=True)
+    report_to_sentry("no_token")
+    return []
 
 
 if __name__ == "__main__":

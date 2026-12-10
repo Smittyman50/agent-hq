@@ -903,6 +903,7 @@ export class Api {
   tidyMemories() { return this.http.post<{ groups: number; merged: number; retired: number; model_used: boolean }>('/api/memory/tidy', {}); }
 
   servers() { return this.http.get<ToolServer[]>('/api/tool-servers'); }
+  toolTokens() { return this.http.get<Record<string, { status: string; message?: string }>>('/api/tool-servers/tokens'); }
   saveServer(t: ToolServer): Observable<ToolServer> {
     return t.id ? this.http.put<ToolServer>(`/api/tool-servers/${t.id}`, t)
                 : this.http.post<ToolServer>('/api/tool-servers', t);

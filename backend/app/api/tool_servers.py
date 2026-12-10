@@ -56,6 +56,23 @@ def list_servers(s: Session = Depends(get_session)):
     return s.exec(select(ToolServer).order_by(ToolServer.name)).all()
 
 
+@router.get("/tokens")
+def token_state() -> dict:
+    """Per server: whether Agent HQ looks after its bearer token (app/tool_tokens.py)."""
+    from .. import tool_tokens
+
+    return tool_tokens.get_state()
+
+
+@router.post("/tokens/check")
+async def check_tokens() -> dict:
+    """Look at every tool server's token now, instead of waiting for the next check."""
+    from .. import tool_tokens
+
+    await tool_tokens.ensure()
+    return tool_tokens.get_state()
+
+
 def _headers(h: dict[str, str]) -> dict[str, str]:
     return {k.strip(): seal(v) for k, v in (h or {}).items() if k.strip()}
 
@@ -76,7 +93,14 @@ def create_server(body: ToolServerIn, s: Session = Depends(get_session)):
     s.add(t)
     s.commit()
     s.refresh(t)
+    _wake_tokens()
     return t
+
+
+def _wake_tokens() -> None:
+    from .. import tool_tokens
+
+    tool_tokens.wake()
 
 
 @router.put("/{server_id}", response_model=ToolServer)
@@ -98,6 +122,7 @@ def update_server(server_id: str, body: ToolServerIn, s: Session = Depends(get_s
     s.add(t)
     s.commit()
     s.refresh(t)
+    _wake_tokens()
     return t
 
 

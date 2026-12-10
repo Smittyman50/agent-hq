@@ -24,7 +24,10 @@ const KEPT = '(saved, encrypted)';
         <button class="row" [class.active]="draft()?.id === t.id" [class.muted]="!t.enabled" (click)="edit(t)">
           <span class="name">{{ t.name }} <span class="pill">{{ t.transport }}</span>
             @if (t.all_agents) { <span class="pill">all agents</span> }
-            @if (t.resource_id) { <span class="pill">resource</span> }</span>
+            @if (t.resource_id) { <span class="pill">resource</span> }
+            @if (tokens()[t.id!]?.status === 'managed') { <span class="pill done" title="Agent HQ gave it its bearer token">token</span> }
+            @if (tokens()[t.id!]?.status === 'error' || tokens()[t.id!]?.status === 'mismatch') {
+              <span class="pill failed" title="Its bearer token needs a look">token</span> }</span>
           <span class="sub">{{ t.description || t.url || t.command }}</span>
           @if (t.catalog_name) { <span class="sub muted small">from the catalog: {{ t.catalog_name }}</span> }
         </button>
@@ -136,6 +139,16 @@ const KEPT = '(saved, encrypted)';
           </select></label>
         @if (d.transport === 'http') {
           <label>URL<input name="url" [(ngModel)]="d.url" placeholder="http://mcp-host:8811/mcp"></label>
+          @if (d.id && tokens()[d.id]; as tk) {
+            @if (tk.status === 'managed') {
+              <p class="hint">Bearer token: Agent HQ looks after it. It made the token, gave it to this server's
+                container and sends it with every call (the Authorization header below).</p>
+            } @else if (tk.status !== 'unsupported') {
+              <p [class.bad]="tk.status === 'error' || tk.status === 'mismatch'" class="hint">Bearer token:
+                {{ tk.status === 'yours' ? 'set in its environment, by you.' : tk.status === 'open' ? 'none.' : '' }}
+                {{ tk.message }}</p>
+            }
+          }
           <label>Headers <small>Name: value, one per line; stored encrypted when AHQ_SECRET_KEY is set</small>
             <textarea name="headers" rows="2" [ngModel]="headersText(d)" (ngModelChange)="setHeaders(d, $event)"
               placeholder="Authorization: Bearer …"></textarea></label>
@@ -233,6 +246,7 @@ export class ToolsPage implements OnInit {
   installing = signal<Install | null>(null);
   busy = signal(false);
   private sealed: Record<string, string> = {};
+  tokens = signal<Record<string, { status: string; message?: string }>>({});
 
   ngOnInit() { this.load(); }
 
@@ -292,7 +306,10 @@ export class ToolsPage implements OnInit {
       return [k, val === KEPT ? (this.sealed[k] ?? '') : val];
     }).filter(([k]) => k));
   }
-  load() { this.api.servers().subscribe(s => this.servers.set(s)); }
+  load() {
+    this.api.servers().subscribe(s => this.servers.set(s));
+    this.api.toolTokens().subscribe(t => this.tokens.set(t));
+  }
 
   edit(t: ToolServer | null) {
     this.error.set(''); this.tools.set([]); this.browsing.set(false); this.picked.set(null);

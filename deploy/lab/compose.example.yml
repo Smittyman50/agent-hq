@@ -18,6 +18,9 @@ x-labtools: &labtools
     - sentry-reports:/var/log/agent-hq-sentry                   # refused calls, for the sentry
   environment: &labtools-env
     LAB_CA_FILE: /etc/labtools/root_ca.crt
+    # Agent HQ makes each instance's bearer token and gives it to that container only
+    # (docs/tools.md#tool-server-tokens). LABTOOLS_TOKEN in its .env sets your own instead.
+    TOKEN_FROM_AGENT_HQ: "1"
     SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
 
 services:

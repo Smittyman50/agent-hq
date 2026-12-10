@@ -95,6 +95,10 @@ async def lifespan(app: FastAPI):
         from .sentry import deploy as _sentry_deploy
 
         background.append(asyncio.create_task(_sentry_deploy.loop()))
+        # Bearer tokens for the bundled tool servers, given to each container by Agent HQ.
+        from . import tool_tokens as _tool_tokens
+
+        background.append(asyncio.create_task(_tool_tokens.loop()))
         from . import titles
 
         background.append(asyncio.create_task(titles.backfill(broker)))
