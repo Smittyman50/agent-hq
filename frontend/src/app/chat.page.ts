@@ -151,7 +151,7 @@ const EVERYONE = '__huddle__';
                   @if (x.subagent) { <span class="pill sub" [title]="x.model">sub-agent</span> }
                   <span class="pill {{ x.status }}">{{ x.status }}</span>
                   <span class="muted crumb-sub">{{ x.subagent ? x.model : (x.background ? 'background task' : 'delegated task') }}
-                    · {{ m.created_at | date:'h:mm a' }}</span>
+                    · <span [title]="stampFull(m.created_at)">{{ stamp(m.created_at) }}</span></span>
                   <hq-icon name="chevron" [size]="14" class="crumb-chevron" />
                 </button>
                 @if (isOpen(m.id)) {
@@ -221,8 +221,10 @@ const EVERYONE = '__huddle__';
                 <div class="who"><hq-avatar [agent]="agentById(m.agent_id)" [size]="24" [active]="isActive(m.agent_id)" /> {{ agentName(m.agent_id) }}
                   @if (m.meta?.['kind'] === 'huddle_finding') { <span class="muted finding-for">· findings for {{ m.meta?.['requester'] ?? 'the huddle' }}</span> }
                   @else if (m.meta?.['kind'] === 'goal_handoff') { <span class="muted finding-for">· hands an action to {{ m.meta?.['assignee'] }}</span> }
-                  @else if (m.meta?.['kind'] === 'huddle_question') { <span class="muted finding-for">· asks {{ m.meta?.['asked'] === 'user' ? 'you' : m.meta?.['asked'] }}, waiting for the answer</span> }</div>
-              } @else if (m.role === 'event') { <div class="who">activity</div> }
+                  @else if (m.meta?.['kind'] === 'huddle_question') { <span class="muted finding-for">· asks {{ m.meta?.['asked'] === 'user' ? 'you' : m.meta?.['asked'] }}, waiting for the answer</span> }
+                  <span class="stamp" [title]="stampFull(m.created_at)">{{ stamp(m.created_at) }}</span></div>
+              } @else if (m.role === 'event') { <div class="who">activity <span class="stamp" [title]="stampFull(m.created_at)">{{ stamp(m.created_at) }}</span></div> }
+              @else if (m.role === 'user') { <div class="who you"><span class="stamp" [title]="stampFull(m.created_at)">{{ stamp(m.created_at) }}</span></div> }
               @if (m.role === 'agent') {
                 <div class="body rich"><hq-md [text]="m.content" /></div>
                 @if (filesOf(m).length) {
@@ -376,7 +378,7 @@ const EVERYONE = '__huddle__';
                   <span class="output-icon"><hq-icon name="file" [size]="16" /></span>
                   <span class="output-text">
                     <span class="file-name">{{ o.file.name }}</span>
-                    <span class="sub">{{ size(o.file.size) }} · {{ o.who }}@if (o.at) { · {{ o.at | date:'MMM d, h:mm a' }} }</span>
+                    <span class="sub">{{ size(o.file.size) }} · {{ o.who }}@if (o.at) { · <span [title]="stampFull(o.at)">{{ stamp(o.at) }}</span> }</span>
                   </span>
                   <hq-icon name="chevron" [size]="14" class="muted output-chev" />
                 </button>
@@ -393,7 +395,7 @@ const EVERYONE = '__huddle__';
                   }
                   <span class="output-text">
                     <span class="file-name">{{ o.file.name }}</span>
-                    <span class="sub">{{ size(o.file.size) }} · {{ o.who }}@if (o.at) { · {{ o.at | date:'MMM d, h:mm a' }} }</span>
+                    <span class="sub">{{ size(o.file.size) }} · {{ o.who }}@if (o.at) { · <span [title]="stampFull(o.at)">{{ stamp(o.at) }}</span> }</span>
                   </span>
                   <hq-icon name="download" [size]="14" class="muted output-dl" />
                 </a>
@@ -1094,6 +1096,27 @@ export class ChatPage implements OnInit, OnDestroy {
   dropping = signal(false);
 
   /** Activity that says something went wrong: shown in red so it stands out from routine steps. */
+  /** When a message was sent or arrived: the time today, the date and time before that.
+   *  SQLite hands back times without a zone; they are UTC, so read them as UTC. */
+  stamp(iso: string | null | undefined): string {
+    const d = asUtc(iso);
+    if (!d) return '';
+    const now = new Date();
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return time;
+    const y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return 'Yesterday ' + time;
+    const date = d.toLocaleDateString([], d.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+    return date + ', ' + time;
+  }
+
+  stampFull(iso: string | null | undefined): string {
+    const d = asUtc(iso);
+    return d ? d.toLocaleString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+                                      hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
+  }
+
   isProblem(m: Message) {
     return m.role === 'event' && PROBLEM_EVENTS.has(String(m.meta?.['kind'] ?? ''));
   }
@@ -1305,4 +1328,12 @@ export class ChatPage implements OnInit, OnDestroy {
   private scroll() {
     setTimeout(() => { const el = this.scroller()?.nativeElement; if (el) el.scrollTop = el.scrollHeight; });
   }
+}
+
+/** Parse a server time; one without a zone (SQLite) is UTC. */
+function asUtc(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const s = /([zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : iso + 'Z';
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
 }

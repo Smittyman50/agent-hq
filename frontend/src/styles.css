@@ -818,3 +818,8 @@ a.file { text-decoration: none; }
 .embedder details { display: block; margin: 0.4em 0; }
 .embedder pre.log { display: block; position: static; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-height: 14em; overflow: auto !important; font-size: 0.75em; white-space: pre-wrap; word-break: break-word; margin: 0.4em 0 0; }
 .embedder p code { word-break: break-all; }
+
+/* When each message was sent or arrived */
+.msg .who .stamp { font-size: 11px; color: var(--muted); font-weight: normal; margin-left: 2px; }
+.msg.event .who .stamp { color: var(--muted); }
+.msg.user .who.you { justify-content: flex-end; }
