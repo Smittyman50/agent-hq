@@ -200,7 +200,7 @@ def arg_tokens(args_text: str) -> set[str]:
             if t in _STOP:
                 continue
             # Identifiers, not words: something with a digit or a separator (pve1, vm-101,
-            # truenas.home.arpa, /mnt/tank), or a long name.
+            # nas.example.lan, /mnt/tank), or a long name.
             if (len(t) >= 4 and (re.search(r"\d", t) or re.search(r"[._:/@-]", t))) or len(t) >= 9:
                 out.add(t)
         for t in re.findall(r"\b\d{3,}\b", val[:4000]):  # VM and container IDs

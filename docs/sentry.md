@@ -110,7 +110,9 @@ account owns the tables, so it could change the findings; the signatures make th
 1. **Deploy this version.** Agent HQ creates the new tables on startup. The `sentry` service
    starts too and waits, answering `503` on `/healthz`, until you finish here.
 
-2. **Create its database role**, on the infra host (it prints nothing on success):
+2. **Create its database role.** Run `deploy/sentry/roles.sql` once, as the database's owner,
+   with a password of your choice. With the Postgres from `deploy/infra`, on the host that runs it
+   (it prints nothing on success):
 
    ```bash
    cd deploy/infra
@@ -119,18 +121,22 @@ account owns the tables, so it could change the findings; the signatures make th
      -v sentry_password="'$PW'" < ../sentry/roles.sql
    ```
 
+   With a Postgres of your own, run it with `psql` against Agent HQ's database the same way
+   (`-v sentry_password="'<password>'" -f deploy/sentry/roles.sql`), as the user that owns
+   Agent HQ's tables.
+
 3. **Make a Telegram bot for it** with [@BotFather](https://t.me/BotFather) (`/newbot`). Use a new
    bot, not Agent HQ's: the point is a channel Agent HQ can't touch. Send the new bot any message.
 
-4. **Fill in `deploy/sentry/sentry.env`** on shockwave (copy `sentry.env.example`; it's
-   git-ignored):
+4. **Fill in `deploy/sentry/sentry.env`** on the host that runs Agent HQ's compose stack (copy
+   `sentry.env.example`; it's git-ignored):
 
    ```bash
-   AHQ_SENTRY_DB_URL=postgresql://ahq_sentry:<password from step 2>@<infra host>:5432/agent_hq
+   AHQ_SENTRY_DB_URL=postgresql://ahq_sentry:<password from step 2>@<database host>:5432/agent_hq
    AHQ_SENTRY_TELEGRAM_TOKEN=<the bot's token>
    AHQ_SENTRY_TELEGRAM_CHAT=          # step 5
    AHQ_SENTRY_KEY=<openssl rand -hex 32>
-   AHQ_SENTRY_LINK=https://shockwave.home.arpa   # links in alerts
+   AHQ_SENTRY_LINK=https://agent-hq.example.lan   # your Agent HQ address, for links in alerts
    ```
 
 5. **Find your chat ID** and put it in `AHQ_SENTRY_TELEGRAM_CHAT`:
@@ -166,10 +172,10 @@ account owns the tables, so it could change the findings; the signatures make th
 8. **Watch the heartbeat** from outside Agent HQ (it's published on port 9810; set
    `AHQ_SENTRY_HTTP_BIND=127.0.0.1:9810` in `.env` to keep it local):
 
-   - **Prometheus:** scrape `http://shockwave:9810/metrics` and alert on
+   - **Prometheus:** scrape `http://<agent-hq-host>:9810/metrics` and alert on
      `up{job="agent-hq-sentry"} == 0 or sentry_up == 0 or time() - sentry_last_poll_timestamp_seconds > 300`.
      `sentry_findings_open{severity="critical"} > 0` is worth a second alert.
-   - **Zabbix:** an HTTP agent item on `http://shockwave:9810/healthz` (required status code 200),
+   - **Zabbix:** an HTTP agent item on `http://<agent-hq-host>:9810/healthz` (required status code 200),
      with a trigger on `nodata(5m)` or a non-200 status.
 
 ## Settings in sentry.env
@@ -179,7 +185,7 @@ account owns the tables, so it could change the findings; the signatures make th
 | `AHQ_SENTRY_DB_URL` | (required) | The `ahq_sentry` role's connection URL |
 | `AHQ_SENTRY_TELEGRAM_TOKEN`, `AHQ_SENTRY_TELEGRAM_CHAT` | | Its bot and your chat. Without them findings are kept but you aren't alerted |
 | `AHQ_SENTRY_KEY` | | Signs findings so changes to them show up (R2). Keep it out of `.env` |
-| `AHQ_SENTRY_LINK` | `AHQ_PUBLIC_URL` | Your Agent HQ address, for links in alerts |
+| `AHQ_SENTRY_LINK` | `AHQ_PUBLIC_URL` | Agent HQ's address as you open it in a browser, for links in alerts |
 | `AHQ_SENTRY_POLL_SECONDS` | 10 | How often it reads |
 | `AHQ_SENTRY_KEEP_DAYS` | 180 | Acknowledged findings older than this are deleted |
 | `AHQ_SENTRY_HTTP_PORT` | 9810 | `/healthz` and `/metrics` |
