@@ -19,7 +19,7 @@ Postgres, Valkey and Mosquitto run from `deploy/infra` in their own compose proj
 
 ```mermaid
 flowchart LR
-    subgraph default["default (internet, LAN)"]
+    subgraph defnet["default (internet, LAN)"]
         CADDY[caddy]
         DESK["agent desktops"]
     end
@@ -34,11 +34,11 @@ flowchart LR
     end
     HQ["hq + workers"]
     EG[egress]
-    HQ --- default
+    HQ --- defnet
     HQ --- wb
     HQ --- tools
     HQ --- dapi
-    EG --- default
+    EG --- defnet
     EG --- wb
     TS -- "tools-out" --> LAB["internet, LAN,<br/>lab systems"]
 ```
