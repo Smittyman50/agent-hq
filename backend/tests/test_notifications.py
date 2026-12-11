@@ -407,6 +407,9 @@ async def _paired_in_group(hq, tg, **body) -> dict:
     tg.push(tg.user_message(f"/start@hq_test_bot {code['code']}", chat_id=GROUP))
     await _until(lambda: _channel(ch["id"]).paired)
     assert _channel(ch["id"]).paired[0]["chat_id"] == str(GROUP)
+    # The reply goes out after the pairing is saved: wait for it, so a test that counts
+    # messages next doesn't take it for the answer to its own command.
+    await _until(lambda: [m for m in tg.sent() if "Paired with Agent HQ" in m["text"]])
     return ch
 
 
@@ -445,6 +448,7 @@ async def test_topics_give_each_agent_its_own_thread(hq, tg):
     # /new in the topic starts another conversation with Breaker.
     tg.push(tg.user_message("/new", chat_id=GROUP, topic=bt))
     await _until(lambda: _topics(ch["id"])["Breaker"]["thread_id"] != tid)
+    await _until(lambda: [m for m in tg.sent() if "New conversation with Breaker" in m["text"]])
     # Running /topics again makes nothing new.
     n = len(tg.sent())
     tg.push(tg.user_message("/topics", chat_id=GROUP))
