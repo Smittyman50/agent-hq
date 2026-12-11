@@ -1,10 +1,12 @@
 # An agent's workbench: a persistent Python environment, files and a shell, exposed as an
 # MCP server on :8770. One container per agent that needs one (workbench-1, workbench-2…).
+# Python, Go and Rust are installed; Node is there to check and run JavaScript.
 #
 # Everything the agent makes lives in /work (a volume): its files, its virtual environment
-# (/work/.venv, so installed packages persist) and its saved scripts (/work/scripts).
-# docker-compose.yml runs it as an unprivileged user, with a read-only root filesystem,
-# CPU and memory limits, and no network except PyPI through the egress proxy.
+# (/work/.venv, so installed packages persist), its saved scripts (/work/scripts) and the
+# Go and Rust caches (/work/.cache). Agent HQ runs it as an unprivileged user, with a
+# read-only root filesystem, CPU and memory limits, and no network except the default
+# egress rules (PyPI, crates.io and the Go module proxy) through the egress proxy.
 FROM python:3.13-slim
 
 # nodejs: to check and run the JavaScript of the web apps agents build (node --check).
@@ -13,6 +15,7 @@ FROM python:3.13-slim
 # them to render with, and command-line tools (rsvg-convert for SVG to PDF/PNG, the
 # poppler utilities to inspect, split and rasterise PDFs). The Python packages themselves
 # are installed by the agent with pip_install, into /work/.venv.
+# build-essential also gives Rust its linker (cc) and Go its C compiler for cgo.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential git curl jq ca-certificates nodejs \
       libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgdk-pixbuf-2.0-0 \
@@ -23,9 +26,38 @@ RUN apt-get update \
  && useradd --create-home --uid 1000 agent \
  && mkdir -p /work && chown agent:agent /work
 
+# Go, from go.dev, checked against its published SHA-256. To update, bump GO_VERSION
+# (or pass --build-arg GO_VERSION=1.x.y when building the images).
+ARG GO_VERSION=1.26.7
+RUN arch="$(dpkg --print-architecture)" \
+ && case "$arch" in amd64|arm64) ;; *) echo "no Go download for $arch" >&2; exit 1 ;; esac \
+ && tarball="go${GO_VERSION}.linux-${arch}.tar.gz" \
+ && curl -fsSLo "/tmp/$tarball" "https://dl.google.com/go/$tarball" \
+ && echo "$(curl -fsSL "https://dl.google.com/go/$tarball.sha256")  /tmp/$tarball" | sha256sum -c - \
+ && tar -C /usr/local -xzf "/tmp/$tarball" \
+ && rm "/tmp/$tarball" \
+ && /usr/local/go/bin/go version
+
+# Rust: the stable toolchain through rustup (minimal profile, plus rustfmt and clippy).
+# The toolchain stays in the image (/usr/local/rustup, /usr/local/cargo/bin), read-only at
+# run time; downloaded crates and build caches go under /work (workbench_mcp.py sets
+# CARGO_HOME, GOPATH, GOMODCACHE and GOCACHE there).
+ENV RUSTUP_HOME=/usr/local/rustup
+RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
+ && CARGO_HOME=/usr/local/cargo sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+      --default-toolchain stable --component rustfmt,clippy \
+ && rm /tmp/rustup-init.sh \
+ && chmod -R a+rX /usr/local/rustup /usr/local/cargo \
+ && /usr/local/cargo/bin/rustc --version && /usr/local/cargo/bin/cargo --version
+
 COPY workbench_mcp.py /opt/workbench/workbench_mcp.py
 USER agent
 WORKDIR /work
-ENV WORKBENCH_DIR=/work PIP_DISABLE_PIP_VERSION_CHECK=1
+# GOTOOLCHAIN=local: never download another Go toolchain because a go.mod asks for one.
+# GOFLAGS=-modcacherw: a module cache that can be cleaned up without chmod.
+# CARGO_BUILD_JOBS=2: as many compile jobs as the container has CPUs.
+ENV WORKBENCH_DIR=/work PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PATH=/usr/local/cargo/bin:/usr/local/go/bin:$PATH \
+    GOTOOLCHAIN=local GOFLAGS=-modcacherw CARGO_BUILD_JOBS=2 CARGO_TERM_COLOR=never
 EXPOSE 8770
 CMD ["python", "/opt/workbench/workbench_mcp.py"]

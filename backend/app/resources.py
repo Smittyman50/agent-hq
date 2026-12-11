@@ -855,7 +855,15 @@ async def lease_holder(r, res_id: str) -> dict | None:
 EGRESS_KEY = "ahq:egress:config"         # read by the egress proxy every few seconds
 EGRESS_BLOCKED = "ahq:egress:blocked"    # what it refused (a stream)
 EGRESS_SETTING = "egress"                # SystemSetting: {"defaults": [...]}
-DEFAULT_EGRESS = ["pypi.org:443", "files.pythonhosted.org:443"]
+# PyPI for pip_install; crates.io (sparse index and downloads) for cargo; the Go module
+# proxy and checksum database for go get. Keep in step with DEFAULT_RULES in
+# deploy/egress/egress_proxy.py.
+DEFAULT_EGRESS = ["pypi.org:443", "files.pythonhosted.org:443",
+                  "index.crates.io:443", "static.crates.io:443",
+                  "proxy.golang.org:443", "sum.golang.org:443"]
+# The built-in defaults before Go and Rust came (2026-12-10). A saved list was based on
+# these, so the rules added since are offered to it once (see egress_defaults).
+_EGRESS_KNOWN_BEFORE = ["pypi.org:443", "files.pythonhosted.org:443"]
 _LABEL = re.compile(r"^[a-z0-9-]{1,63}$")
 
 
@@ -898,7 +906,15 @@ def egress_defaults(s: Session) -> list[str]:
     from .models import SystemSetting
 
     row = s.get(SystemSetting, EGRESS_SETTING)
-    return list((row.value or {}).get("defaults", DEFAULT_EGRESS)) if row else list(DEFAULT_EGRESS)
+    value = (row.value or {}) if row else {}
+    if "defaults" not in value:
+        return list(DEFAULT_EGRESS)
+    # Defaults saved in the UI are kept as saved, plus any built-in rule added to Agent HQ
+    # since they were saved (the registries Go and Rust need, say). A built-in rule the user
+    # removed was in the list they saw, so it stays removed.
+    saved = list(value["defaults"])
+    known = value.get("known", _EGRESS_KNOWN_BEFORE)
+    return saved + [r for r in DEFAULT_EGRESS if r not in known and r not in saved]
 
 
 def set_egress_defaults(s: Session, rules: list[str]) -> list[str]:
@@ -906,7 +922,9 @@ def set_egress_defaults(s: Session, rules: list[str]) -> list[str]:
 
     rules = check_rules(rules)
     row = s.get(SystemSetting, EGRESS_SETTING) or SystemSetting(key=EGRESS_SETTING)
-    row.value = {**(row.value or {}), "defaults": rules}
+    # "known": the built-in rules this list was saved alongside, so a built-in rule left out
+    # of it was removed on purpose and isn't added back.
+    row.value = {**(row.value or {}), "defaults": rules, "known": list(DEFAULT_EGRESS)}
     s.add(row)
     return rules
 

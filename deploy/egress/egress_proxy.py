@@ -4,7 +4,8 @@ Each workbench sends its traffic here (HTTPS_PROXY / HTTP_PROXY) and signs in wi
 own name and token (http://workbench-2:<token>@egress:8888). A request goes through when
 one of its rules allows the host and port:
 
-* the default rules, which every workbench gets (PyPI, out of the box), plus
+* the default rules, which every workbench gets (PyPI, crates.io and the Go module
+  proxy, out of the box), plus
 * the workbench's own rules, set on its page under Settings -> Desktops & workbenches.
 * A workbench with "Internet and LAN access" ticked is let through to anything.
 
@@ -46,7 +47,11 @@ log = logging.getLogger("egress")
 
 CONFIG_KEY = "ahq:egress:config"
 BLOCKED_STREAM = "ahq:egress:blocked"
-DEFAULT_RULES = ["pypi.org:443", "files.pythonhosted.org:443"]
+# Used until Agent HQ publishes its own; keep in step with DEFAULT_EGRESS in
+# backend/app/resources.py.
+DEFAULT_RULES = ["pypi.org:443", "files.pythonhosted.org:443",
+                 "index.crates.io:443", "static.crates.io:443",
+                 "proxy.golang.org:443", "sum.golang.org:443"]
 DEFAULT_PORTS = frozenset({80, 443})
 HEAD_LIMIT = 64 * 1024
 DROP_HEADERS = {"proxy-authorization", "proxy-connection", "connection", "keep-alive"}

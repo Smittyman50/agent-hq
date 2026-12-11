@@ -345,7 +345,8 @@ async def test_workbench_signs_in_to_the_egress_proxy_with_its_own_rules(hq, doc
     assert f"http_proxy={proxy}" in env and f"https_proxy={proxy}" in env
     token = proxy.split(":")[2].split("@")[0]
     cfg = await _egress(hq)
-    assert cfg["defaults"] == ["pypi.org:443", "files.pythonhosted.org:443"]
+    assert cfg["defaults"] == ["pypi.org:443", "files.pythonhosted.org:443", "index.crates.io:443",
+                               "static.crates.io:443", "proxy.golang.org:443", "sum.golang.org:443"]
     assert cfg["workbenches"]["workbench-1"] == {"token_sha256": hashlib.sha256(token.encode()).hexdigest(),
                                                  "rules": [], "open": False}
 
@@ -370,6 +371,23 @@ async def test_workbench_signs_in_to_the_egress_proxy_with_its_own_rules(hq, doc
 
     await hq.http.delete(f"/api/resources/{res['id']}")
     assert (await _egress(hq))["workbenches"] == {}
+
+
+async def test_saved_egress_defaults_get_new_built_in_rules_once(hq, docker):
+    # Defaults saved before Go and Rust were added (no "known" list) gain the crates.io and
+    # Go proxy rules; a built-in rule the user removed after that stays removed.
+    from app.models import SystemSetting
+
+    with db.session() as s:
+        s.add(SystemSetting(key=resources.EGRESS_SETTING,
+                            value={"defaults": ["pypi.org:443", "files.pythonhosted.org:443", "deb.debian.org"]}))
+        s.commit()
+    got = (await hq.http.get("/api/resources")).json()["egress_defaults"]
+    assert got == ["pypi.org:443", "files.pythonhosted.org:443", "deb.debian.org", "index.crates.io:443",
+                   "static.crates.io:443", "proxy.golang.org:443", "sum.golang.org:443"]
+    kept = [r for r in got if "golang" not in r]
+    assert (await hq.http.put("/api/resources/network", json={"defaults": kept})).status_code == 200
+    assert (await hq.http.get("/api/resources")).json()["egress_defaults"] == kept
 
 
 async def test_egress_defaults_and_blocked_requests(hq, docker):

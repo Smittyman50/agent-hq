@@ -4,11 +4,13 @@ Runs in a `workbench-N` container (see the Dockerfile) at http://workbench-N:877
 Register that URL in Agent HQ (Settings → Tools) and tick it on the agent that owns it.
 
 Everything lives in /work, a persistent volume: files the agent writes, the virtual
-environment at /work/.venv (packages from pip_install survive restarts), and saved
-scripts in /work/scripts that the agent can run again later by name.
+environment at /work/.venv (packages from pip_install survive restarts), saved
+scripts in /work/scripts that the agent can run again later by name, and the Go and
+Rust caches in /work/.cache (crates, modules and build output, shared by every chat).
 
 The container is the sandbox: it runs as an unprivileged user with a read-only root
-filesystem and, by default, no network access except PyPI through the egress proxy.
+filesystem and, by default, no network access except PyPI, crates.io and the Go module
+proxy through the egress proxy.
 Tools that run code declare that they should be approved first ("agent_hq/approval":
 "ask" in their MCP metadata); you can change that per tool in Agent HQ.
 """
@@ -30,6 +32,7 @@ from fastmcp import FastMCP
 WORK = Path(os.environ.get("WORKBENCH_DIR", "/work")).resolve()
 VENV = WORK / ".venv"
 SCRIPTS = WORK / "scripts"
+CACHE = WORK / ".cache"   # Cargo's crates and Go's modules and build cache, shared by every chat
 MAX_OUTPUT = int(os.environ.get("WORKBENCH_MAX_OUTPUT", "20000"))
 DEFAULT_TIMEOUT = int(os.environ.get("WORKBENCH_TIMEOUT", "120"))
 MAX_TIMEOUT = int(os.environ.get("WORKBENCH_MAX_TIMEOUT", "1800"))
@@ -45,7 +48,7 @@ ASK = {"agent_hq/approval": "ask"}
 ALLOW = {"agent_hq/approval": "allow"}
 
 mcp = FastMCP("workbench", instructions=(
-    "Your own Linux workbench with a persistent Python environment. Each chat has its own "
+    "Your own Linux workbench with a persistent Python environment, plus Go and Rust. Each chat has its own "
     "workspace folder, empty when the chat starts. It is the current directory for run_python "
     "and run_shell (also in $WORKSPACE), and relative paths in every tool go there: keep your "
     "project in it and use relative paths (app/main.py). /work itself is not your workspace: it "
@@ -65,7 +68,14 @@ mcp = FastMCP("workbench", instructions=(
     "For PDFs, the Cairo, Pango and GDK-Pixbuf libraries and fonts are installed, so "
     "pip_install weasyprint, cairosvg, reportlab or fpdf2 work; rsvg-convert turns SVG into "
     "PDF or PNG, and pdftotext, pdfinfo, pdftoppm and pdfunite come from poppler. "
-    "There is no internet access unless the user has turned it on; PyPI works for installs."))
+    "Go (go) and Rust (cargo, rustc, rustfmt, clippy) are installed: start a project with "
+    "go mod init or cargo new in run_shell, add dependencies with add_dependency, and build, "
+    "test and run with go build/test/run or cargo build/test/run in run_shell. Downloaded "
+    "crates and modules and the build caches are shared by every chat, so they download once. "
+    "A first build that compiles many crates can take minutes: pass run_shell a longer "
+    "timeout (600) for it. "
+    "There is no internet access unless the user has turned it on; PyPI, crates.io and the "
+    "Go module proxy work for installs."))
 
 
 def _chat() -> str | None:
@@ -128,6 +138,11 @@ def _env() -> dict[str, str]:
     env = dict(os.environ)
     env.update(HOME=str(_root()), WORKSPACE=str(_root()), VIRTUAL_ENV=str(VENV), PYTHONUNBUFFERED="1",
                PATH=f"{VENV / 'bin'}:{env.get('PATH', '/usr/bin:/bin')}")
+    # HOME is the chat's folder, so Cargo and Go would otherwise keep a cache per chat and
+    # download every crate and module again in each one. Like the venv, the caches are
+    # shared across chats, under /work (the image's root filesystem is read-only).
+    env.update(CARGO_HOME=str(CACHE / "cargo"), GOPATH=str(CACHE / "go"),
+               GOMODCACHE=str(CACHE / "go" / "pkg" / "mod"), GOCACHE=str(CACHE / "go-build"))
     return env
 
 
@@ -139,11 +154,11 @@ def _clip(text: str) -> str:
 
 
 async def _run(argv: list[str], timeout: int, stdin: str | None = None,
-               extra_env: dict[str, str] | None = None) -> dict:
+               extra_env: dict[str, str] | None = None, cwd: Path | None = None) -> dict:
     timeout = max(1, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
     started = time.monotonic()
     proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=_root(), env={**_env(), **(extra_env or {})}, start_new_session=True,
+        *argv, cwd=cwd or _root(), env={**_env(), **(extra_env or {})}, start_new_session=True,
         stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     timed_out = False
@@ -187,7 +202,8 @@ async def run_shell(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Run a bash command in your workspace (the venv is on PATH: python, pytest and
     pip-installed tools run by name) and return its output.
 
-    Keep it to short commands (ls, grep, wc, git, pytest, running a script you wrote). To
+    Keep it to short commands (ls, grep, wc, git, pytest, cargo build/test, go test, running
+    a script you wrote). To
     read a file or part of one, use read_file with start_line and end_line instead of cat,
     sed -n or head: no approval needed, and the lines come numbered for edit_file. Never put
     code or file contents in the command (heredocs such as cat > f <<EOF or python - <<EOF,
@@ -210,10 +226,57 @@ async def pip_install(packages: list[str], upgrade: bool = False) -> dict:
     return await _run(argv + (["--upgrade"] if upgrade else []) + packages, 600)
 
 
+# A crate (serde, serde@1.0, tokio@^1) or a Go module (github.com/spf13/cobra@v1.8.0,
+# golang.org/x/sync@latest): no spaces, and never starting with "-", so it can't be a flag.
+_DEP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-/@+~^=<>*]{0,199}$")
+_DEP_LANGS = {"rust": "Cargo.toml", "go": "go.mod"}
+
+
+@mcp.tool(meta=ASK)
+async def add_dependency(language: str, packages: list[str], project: str = ".",
+                         dev: bool = False, features: list[str] | None = None) -> dict:
+    """Add Rust crates or Go modules to a project in your workbench (they are downloaded
+    into the shared cache, so they persist across chats).
+
+    language is "rust" (runs cargo add in the folder with Cargo.toml) or "go" (runs go get
+    in the folder with go.mod). project is that folder, relative to your workspace. Pin a
+    version with @: serde@1.0, github.com/spf13/cobra@v1.8.0. For Rust, dev=True adds them
+    as dev-dependencies and features turns on crate features (["derive"], or
+    ["serde/derive"] when adding several crates). Create the project first with
+    cargo new or go mod init in run_shell.
+    """
+    language = (language or "").strip().lower()
+    if language not in _DEP_LANGS:
+        raise ValueError(f"language must be rust or go, not {language!r}")
+    features = features or []
+    bad = [p for p in [*packages, *features] if not _DEP_RE.match(p)]
+    if bad or not packages:
+        raise ValueError(f"not package names: {bad or packages}")
+    if language == "go" and (dev or features):
+        raise ValueError("dev and features are for Rust; Go has neither")
+    folder = _path(project)
+    manifest = _DEP_LANGS[language]
+    if not (folder / manifest).is_file():
+        raise ValueError(f"no {manifest} in {_rel(folder)}: create the project first "
+                         f"({'cargo new <name>' if language == 'rust' else 'go mod init <module>'} "
+                         "in run_shell), or pass project as the folder that has it")
+    if language == "rust":
+        argv = ["cargo", "add", *(["--dev"] if dev else []),
+                *(["--features", ",".join(features)] if features else []), *packages]
+    else:
+        argv = ["go", "get", *packages]
+    return await _run(argv, 600, cwd=folder)
+
+
 READ_MAX = int(os.environ.get("WORKBENCH_READ_MAX", "24000"))
 _DEFINITION = re.compile(
     r"^\s*(?:async\s+def|def|class|function|export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)"
-    r"|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\(|function)|@(?:app|router)\.|#{1,3}\s|<(?:section|div)\s+id=)")
+    r"|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\(|function)|@(?:app|router)\.|#{1,3}\s|<(?:section|div)\s+id="
+    # Rust: fn, struct, enum, trait, impl, mod, macro_rules! (pub, pub(crate), async, unsafe…)
+    r"|(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+\"\w+\")\s+)*fn\s"
+    r"|(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|union|mod)\s+\w|(?:unsafe\s+)?impl\b|macro_rules!"
+    # Go: func, and type declarations
+    r"|func\s|type\s+\w+\s+(?:struct|interface|func|\w))")
 OUTLINE_MAX = 80
 
 

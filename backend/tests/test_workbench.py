@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -83,6 +84,7 @@ async def test_code_tools_ask_for_approval_by_default(wb):
     async with Client(wb.mcp) as c:
         tools = {t.name: (t.meta or {}).get("agent_hq/approval") for t in await c.list_tools()}
     assert tools["run_python"] == tools["run_shell"] == tools["pip_install"] == tools["run_script"] == "ask"
+    assert tools["add_dependency"] == "ask"
     assert tools["read_file"] == tools["write_file"] == tools["edit_file"] == tools["list_files"] == "allow"
 
 
@@ -123,3 +125,90 @@ async def test_every_tool_reads_a_path_the_same_way(wb, monkeypatch):
         wb.list_files("nope")
     with pytest.raises(ValueError, match="outside the workbench"):
         wb.read_file("/etc/passwd")
+
+
+async def test_go_and_rust_caches_are_shared_by_every_chat(wb, monkeypatch):
+    # HOME is the chat's folder, so without these Cargo and Go would keep a cache per chat
+    # and download every crate and module again in each one.
+    cache = wb.WORK / ".cache"
+    want = [str(cache / "cargo"), str(cache / "go"), str(cache / "go" / "pkg" / "mod"), str(cache / "go-build")]
+    for chat in ("c1", "c2"):
+        monkeypatch.setattr(wb, "_chat", lambda chat=chat: chat)
+        r = await wb.run_shell("echo $CARGO_HOME; echo $GOPATH; echo $GOMODCACHE; echo $GOCACHE; echo $HOME")
+        assert r["stdout"].split() == [*want, str(wb.WORK / "chats" / chat)]
+
+
+async def test_add_dependency_checks_its_arguments(wb, monkeypatch):
+    monkeypatch.setattr(wb, "_chat", lambda: "deps")
+    with pytest.raises(ValueError, match="rust or go"):
+        await wb.add_dependency("python", ["requests"])
+    for bad in (["serde; rm -rf /"], ["--locked"], ["a b"], []):
+        with pytest.raises(ValueError, match="not package names"):
+            await wb.add_dependency("rust", bad)
+    with pytest.raises(ValueError, match="not package names"):
+        await wb.add_dependency("rust", ["serde"], features=["--offline"])
+    with pytest.raises(ValueError, match="for Rust"):
+        await wb.add_dependency("go", ["golang.org/x/sync"], dev=True)
+    with pytest.raises(ValueError, match="no Cargo.toml in app"):
+        await wb.add_dependency("rust", ["serde"], project="app")
+    with pytest.raises(ValueError, match="no go.mod"):
+        await wb.add_dependency("go", ["golang.org/x/sync"])
+
+
+async def test_add_dependency_runs_cargo_add_or_go_get_in_the_project(wb, monkeypatch):
+    monkeypatch.setattr(wb, "_chat", lambda: "deps2")
+    ws = wb.WORK / "chats" / "deps2"
+    wb.write_file("crab/Cargo.toml", "[package]\nname = 'crab'\n")
+    wb.write_file("gopher/go.mod", "module example.com/gopher\n")
+    calls = []
+
+    async def fake_run(argv, timeout, stdin=None, extra_env=None, cwd=None):
+        calls.append((argv, cwd))
+        return {"exit_code": 0}
+
+    monkeypatch.setattr(wb, "_run", fake_run)
+    await wb.add_dependency("Rust", ["serde@1.0", "tokio"], project="crab", features=["serde/derive"])
+    await wb.add_dependency("rust", ["proptest"], project="crab", dev=True)
+    await wb.add_dependency("go", ["github.com/spf13/cobra@v1.8.0"], project="gopher")
+    assert calls == [
+        (["cargo", "add", "--features", "serde/derive", "serde@1.0", "tokio"], ws / "crab"),
+        (["cargo", "add", "--dev", "proptest"], ws / "crab"),
+        (["go", "get", "github.com/spf13/cobra@v1.8.0"], ws / "gopher"),
+    ]
+
+
+def test_the_outline_finds_rust_and_go_definitions(wb):
+    rust = ["use std::fmt;", "pub struct Point {", "    x: i32,", "}", "impl fmt::Display for Point {",
+            "    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {", "pub(crate) async fn load() {}",
+            "enum Shape { Circle }", "trait Area {}", "macro_rules! square {", "let x = 5;", "type Id = u64;"]
+    found = wb._outline(rust)
+    for n in (2, 5, 6, 7, 8, 9, 10):
+        assert f"{n:>5}  " in found, (n, found)
+    for n in (1, 3, 11):
+        assert f"{n:>5}  " not in found, (n, found)
+    go = ["package main", "import \"fmt\"", "type Server struct {", "type Handler interface {",
+          "func main() {", "func (s *Server) Run() error {", "    fmt.Println(1)", "type ("]
+    found = wb._outline(go)
+    for n in (3, 4, 5, 6):
+        assert f"{n:>5}  " in found, (n, found)
+    for n in (1, 2, 7):
+        assert f"{n:>5}  " not in found, (n, found)
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="Go isn't installed here (it is in the workbench image)")
+async def test_go_builds_and_runs(wb, monkeypatch):
+    monkeypatch.setattr(wb, "_chat", lambda: "gobuild")
+    wb.write_file("hello/go.mod", "module example.com/hello\n\ngo 1.22\n")
+    wb.write_file("hello/main.go", 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("hi from go") }\n')
+    r = await wb.run_shell("cd hello && go run .", timeout=300)
+    assert r["exit_code"] == 0, r
+    assert r["stdout"].strip() == "hi from go"
+    assert (wb.WORK / ".cache" / "go-build").is_dir()
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="Rust isn't installed here (it is in the workbench image)")
+async def test_rust_builds_and_runs(wb, monkeypatch):
+    monkeypatch.setattr(wb, "_chat", lambda: "rustbuild")
+    r = await wb.run_shell("cargo new --vcs none hello && cd hello && cargo run --quiet", timeout=600)
+    assert r["exit_code"] == 0, r
+    assert r["stdout"].strip() == "Hello, world!"

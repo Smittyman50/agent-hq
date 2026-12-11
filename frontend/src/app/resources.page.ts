@@ -81,7 +81,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         <p class="hint inline-hint">
           @if (n.kind === 'desktop') { A webtop desktop with Chromium. Agents get its screen tools and its browser
             (Playwright) tools, plus <code>ask_user_to_take_over</code>. They need a vision model. }
-          @else { Its own Python venv, files and shell. Network: PyPI only (through the egress proxy) unless you allow more. }
+          @else { Its own Python venv, Go and Rust, files and shell. Network: PyPI, crates.io and the Go module proxy only (through the egress proxy) unless you allow more. }
         </p>
         <label>Description <small>optional, e.g. what it's logged in to</small><input name="desc" [(ngModel)]="n.description"></label>
         <label>Scope
