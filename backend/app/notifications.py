@@ -340,6 +340,23 @@ def set_topic(channel_id: str, chat_id: str, topic_id: str, agent_id: str | None
         s.commit()
 
 
+TOPIC_GAP = 0.5      # seconds between topics made by /topics
+TOPIC_TRIES = 3      # a topic that fails to be made (unreachable, rate limit) is tried this often
+TOPIC_RETRY = 2.0    # seconds before the next try (Telegram's retry_after when it gives one)
+
+
+async def _with_retries(make):
+    """Retry what's worth retrying: Telegram unreachable, or asking us to slow down (429)."""
+    for attempt in range(TOPIC_TRIES):
+        try:
+            return await make()
+        except ChannelError as e:
+            code = getattr(e, "code", None)
+            if attempt == TOPIC_TRIES - 1 or not (code is None or code == 429 or code >= 500):
+                raise
+            await asyncio.sleep(min(getattr(e, "retry_after", None) or TOPIC_RETRY * (attempt + 1), 30))
+
+
 def _agent_named(name: str) -> AgentDef | None:
     with db.session() as s:
         for a in s.exec(select(AgentDef).where(AgentDef.enabled == True)).all():  # noqa: E712
@@ -749,18 +766,28 @@ class Inbox:
         if not todo:
             return "Every agent already has a topic here."
         made: list[str] = []
+        failed: list[tuple[str, ChannelError]] = []
         drv = driver_for(ch)
-        for a in todo:
+        for i, a in enumerate(todo):
+            if i:
+                await asyncio.sleep(TOPIC_GAP)  # Telegram rate-limits making topics in a burst
             try:
-                topic_id = await drv.create_topic(sender.chat_id, a.name)
+                topic_id = await _with_retries(lambda name=a.name: drv.create_topic(sender.chat_id, name))
             except ChannelError as e:
-                done = f" Made: {', '.join(made)}." if made else ""
-                return (f"Couldn't make a topic for {a.name}: {e}.{done} Turn on Topics for this group "
-                        "and make the bot an admin that can manage topics, then try again.")
+                failed.append((a.name, e))
+                continue
             set_topic(ch.id, sender.chat_id, topic_id, a.id, a.name)
             made.append(a.name)
-        _log_in(ch.id, "topic", sender, "made topics for " + ", ".join(made))
-        return f"Made a topic for {', '.join(made)}. Write in one to talk to that agent."
+        if made:
+            _log_in(ch.id, "topic", sender, "made topics for " + ", ".join(made))
+        out = [f"Made a topic for {', '.join(made)}. Write in one to talk to that agent."] if made else []
+        if failed:
+            out.append("Couldn't make a topic for " + "; ".join(f"{n} ({e})" for n, e in failed) + ".")
+            if any(getattr(e, "code", None) in (400, 403) for _, e in failed):
+                out.append("Check that Topics is on for this group and the bot is an admin that can "
+                           "manage topics.")
+            out.append("Send /topics again to try those once more: agents with a topic are skipped.")
+        return " ".join(out)
 
     def new_topic_chat(self, ch: NotificationChannel, topic: dict[str, Any]) -> str:
         name = _agent_name(topic["agent_id"]) or "agent"

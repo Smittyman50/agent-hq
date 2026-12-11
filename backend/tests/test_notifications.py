@@ -506,3 +506,36 @@ async def test_removing_topics_from_the_ui_and_by_deleting_the_agent(hq, tg):
     await hq.http.put(f"/api/agents/{breaker['id']}", json={**breaker, "enabled": False})
     assert (await hq.http.delete(f"/api/agents/{breaker['id']}/permanent")).status_code == 204
     assert not _channel(ch["id"]).topics
+
+
+async def test_topics_retries_and_carries_on_past_a_failure(hq, tg, monkeypatch):
+    monkeypatch.setattr(notifications, "TOPIC_GAP", 0)
+    monkeypatch.setattr(notifications, "TOPIC_RETRY", 0.05)
+    for name in ("Alpha", "Bravo", "Charlie", "Delta"):
+        await hq.agent(name=name, model="fake:echo")
+    ch = await _paired_in_group(hq, tg)
+    slow = {"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 1",
+            "parameters": {"retry_after": 0}}
+    tg.topic_errors = {
+        "Bravo": [slow, slow],  # rate-limited twice, made on the third try
+        "Charlie": [{"ok": False, "error_code": 500, "description": "Internal Server Error"}] * 3,
+    }
+    n = len(tg.sent())
+    tg.push(tg.user_message("/topics", chat_id=GROUP))
+    text = (await tg.wait_sent(n + 1))[-1]["text"]
+    assert "Made a topic for Alpha, Bravo, Delta" in text
+    assert "Couldn't make a topic for Charlie (Internal Server Error)" in text
+    assert "Send /topics again" in text and "admin" not in text  # not a permissions problem
+    assert set(_topics(ch["id"])) == {"Alpha", "Bravo", "Delta"}
+    # Again: only Charlie is tried.
+    n = len(tg.sent())
+    tg.push(tg.user_message("/topics", chat_id=GROUP))
+    assert (await tg.wait_sent(n + 1))[-1]["text"].startswith("Made a topic for Charlie.")
+    # A refusal (no Topics, not an admin) isn't retried and says what to check.
+    await hq.agent(name="Echo", model="fake:echo")
+    tg.topic_errors = {"Echo": [{"ok": False, "error_code": 400, "description": "Bad Request: the chat is not a forum"}]}
+    n = len(tg.sent())
+    tg.push(tg.user_message("/topics", chat_id=GROUP))
+    text = (await tg.wait_sent(n + 1))[-1]["text"]
+    assert "the chat is not a forum" in text and "bot is an admin" in text
+    assert len([c for c in tg.sent("createForumTopic") if c["name"] == "Echo"]) == 1

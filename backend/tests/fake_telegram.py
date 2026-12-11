@@ -26,6 +26,8 @@ class FakeTelegram:
         self.polls = 0
         self.next_topic = 500
         self.gone_topics: set[int] = set()  # sendMessage there answers "thread not found"
+        # createForumTopic for these names fails: {name: [error, ...]} answered in turn
+        self.topic_errors: dict[str, list[dict[str, Any]]] = {}
         self.app = FastAPI()
         self.app.post("/bot{token}/{method}")(self._handle)
         self.port = 0
@@ -99,6 +101,8 @@ class FakeTelegram:
             self.calls.append((method, params))
             if method == "getMe":
                 return {"ok": True, "result": BOT}
+            if method == "createForumTopic" and self.topic_errors.get(params.get("name")):
+                return self.topic_errors[params["name"]].pop(0)
             if method == "createForumTopic":
                 tid = self.next_topic
                 self.next_topic += 1
