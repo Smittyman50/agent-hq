@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import attachments, huddles, nextactions, scratchpad
+from .. import attachments, huddles, nextactions, scratchpad, titles
 from ..config import settings
 from ..db import get_session
 from ..models import AgentDef, Job, Message, Role, Thread
@@ -51,7 +51,7 @@ def create_thread(body: ThreadIn, s: Session = Depends(get_session)):
     agent = s.get(AgentDef, body.agent_id)
     if not agent or not agent.enabled:
         raise HTTPException(404, "agent not found")
-    t = Thread(agent_id=agent.id, title=body.title or f"Chat with {agent.name}")
+    t = Thread(agent_id=agent.id, title=body.title or titles.default_title(agent.name))
     s.add(t)
     s.commit()
     s.refresh(t)

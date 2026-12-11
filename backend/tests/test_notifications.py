@@ -543,3 +543,33 @@ async def test_topics_retries_and_carries_on_past_a_failure(hq, tg, monkeypatch)
     text = (await tg.wait_sent(n + 1))[-1]["text"]
     assert "the chat is not a forum" in text and "bot is an admin" in text
     assert len([c for c in tg.sent("createForumTopic") if c["name"] == "Echo"]) == 1
+
+
+async def test_chats_from_a_channel_are_named_like_any_other(hq, tg):
+    from app import titles
+
+    duke = await hq.agent(name="Duke", model="fake:echo")
+    breaker = await hq.agent(name="Breaker", model="fake:echo")
+    ch = await _paired_in_group(hq, tg, default_agent_id=duke["id"])
+    tg.push(tg.user_message("/agent Breaker", chat_id=GROUP, topic=31))
+    await _until(lambda: _channel(ch["id"]).topics)
+    tg.push(tg.user_message("check the core switch uplinks please", chat_id=GROUP))
+    tg.push(tg.user_message("look at the APs on floor two", chat_id=GROUP, topic=31))
+    await _until(lambda: _channel(ch["id"]).chat_thread_id and _topics(ch["id"])["Breaker"]["thread_id"])
+    with db.session() as s:
+        general = s.get(Thread, _channel(ch["id"]).chat_thread_id)
+        topic = s.get(Thread, _topics(ch["id"])["Breaker"]["thread_id"])
+        # The default name, so the namer names them from what they're about.
+        assert general.title == "Chat with Duke" and titles.needs_title(general)
+        assert topic.title == "Chat with Breaker" and titles.needs_title(topic)
+        # Chats from before this change get the default name back at start-up.
+        old = Thread(agent_id=breaker["id"], title="HQ group: Breaker")
+        mine = Thread(agent_id=breaker["id"], title="HQ group: switches")  # a name you gave it
+        s.add(old)
+        s.add(mine)
+        s.commit()
+        old_id, mine_id = old.id, mine.id
+    assert titles.reset_channel_titles() == 1
+    with db.session() as s:
+        assert s.get(Thread, old_id).title == "Chat with Breaker"
+        assert s.get(Thread, mine_id).title == "HQ group: switches"

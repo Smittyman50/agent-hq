@@ -35,7 +35,7 @@ from typing import Any
 from pydantic_ai import FunctionToolset, RunContext
 from sqlmodel import select
 
-from . import db
+from . import db, titles
 from .channels import CHAT_KINDS, ChannelError, address, driver_for
 from .config import settings
 from .models import (
@@ -792,7 +792,7 @@ class Inbox:
     def new_topic_chat(self, ch: NotificationChannel, topic: dict[str, Any]) -> str:
         name = _agent_name(topic["agent_id"]) or "agent"
         with db.session() as s:
-            t = Thread(agent_id=topic["agent_id"], title=f"{ch.name}: {name}")
+            t = Thread(agent_id=topic["agent_id"], title=titles.default_title(name))
             s.add(t)
             s.commit()
             s.refresh(t)
@@ -803,7 +803,7 @@ class Inbox:
     def new_chat(self, ch: NotificationChannel) -> str:
         name = _agent_name(ch.default_agent_id) or "agent"
         with db.session() as s:
-            t = Thread(agent_id=ch.default_agent_id, title=f"{ch.name}: {name}")
+            t = Thread(agent_id=ch.default_agent_id, title=titles.default_title(name))
             s.add(t)
             s.commit()
             s.refresh(t)

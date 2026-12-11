@@ -1,6 +1,6 @@
 """Short titles for conversations, so the sidebar says what each chat is about.
 
-A chat started from the UI is called "Chat with <agent>" until you give the agent something
+A chat started from the UI or a chat channel is called "Chat with <agent>" until you give the agent something
 to work on: as each turn starts, the summary model (Settings → Conversations, if you picked
 one) or the agent's own model reads what you've said so far and names the chat in a few
 words, alongside the work rather than after it. A greeting or small talk leaves the default
@@ -36,6 +36,12 @@ MIN_FALLBACK_WORDS = 4
 
 _tasks: set[asyncio.Task] = set()
 _naming: set[str] = set()  # chats being named now: one namer per chat at a time
+
+
+def default_title(agent_name: str) -> str:
+    """What a new chat is called until it's named: the same wherever it started (the web UI,
+    Telegram, Discord), so every chat gets a title that says what it's about."""
+    return f"Chat with {agent_name}"
 
 
 def needs_title(t: Thread) -> bool:
@@ -173,9 +179,35 @@ def title_soon(thread_id: str, broker=None, early: bool = False) -> None:
     task.add_done_callback(_tasks.discard)
 
 
+def reset_channel_titles() -> int:
+    """Chats a chat channel started used to be called "<channel>: <agent>", which isn't a
+    name this module replaces. Give them back the default name so they're named like any
+    other chat. Returns how many."""
+    from .models import NotificationChannel
+
+    with db.session() as s:
+        channels = {c.name for c in s.exec(select(NotificationChannel)).all()}
+        if not channels:
+            return 0
+        agents = {a.id: a.name for a in s.exec(select(AgentDef)).all()}
+        n = 0
+        for t in s.exec(select(Thread).where(Thread.deleted_at.is_(None))).all():
+            agent = agents.get(t.agent_id)
+            if agent and t.title in {f"{c}: {agent}" for c in channels}:
+                t.title = default_title(agent)
+                s.add(t)
+                n += 1
+        s.commit()
+    return n
+
+
 async def backfill(broker=None, delay: float = 20) -> None:
     """Once at start-up: name chats from before titles existed (one at a time)."""
     await asyncio.sleep(delay)
+    try:
+        reset_channel_titles()
+    except Exception:  # noqa: BLE001
+        log.exception("couldn't reset the names of chats started from chat channels")
     with db.session() as s:
         ids = [t.id for t in s.exec(select(Thread).where(Thread.deleted_at.is_(None))
                                     .order_by(Thread.created_at.desc())).all() if needs_title(t)]
