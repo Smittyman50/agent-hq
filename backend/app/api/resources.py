@@ -89,8 +89,11 @@ async def _view(s: Session, res: Resource, request: Request | None = None) -> di
             lease = await rs.lease_holder(request.app.state.broker.r, res.id)
         except Exception:  # Valkey down: the page still works
             lease = None
-    return {**res.model_dump(exclude={"egress_token", "package"}),
+    from .. import lab
+
+    return {**res.model_dump(exclude={"egress_token", "package", "lab"}),
             "package": package_view(res),
+            "lab": lab.view(res),
             "egress_rules": list(res.egress_rules or []),
             "proxy_current": rs.proxy_current(res),
             "viewer_url": rs.viewer_url(res),
@@ -240,6 +243,10 @@ async def _container_action(res_id: str, action: str, request: Request, s: Sessi
         if action == "take-over":
             if res.managed:
                 raise HTTPException(409, f"Agent HQ already manages {res.name}")
+            if res.kind == rs.LAB:
+                from .. import lab
+
+                lab.prepare_take_over(s, res)  # a token of its own, in its tool server's header
             await rs.take_over(res, d)
         else:
             if action != "recreate" and not res.container:

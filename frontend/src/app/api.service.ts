@@ -304,7 +304,7 @@ export interface ToolServer {
   resource_id?: string | null;               // belongs to a desktop/workbench resource
 }
 
-export type ResourceKind = 'desktop' | 'workbench' | 'package';
+export type ResourceKind = 'desktop' | 'workbench' | 'package' | 'lab';
 export type ResourceScope = 'dedicated' | 'shared';
 export interface Resource {
   id: string; name: string; kind: ResourceKind; scope: ResourceScope; description: string;
@@ -318,7 +318,22 @@ export interface Resource {
   egress_rules: string[];      // workbench: what it may reach besides the defaults
   proxy_current: boolean | null;  // workbench: its container signs in to the egress proxy
   package: PackageInfo | null;    // package server: what it runs
+  lab: LabInfo | null;            // lab tools instance: what it serves, with what
 }
+export type LabAccess = 'read' | 'write';
+export interface LabInfo { integrations: string[]; access: LabAccess; env: Record<string, string>; }  // secrets come back encrypted
+export interface LabField { name: string; label: string; secret: boolean; }
+export interface LabIntegration { name: string; summary: string; fields: LabField[]; }
+export interface LabSetup { inventory: string; ca_pem: string; ssh_public: string; has_ssh_key: boolean;
+  known_hosts: string; example: string; ssh_hosts: string[]; }
+export interface LabStarter { name: string; integrations: string[]; access: LabAccess; description: string; taken: boolean; }
+export interface LabOverview { integrations: LabIntegration[]; setup: LabSetup; starters: LabStarter[];
+  image: string; image_ready: boolean | null; docker: boolean; }
+export interface LabSetupReply { setup: LabSetup; recreated: string[]; warnings: string[]; }
+export interface HostKey { host: string; port: number; known_hosts?: string; fingerprint?: string; type?: string;
+  error?: string; state: 'new' | 'known' | 'changed' | 'error'; }
+export interface LabInstanceIn { name: string; integrations: string[]; access: LabAccess; env: Record<string, string>;
+  scope: ResourceScope; description: string; agent_ids: string[]; }
 export interface PackageInfo {
   registry: string; identifier: string; version: string; catalog_name: string | null; catalog_version: string | null;
   args: string[]; env: Record<string, string>;   // secret values come back encrypted
@@ -948,6 +963,18 @@ export class Api {
   blockedRequests(id: string) { return this.http.get<BlockedRequest[]>(`/api/resources/${id}/blocked`); }
   allowEgress(id: string, rule: string) { return this.http.post<Resource>(`/api/resources/${id}/allow`, { rule }); }
   adoptResources() { return this.http.post<Resource[]>('/api/resources/adopt', {}); }
+  labOverview() { return this.http.get<LabOverview>('/api/lab'); }
+  createLab(body: LabInstanceIn) { return this.http.post<Resource>('/api/lab/instances', body); }
+  updateLab(id: string, body: { integrations?: string[]; access?: LabAccess; env?: Record<string, string> }) {
+    return this.http.put<Resource>(`/api/lab/instances/${id}`, body);
+  }
+  labStarter() { return this.http.post<Resource[]>('/api/lab/starter', {}); }
+  saveLabSetup(body: { inventory?: string; ca_pem?: string; known_hosts?: string }) {
+    return this.http.put<LabSetupReply>('/api/lab/setup', body);
+  }
+  labSshKey(replace = false) { return this.http.post<LabSetupReply>('/api/lab/setup/ssh-key', { replace }); }
+  labScan(targets?: string[]) { return this.http.post<{ results: HostKey[] }>('/api/lab/setup/scan', { targets: targets ?? null }); }
+  labTrust(lines: string[]) { return this.http.post<LabSetupReply>('/api/lab/setup/trust', { lines }); }
   probeServer(id: string) {
     return this.http.get<ProbedTool[]>(`/api/tool-servers/${id}/tools`);
   }

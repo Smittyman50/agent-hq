@@ -150,13 +150,18 @@ fi
 log "Building images"
 docker compose build
 
-# The desktop, workbench and package-server images (compose profile "images") aren't part
-# of the running stack, so a plain build skips them. Rebuild them when their folders
-# changed. Agent HQ moves idle workbenches and package servers to the new images by itself
-# (AHQ_AUTO_RECREATE); desktops keep the old image until you Recreate them.
+# The desktop, workbench, package-server and lab tools images (compose profile "images")
+# aren't part of the running stack, so a plain build skips them. Rebuild them when their
+# folders changed, or when one isn't on this host yet. Agent HQ moves idle workbenches,
+# package servers and lab tools instances to the new images by itself (AHQ_AUTO_RECREATE);
+# desktops keep the old image until you Recreate them.
 images_changed=0
-if [ "$FORCE" = 1 ] || ! git diff --quiet "$before" "$after" -- desktop workbench mcp-runner; then
-  log "Building the desktop, workbench and package-server images"
+missing_image=0
+for img in agent-hq/desktop agent-hq/workbench agent-hq/mcp-runner agent-hq/labtools; do
+  docker image inspect "$img:latest" >/dev/null 2>&1 || missing_image=1
+done
+if [ "$FORCE" = 1 ] || [ "$missing_image" = 1 ] || ! git diff --quiet "$before" "$after" -- desktop workbench mcp-runner labtools; then
+  log "Building the desktop, workbench, package-server and lab tools images"
   docker compose --profile images build
   images_changed=1
 fi

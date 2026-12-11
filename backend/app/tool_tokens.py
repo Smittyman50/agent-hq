@@ -166,12 +166,17 @@ _lock = asyncio.Lock()
 
 
 async def ensure(d: resources.Docker | None = None, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
-    """One look at every HTTP tool server Agent HQ doesn't run as a resource."""
+    """One look at every HTTP tool server Agent HQ doesn't run as a resource. Servers of an
+    adopted resource still count: compose runs its container (a lab tools instance from
+    deploy/lab/compose.example.yml, say), so its token is still Agent HQ's to give."""
+    from .models import Resource
+
     async with _lock:  # one look at a time; a second caller waits for its turn
         d = d or resources.docker()
         with db.session() as s:
-            servers = s.exec(select(ToolServer).where(ToolServer.transport == Transport.http,
-                                                      ToolServer.resource_id.is_(None))).all()
+            managed = {r.id for r in s.exec(select(Resource).where(Resource.managed == True)).all()}  # noqa: E712
+            servers = [t for t in s.exec(select(ToolServer).where(ToolServer.transport == Transport.http)).all()
+                       if not t.resource_id or t.resource_id not in managed]
         out: dict[str, str] = {}
         async with httpx.AsyncClient(timeout=5, transport=transport) as client:
             for srv in servers:

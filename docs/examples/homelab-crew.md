@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 How it uses the framework:
-- **Instances from `deploy/lab/compose.example.yml`.** The watchers get only read instances, so they can't change anything even if an alert's text talks them into trying. Lifeline gets the write instance, with its own narrow credentials.
+- **The starter set of lab tools instances** (the same four as `deploy/lab/compose.example.yml`). The watchers get only read instances, so they can't change anything even if an alert's text talks them into trying. Lifeline gets the write instance, with its own narrow credentials.
 - **Shown** trims `lab-ops` (an `all` instance) to the eight write tools plus eight reads for checking state, so Lifeline sees 16 tools instead of 38.
 - **Approval rules** set every write tool on `lab-ops` to *Ask*. Write tools suggest that anyway, and webhook-started work asks regardless.
 - **Subscriptions** route by domain tag ([lab-alerts.md](../lab-alerts.md)): `webhook/*/network` to Breaker, `systems` and untagged to Mainframe. Proxmox, TrueNAS and Gitea Actions go to Mainframe, MikroTik to Breaker. Each template picks out the useful fields and marks the body as data.
@@ -28,7 +28,7 @@ How it uses the framework:
 
 ## Set it up
 
-1. Run the lab tools instances ([labtools.md](../labtools.md)) and configure the senders ([lab-alerts.md](../lab-alerts.md)).
+1. Under **Settings → Desktops & workbenches**: fill in **Lab setup** (inventory, CA, and for Lifeline an SSH key and trusted host keys), click **Create the starter set** under *Lab tools*, and add each instance's credentials ([labtools.md](../labtools.md)). Then configure the senders ([lab-alerts.md](../lab-alerts.md)).
 2. **Settings → Agents → Import** `examples/homelab-crew.json`. It doesn't include a supervisor, because importing replaces an existing agent's tools and delegates.
 3. Pick each agent's model. The watchers do well on a good local tool-calling model. For the fixer, use your strongest local model plus a frontier **fallback model**.
 4. Add the three to your supervisor's delegates.

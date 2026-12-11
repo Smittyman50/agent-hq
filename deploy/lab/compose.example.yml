@@ -1,4 +1,9 @@
-# Lab tools instances (docs/labtools.md). An example: rename, merge or split instances to
+# Lab tools instances run by hand (docs/labtools.md). Agent HQ can run them for you instead:
+# Settings -> Desktops & workbenches -> + Lab tools (or Create the starter set), with the
+# inventory, CA and SSH key under Lab setup; it can also import and take over instances
+# started from this file.
+#
+# An example: rename, merge or split instances to
 # fit how you want to give tools to your agents. Run alongside the main file:
 #   docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d --build
 # Each instance listens on http://<service name>:8820/mcp; register it under Settings ->

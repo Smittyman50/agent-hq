@@ -2,17 +2,20 @@ import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { DatePipe } from '@angular/common';
-import { AgentDef, Adoptable, Api, BlockedRequest, Resource, ResourceAction, ResourceKind, ResourceScope } from './api.service';
+import { AgentDef, Adoptable, Api, BlockedRequest, LabOverview, Resource, ResourceAction, ResourceKind, ResourceScope } from './api.service';
+import { LabFieldsComponent, LabForm, labDirty, labEnv, newLabForm } from './lab-fields';
+import { LabSetupComponent } from './lab-setup';
 
 const SEALED = 'enc:v1:';
 const KEPT = '(saved, encrypted)';
 
-interface NewResource { kind: ResourceKind; scope: ResourceScope; description: string; network_access: boolean; agent_ids: string[]; }
+interface NewResource { kind: ResourceKind; scope: ResourceScope; description: string; network_access: boolean; agent_ids: string[];
+                        name: string; lab: LabForm; }
 
-/** Desktops, workbenches and package servers: create them, give them to agents, run their containers. */
+/** Desktops, workbenches, package servers and lab tools: create them, give them to agents, run their containers. */
 @Component({
   selector: 'hq-resources',
-  imports: [FormsModule, RouterLink, DatePipe],
+  imports: [FormsModule, RouterLink, DatePipe, LabFieldsComponent, LabSetupComponent],
   template: `
   <div class="split">
     <aside class="list">
@@ -20,8 +23,11 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         <span class="inline">
           <button (click)="startNew('desktop')" title="A desktop with Chromium, driven by its MCP servers">+ Desktop</button>
           <button (click)="startNew('workbench')" title="A Python venv, files and shell">+ Workbench</button>
+          <button (click)="startNew('lab')" title="MCP tools for your lab's systems: the integrations you pick, read or write">+ Lab tools</button>
           <button class="ghost" [class.active]="network()" (click)="openNetwork()"
                   title="What every workbench may reach, and what was blocked">Network</button>
+          <button class="ghost" [class.active]="labSetup()" (click)="openLabSetup()"
+                  title="What every lab tools instance shares: inventory, CA, SSH key, host keys">Lab setup</button>
         </span></div>
       @if (!docker()) {
         <p class="hint">Agent HQ has no Docker access, so it can register a resource's tool servers but not
@@ -43,7 +49,15 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
               @if (!r.managed) { <span class="pill">compose</span> }</span>
             <span class="sub">{{ agentNames(r) || 'no agent yet' }}@if (r.description) { · {{ r.description }} }</span>
           </button>
-        } @empty { <p class="hint">{{ group.kind === 'package' ? 'Install one from Tools → Catalog.' : 'None yet.' }}</p> }
+        } @empty {
+          @if (group.kind === 'lab') {
+            <p class="hint">None yet. Create one with <b>+ Lab tools</b>, or the starter set: {{ starterNames() }}
+              (read-only network, systems and monitoring, plus a write instance for fixes).</p>
+            @if (starterNames()) { <button class="ghost" (click)="createStarters()" [disabled]="busy()">Create the starter set</button> }
+          } @else {
+            <p class="hint">{{ group.kind === 'package' ? 'Install one from Tools → Catalog.' : 'None yet.' }}</p>
+          }
+        }
       }
     </aside>
 
@@ -75,15 +89,25 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
           } @empty { <p class="hint inline-hint">Nothing blocked lately.</p> }
         </fieldset>
       </form>
+    } @else if (labSetup()) {
+      <hq-lab-setup [overview]="labOverview()" (changed)="load()" />
     } @else if (creating(); as n) {
       <form class="editor" (ngSubmit)="create()">
-        <h2>New {{ n.kind }}</h2>
+        <h2>New {{ n.kind === 'lab' ? 'lab tools instance' : n.kind }}</h2>
         <p class="hint inline-hint">
-          @if (n.kind === 'desktop') { A webtop desktop with Chromium. Agents get its screen tools and its browser
+          @if (n.kind === 'lab') { An MCP server for your lab's systems, with the integrations, access and credentials you
+            give it. It reads the shared inventory from <a href="" (click)="$event.preventDefault(); openLabSetup()">Lab setup</a>.
+            Only Agent HQ can call it; agents' desktops and workbenches can't reach it. }
+          @else if (n.kind === 'desktop') { A webtop desktop with Chromium. Agents get its screen tools and its browser
             (Playwright) tools, plus <code>ask_user_to_take_over</code>. They need a vision model. }
           @else { Its own Python venv, Go and Rust, files and shell. Network: PyPI, crates.io and the Go module proxy only (through the egress proxy) unless you allow more. }
         </p>
-        <label>Description <small>optional, e.g. what it's logged in to</small><input name="desc" [(ngModel)]="n.description"></label>
+        @if (n.kind === 'lab') {
+          <label>Name <small>its tool server's name, and how it signs the changes it makes (e.g. lab-network)</small>
+            <input name="labname" [(ngModel)]="n.name" required pattern="[a-z][a-z0-9-]{1,40}" autocomplete="off"></label>
+        }
+        <label>Description <small>optional{{ n.kind === 'lab' ? '' : ", e.g. what it's logged in to" }}</small><input name="desc" [(ngModel)]="n.description"></label>
+        @if (n.kind === 'lab') { <hq-lab-fields [form]="n.lab" [catalog]="labCatalog()" prefix="new-" /> }
         <label>Scope
           <select name="scope" [(ngModel)]="n.scope" (ngModelChange)="n.agent_ids = n.agent_ids.slice(0, 1)">
             <option value="dedicated">Dedicated: one agent's own</option>
@@ -107,18 +131,25 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         </fieldset>
         @if (error()) { <p class="error">{{ error() }}</p> }
         <div class="actions">
-          <button type="submit" [disabled]="busy()">{{ busy() ? 'Creating…' : 'Create' }}</button>
+          <button type="submit" [disabled]="busy() || (n.kind === 'lab' && (!n.name.trim() || !n.lab.integrations.length))">{{ busy() ? 'Creating…' : 'Create' }}</button>
           <button type="button" class="ghost" (click)="creating.set(null)">Cancel</button>
         </div>
       </form>
     } @else if (selected(); as r) {
       <form class="editor" (ngSubmit)="save(r)">
-        <h2>{{ r.name }} <span class="pill">{{ r.kind }}</span>
+        <h2>{{ r.name }} <span class="pill">{{ r.kind === 'lab' ? 'lab tools' : r.kind }}</span>
           <span class="pill" [class.done]="r.status === 'running'" [class.failed]="r.status === 'error' || r.status === 'missing'">{{ r.status }}</span></h2>
         @if (r.error) { <p class="error">{{ r.error }}</p> }
         @if (error()) { <p class="error">{{ error() }}</p> }
 
         <label>Description<input name="desc" [(ngModel)]="edit.description"></label>
+        @if (r.lab) {
+          <p class="hint inline-hint">Lab tools {{ r.lab.access === 'write' ? '(read and write)' : '(read-only)' }}, reading the
+            inventory from <a href="" (click)="$event.preventDefault(); openLabSetup()">Lab setup</a>.
+            @if (r.managed) { Saving a change to its integrations, access or credentials restarts its container. }
+            @else { docker compose runs it with its own settings until you <b>Take over</b> (below); changes here apply then. }</p>
+          <hq-lab-fields [form]="labForm" [catalog]="labCatalog()" prefix="edit-" />
+        }
         @if (r.package; as p) {
           <fieldset><legend>Package</legend>
             <p class="hint inline-hint">Runs <code>{{ p.command.join(' ') }}</code>
@@ -197,7 +228,8 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         <fieldset><legend>Container</legend>
           <p class="hint inline-hint">
             @if (r.managed) { Agent HQ runs <code>{{ r.container || 'no container yet' }}</code>. <b>Recreate</b> makes a new
-              container from the current image (after <code>docker compose --profile images build</code>) and keeps its data.
+              container from the current image (after <code>docker compose --profile images build</code>)@if (r.kind === 'lab') {;
+              it keeps nothing of its own, so nothing is lost.} @else { and keeps its data.}
               @if (r.kind === 'package') { The first start downloads the package, which can take a minute before
                 <b>Test connection</b> on Tools lists its tools. }}
             @else { docker compose runs <code>{{ r.container || r.name + ' (not found)' }}</code>. To manage it here, click
@@ -237,8 +269,8 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         </div>
       </form>
     } @else {
-      <div class="empty">Select a desktop, workbench or package server, or create one. Each is a container of its own,
-        dedicated to one agent or shared by several. Package servers come from Tools → Catalog.</div>
+      <div class="empty">Select a desktop, workbench, package server or lab tools instance, or create one. Each is a
+        container of its own, dedicated to one agent or shared by several. Package servers come from Tools → Catalog.</div>
     }
   </div>`,
   styles: [`/* The list is as wide as its contents need (header buttons, pills), within limits. */
@@ -266,6 +298,12 @@ export class ResourcesPage implements OnInit {
   docker = signal(true);
   agents = signal<AgentDef[]>([]);
   selectedId = signal<string | null>(null);
+  labOverview = signal<LabOverview | null>(null);
+  labCatalog = computed(() => this.labOverview()?.integrations ?? []);
+  starterNames = computed(() => (this.labOverview()?.starters ?? []).filter(s => !s.taken).map(s => s.name).join(', '));
+  labSetup = signal(false);
+  /** The selected lab tools instance's integrations, access and credentials, until Save. */
+  labForm: LabForm = newLabForm();
   creating = signal<NewResource | null>(null);
   busy = signal(false);
   error = signal('');
@@ -289,11 +327,13 @@ export class ResourcesPage implements OnInit {
     { kind: 'desktop', label: 'Desktops', items: this.list().filter(r => r.kind === 'desktop') },
     { kind: 'workbench', label: 'Workbenches', items: this.list().filter(r => r.kind === 'workbench') },
     { kind: 'package', label: 'Package servers', items: this.list().filter(r => r.kind === 'package') },
+    { kind: 'lab', label: 'Lab tools', items: this.list().filter(r => r.kind === 'lab') },
   ]);
   adoptNames = computed(() => this.adoptable().map(a => a.name).join(', '));
 
   ngOnInit() {
     this.load();
+    this.loadLab();
     this.api.agents().subscribe(a => this.agents.set(a.filter(x => !x.is_subagent)));
   }
 
@@ -305,6 +345,27 @@ export class ResourcesPage implements OnInit {
     });
   }
 
+  loadLab() {
+    this.api.labOverview().subscribe({ next: o => this.labOverview.set(o), error: () => {} });
+  }
+
+  openLabSetup() {
+    const cur = this.selected();
+    if (cur && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
+    this.selectedId.set(null); this.creating.set(null); this.network.set(false); this.error.set('');
+    this.labOverview.set(null);
+    this.api.labOverview().subscribe({ next: o => { this.labOverview.set(o); this.labSetup.set(true); }, error: this.fail });
+  }
+
+  createStarters() {
+    if (!confirm(`Create ${this.starterNames()}? They start with no credentials: fill those in on each one, and the inventory under Lab setup.`)) return;
+    this.busy.set(true); this.error.set('');
+    this.api.labStarter().subscribe({
+      next: made => { this.busy.set(false); made.forEach(r => this.put(r)); this.loadLab(); if (made[0]) this.select(made[0]); },
+      error: this.fail,
+    });
+  }
+
   private put(r: Resource) {
     this.list.update(l => l.some(x => x.id === r.id) ? l.map(x => x.id === r.id ? r : x) : [...l, r]);
   }
@@ -312,7 +373,7 @@ export class ResourcesPage implements OnInit {
   select(r: Resource) {
     const cur = this.selected();
     if (cur && cur.id !== r.id && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
-    this.creating.set(null); this.network.set(false); this.error.set(''); this.saved.set(false);
+    this.creating.set(null); this.network.set(false); this.labSetup.set(false); this.error.set(''); this.saved.set(false);
     this.selectedId.set(r.id);
     this.revert(r);
     this.blocked.set([]);
@@ -366,7 +427,7 @@ export class ResourcesPage implements OnInit {
   openNetwork() {
     const cur = this.selected();
     if (cur && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
-    this.selectedId.set(null); this.creating.set(null); this.error.set('');
+    this.selectedId.set(null); this.creating.set(null); this.labSetup.set(false); this.error.set('');
     this.network.set(true);
     this.api.egressNetwork().subscribe({
       next: n => { this.applyNetwork(n.defaults); this.allBlocked.set(n.blocked); }, error: this.fail,
@@ -400,6 +461,7 @@ export class ResourcesPage implements OnInit {
     this.edit = { description: r.description, scope: r.scope, network_access: r.network_access,
                   agent_ids: r.agents.map(a => a.id), egress_text: (r.egress_rules ?? []).join('\n'),
                   env_text: this.envText(r.package?.env ?? {}), args_text: (r.package?.args ?? []).join('\n') };
+    this.labForm = newLabForm(r);
   }
 
   dirty(r: Resource) {
@@ -407,14 +469,18 @@ export class ResourcesPage implements OnInit {
     return e.description !== r.description || e.scope !== r.scope || e.network_access !== r.network_access
       || e.agent_ids.length !== ids.length || e.agent_ids.some(i => !ids.includes(i))
       || (this.hasEgress(r) && !this.sameRules(this.lines(e.egress_text), r.egress_rules ?? []))
-      || this.packageDirty(r);
+      || this.packageDirty(r) || this.labChanged(r);
   }
+
+  labChanged(r: Resource) { return !!r.lab && labDirty(this.labForm, r, this.labCatalog()); }
 
   startNew(kind: ResourceKind) {
     const cur = this.selected();
     if (cur && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
-    this.error.set(''); this.selectedId.set(null); this.network.set(false);
-    this.creating.set({ kind, scope: 'dedicated', description: '', network_access: false, agent_ids: [] });
+    this.error.set(''); this.selectedId.set(null); this.network.set(false); this.labSetup.set(false);
+    if (kind === 'lab' && !this.labOverview()) this.loadLab();
+    this.creating.set({ kind, scope: kind === 'lab' ? 'shared' : 'dedicated', description: '', network_access: false,
+                        agent_ids: [], name: '', lab: newLabForm() });
   }
 
   openViewer(url: string) { window.open(url, '_blank', 'noopener'); }
@@ -427,7 +493,13 @@ export class ResourcesPage implements OnInit {
   create() {
     const n = this.creating()!;
     this.busy.set(true); this.error.set('');
-    this.api.createResource(n).subscribe({
+    const req = n.kind === 'lab'
+      ? this.api.createLab({ name: n.name.trim(), integrations: n.lab.integrations, access: n.lab.access,
+                             env: labEnv(n.lab, this.labCatalog()), scope: n.scope, description: n.description,
+                             agent_ids: n.agent_ids })
+      : this.api.createResource({ kind: n.kind, scope: n.scope, description: n.description,
+                                  network_access: n.network_access, agent_ids: n.agent_ids });
+    req.subscribe({
       next: r => { this.busy.set(false); this.creating.set(null); this.put(r); this.select(r); },
       error: this.fail,
     });
@@ -447,6 +519,11 @@ export class ResourcesPage implements OnInit {
     const assign = () => this.api.assignResource(r.id, e.agent_ids);
     const [first, second] = e.scope === 'shared' ? [update, assign] : [assign, update];
     const steps = agentsChanged ? [first, second] : [update];
+    if (this.labChanged(r)) {
+      const f = this.labForm;
+      steps.unshift(() => this.api.updateLab(r.id, { integrations: f.integrations, access: f.access,
+                                                      env: labEnv(f, this.labCatalog()) }));
+    }
     this.busy.set(true); this.error.set(''); this.saved.set(false);
     const run = (i: number, last: Resource) => {
       if (i === steps.length) {
@@ -466,9 +543,11 @@ export class ResourcesPage implements OnInit {
   }
 
   takeOver(r: Resource) {
-    if (!confirm(`Take over ${r.name}? Its compose container is replaced by one Agent HQ runs, on the same data. ` +
-                 'Afterwards, delete its block from docker-compose.yml before your next `docker compose up`, ' +
-                 'or compose starts a second one.')) return;
+    const lab = r.kind === 'lab';
+    if (!confirm(`Take over ${r.name}? Its compose container is replaced by one Agent HQ runs` +
+                 (lab ? ', with the settings shown here and a new token. ' : ', on the same data. ') +
+                 `Afterwards, delete its block from ${lab ? 'your copy of deploy/lab/compose.example.yml' : 'docker-compose.yml'} ` +
+                 'before your next `docker compose up`, or compose starts a second one.')) return;
     this.act(r, 'take-over');
   }
 
@@ -484,7 +563,7 @@ export class ResourcesPage implements OnInit {
   remove(r: Resource) {
     if (!confirm(`Delete ${r.name}? It is taken from ${r.agents.length ? this.agentNames(r) : 'no agents'} and its tool servers go too.` +
                  (r.managed ? ' Its container is removed.' : ' docker compose keeps running its container.'))) return;
-    const data = r.managed && confirm(`Also delete ${r.name}'s data (its files, browser profile and logins)? ` +
+    const data = r.managed && r.kind !== 'lab' && confirm(`Also delete ${r.name}'s data (its files, browser profile and logins)? ` +
                                       'Cancel keeps it for a new ' + r.kind + ' with the same name.');
     this.api.deleteResource(r.id, data).subscribe({ next: () => { this.selectedId.set(null); this.load(); }, error: this.fail });
   }

@@ -106,8 +106,9 @@ services:
     #   - ./deploy/caddy/root_ca.crt:/certs/root_ca.crt:ro
 
   # Lab tools (docs/labtools.md): MCP servers for your lab's systems, as many instances as you
-  # like, each with its own integrations, read or write access and credentials. They live in
-  # an overlay: docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d
+  # like, each with its own integrations, read or write access and credentials. Create them
+  # under Settings -> Desktops & workbenches (+ Lab tools); Agent HQ runs their containers from
+  # the labtools-image below. deploy/lab/compose.example.yml is the older way, by hand.
 
   # HTTPS for the UI (certificate from your step-ca) and sign-in-protected desktop viewers.
   # Setup: deploy/caddy/Caddyfile and the README's "HTTPS" section.
@@ -167,6 +168,13 @@ services:
   mcp-runner-image:
     build: ./mcp-runner
     image: agent-hq/mcp-runner:latest
+    profiles: [images]
+
+  # Lab tools instances (Settings -> Desktops & workbenches -> + Lab tools; docs/labtools.md):
+  # each one a container of this image, run by Agent HQ on the tools network.
+  labtools-image:
+    build: ./labtools
+    image: agent-hq/labtools:latest
     profiles: [images]
 
   # The workbenches' only way out: a proxy that checks each workbench's rules (PyPI for

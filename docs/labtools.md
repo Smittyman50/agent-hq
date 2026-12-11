@@ -35,7 +35,31 @@ Every instance also has `capabilities`, which reports its integrations, its acce
 
 Each tool does one specific read or change and returns a short answer, so small local models handle them well. An instance with a few integrations has 5 to 20 tools. Use **Shown** on the Tools page to trim further.
 
-## Configuring an instance
+## Running instances from the UI
+
+**Settings → Desktops & workbenches** runs lab tools instances for you, like desktops and workbenches. Nothing to edit on the host: no compose overlay, no `.env` files, no mounted inventory.
+
+1. **Lab setup** (button at the top of the list) holds what every instance shares:
+   - **Inventory**: the YAML below. **Start from the example** fills in `deploy/lab/inventory.example.yaml`. Saving checks it (each section's shape, names and hosts present) and warns about sections lab tools doesn't know.
+   - **CA certificate**: your step-ca `root_ca.crt` (PEM), so HTTPS to your systems is verified.
+   - **SSH key**: **Make a key** creates an Ed25519 key pair for the `ssh` integration. The private half is stored encrypted and goes only to write instances with `ssh`; copy the public key to each host's `authorized_keys`.
+   - **Trusted host keys**: **Scan** reads the key each `ssh_hosts` host presents (nothing logs in) and shows its fingerprint. Only the keys you tick and **Trust** go into `known_hosts`. A host whose key changed is flagged, not trusted.
+
+   Saving any of these restarts the instances Agent HQ runs (a few seconds each), so they read the new values.
+2. **+ Lab tools** creates an instance: a name (its tool server's name too), the integrations, read or write, the credentials those integrations need (secrets stored encrypted), and the agents to give it to. Or click **Create the starter set** under *Lab tools* for four instances, without credentials: `lab-network`, `lab-systems` and `lab-monitoring` (read) and `lab-ops` (write; see the table below), then fill those in on each one.
+3. Agent HQ registers the instance's tool server (`http://<name>:8820/mcp`, *Only reads* ticked for a read instance), gives it a bearer token of its own, and ticks it on the agents you chose.
+
+Each instance runs as `ahq-<name>` from the `agent-hq/labtools` image (built by `docker compose --profile images build`, which [auto-deploy](auto-deploy.md) runs when `labtools/` changes or the image is missing). Its root file system is read-only, it has no Linux capabilities, and it's on the internal `tools` network (as its name, for `hq` and the workers) and `tools-out` (to reach your lab), nothing else. It keeps nothing of its own, so **Recreate** loses nothing, and Agent HQ moves idle instances to a rebuilt image by itself. Changing an instance's integrations, access or credentials recreates it.
+
+The inventory, CA, SSH key and `known_hosts` reach the container as environment variables, which labtools writes to files on its tmpfs before it starts (`labtools/labtools/materialize.py`).
+
+### Instances you already run with compose
+
+Instances from `deploy/lab/compose.example.yml` show up on the page as *Found in docker-compose.yml*. **Import** makes each one a resource, keeping its tool server and agents, and reads its integrations, access and credentials from the container. If Lab setup is empty, the inventory, CA, SSH key and `known_hosts` are copied from the first one imported. Compose keeps running it until you click **Take over**: Agent HQ then replaces it with its own container, with a new token, and you delete its block from your copy of the overlay.
+
+## Configuring an instance by hand
+
+To run instances yourself instead, use the compose overlay and these variables. A UI-run instance sets them for you.
 
 | Variable | Meaning |
 |---|---|
@@ -81,7 +105,7 @@ Name devices and hosts the way you talk about them; agents use those names.
 
 ## Credentials
 
-Each instance reads credentials under the same variable names from its own `deploy/lab/<instance>.env` (see `instance.env.example`; the files are git-ignored). Give read instances read-only credentials, and a write instance separate, narrow write credentials. An agent with only read instances then can't change anything, even if a webhook payload talks it into trying.
+Each instance has its own credentials, under the same variable names: in its form on the page, or, for an instance you run with compose, in its own `deploy/lab/<instance>.env` (see `instance.env.example`; the files are git-ignored). Give read instances read-only credentials, and a write instance separate, narrow write credentials. An agent with only read instances then can't change anything, even if a webhook payload talks it into trying.
 
 | Integration | Read access | Write access |
 |---|---|---|
@@ -94,7 +118,7 @@ Each instance reads credentials under the same variable names from its own `depl
 | `zabbix` | `ZABBIX_TOKEN`, user group with read access to your host groups | a user that may acknowledge problems |
 | `prometheus` | optional `PROMETHEUS_TOKEN` / `ALERTMANAGER_TOKEN` | Alertmanager: creates silences |
 | `graylog` | `GRAYLOG_TOKEN`, **Reader** role plus event read permission | |
-| `ssh` | | a key in `deploy/lab/ssh/` (see its README), `known_hosts`, and on each host a sudoers line for exactly the allowed restarts |
+| `ssh` | | the key from **Lab setup** (or, with compose, one in `deploy/lab/ssh/`), trusted host keys, and on each host a sudoers line for exactly the allowed restarts |
 
 Sudoers example: `agent-hq ALL=(root) NOPASSWD: /usr/bin/systemctl restart isc-kea-dhcp4-server`.
 

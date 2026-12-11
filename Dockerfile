@@ -23,6 +23,8 @@ RUN pip install --no-cache-dir uv==0.13.13 \
  && uv export --locked --no-emit-project --format requirements-txt -o /tmp/requirements.txt \
  && uv pip install --system --no-cache -r /tmp/requirements.txt
 COPY backend/app ./app
+# The example lab inventory, offered on Desktops & workbenches -> Lab setup (app/lab.py).
+COPY deploy/lab/inventory.example.yaml ./app/lab_inventory.example.yaml
 RUN uv pip install --system --no-cache --no-deps .
 COPY --from=ui /ui/dist/frontend/browser ./static
 # The sentry (docs/sentry.md) reads the tool servers' reports of refused calls from a shared

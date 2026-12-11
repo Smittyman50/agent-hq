@@ -147,13 +147,18 @@ class Settings:
     workbench_image: str = field(default_factory=lambda: _env("WORKBENCH_IMAGE", "agent-hq/workbench:latest"))
     # Package servers from the MCP server catalog (mcp-runner/).
     mcp_runner_image: str = field(default_factory=lambda: _env("MCP_RUNNER_IMAGE", "agent-hq/mcp-runner:latest"))
+    # Lab tools instances (app/lab.py): their image, and the networks they join: the internal
+    # one hq and the workers call tool servers on, and the tool servers' own way to your lab.
+    labtools_image: str = field(default_factory=lambda: _env("LABTOOLS_IMAGE", "agent-hq/labtools:latest"))
+    tools_network: str = field(default_factory=lambda: _env("TOOLS_NETWORK", "agent-hq_tools"))
+    tools_out_network: str = field(default_factory=lambda: _env("TOOLS_OUT_NETWORK", "agent-hq_tools-out"))
     resource_network: str = field(default_factory=lambda: _env("RESOURCE_NETWORK", "agent-hq_default"))
     # Recreate managed workbenches and package servers by themselves once their image has
     # been rebuilt (a deploy does that), as soon as none of their agents has work under way.
-    # Kinds: a comma-separated list of workbench, package, desktop (desktops are off by
+    # Kinds: a comma-separated list of workbench, package, lab, desktop (desktops are off by
     # default: recreating one closes its browser, and you may be in it).
     auto_recreate: bool = field(default_factory=lambda: _env("AUTO_RECREATE", "1").lower() not in ("0", "false", "no"))
-    auto_recreate_kinds: str = field(default_factory=lambda: _env("AUTO_RECREATE_KINDS", "workbench,package"))
+    auto_recreate_kinds: str = field(default_factory=lambda: _env("AUTO_RECREATE_KINDS", "workbench,package,lab"))
     auto_recreate_interval: float = field(default_factory=lambda: float(_env("AUTO_RECREATE_INTERVAL", "60")))
     workbench_network: str = field(default_factory=lambda: _env("WORKBENCH_NETWORK", "agent-hq_workbench"))
     compose_project: str = field(default_factory=lambda: _env("COMPOSE_PROJECT", "agent-hq"))

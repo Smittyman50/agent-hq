@@ -29,6 +29,7 @@ from .api import conversations as conversations_api
 from .api import workitems as workitems_api
 from .api import auth as auth_api
 from .api import resources as resources_api
+from .api import lab as lab_api
 from .api import embedder as embedder_api
 from .api import catalog as catalog_api
 from .api import notifications as notifications_api
@@ -183,7 +184,7 @@ def create_app(lifespan_=lifespan, static_dir: Path = STATIC_DIR) -> FastAPI:
                        allow_methods=["*"], allow_headers=["*"], allow_credentials=True)
     # Outermost, so every response gets them, 401s included (app/security_headers.py).
     app.add_middleware(SecurityHeaders)
-    for r in (auth_api.router, activity_api.router, budgets_api.router, approvals_api.router, attachments_api.router, skills_api.router, learning_api.router, profile_api.router, knowledge_api.router, evals_api.router, conversations_api.router, agents.router, avatars.router, desktop.router, memory_api.router, providers.router, schedules.router, subagents_api.router, tool_servers.router, catalog_api.router, resources_api.router, embedder_api.router, threads.router, subscriptions.router, webhooks_api.router, webhooks_api.public, workitems_api.router,
+    for r in (auth_api.router, activity_api.router, budgets_api.router, approvals_api.router, attachments_api.router, skills_api.router, learning_api.router, profile_api.router, knowledge_api.router, evals_api.router, conversations_api.router, agents.router, avatars.router, desktop.router, memory_api.router, providers.router, schedules.router, subagents_api.router, tool_servers.router, catalog_api.router, resources_api.router, lab_api.router, embedder_api.router, threads.router, subscriptions.router, webhooks_api.router, webhooks_api.public, workitems_api.router,
               notifications_api.router, sentry_api.router, system.router):
         app.include_router(r)
 

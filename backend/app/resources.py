@@ -1,5 +1,8 @@
-"""Resources: desktops, workbenches and package servers you create from the UI and give
-to agents.
+"""Resources: desktops, workbenches, package servers and lab tools instances you create
+from the UI and give to agents.
+
+A lab tools instance (kind "lab") serves the lab tools you pick, with credentials of its own;
+app/lab.py has what is particular to it.
 
 A package server is an MCP server from the catalog (app/api/catalog.py) published as an
 npm or PyPI package. It runs in a container of its own (mcp-runner/), locked down and
@@ -47,6 +50,7 @@ log = logging.getLogger("agent_hq.resources")
 
 KINDS = ("desktop", "workbench")  # made on the resources page
 PACKAGE = "package"                # made by installing from the MCP server catalog
+LAB = "lab"                        # a lab tools instance (app/lab.py)
 # Kinds that go out only through the egress proxy, with rules of their own.
 EGRESS_KINDS = ("workbench", PACKAGE)
 SCOPES = ("dedicated", "shared")
@@ -240,6 +244,32 @@ class Docker:
         r = await self._req("GET", "/containers/json", params={"filters": json.dumps(filters)})
         return r.json()
 
+    async def project_containers(self) -> list[dict]:
+        """Every container of this compose project, running or not."""
+        filters = {"label": [f"com.docker.compose.project={settings.compose_project}"]}
+        r = await self._req("GET", "/containers/json",
+                            params={"all": "true", "filters": json.dumps(filters)})
+        return r.json()
+
+    async def get_archive(self, name: str, path: str) -> bytes:
+        """A file or folder from a container's file system, as a tar archive."""
+        r = await self._req("GET", f"/containers/{name}/archive", params={"path": path})
+        return r.content
+
+    async def wait(self, name: str, timeout: float = 60) -> int:
+        """Wait for a container to stop; its exit code."""
+        if not self.enabled:
+            raise DockerError("Agent HQ has no Docker access (set AHQ_DOCKER_URL)")
+        try:
+            async with httpx.AsyncClient(base_url=self.url, timeout=timeout,
+                                         transport=self._transport) as c:
+                r = await c.post(f"/containers/{name}/wait")
+        except httpx.HTTPError as e:
+            raise DockerError(f"{name} didn't finish in {timeout:.0f}s: {e}") from e
+        if r.status_code >= 400:
+            raise DockerError(f"Docker: {r.text.strip() or r.status_code}")
+        return int((r.json() or {}).get("StatusCode") or 0)
+
     async def put_archive(self, name: str, path: str, tar: bytes) -> None:
         """Unpack a tar archive into a container's file system at `path` (an existing folder)."""
         await self._req("PUT", f"/containers/{name}/archive", params={"path": path}, content=tar,
@@ -280,8 +310,12 @@ def _data_mount(res: Resource) -> dict:
 
 
 def spec(res: Resource, image: str, mounts: list[dict] | None = None) -> dict:
-    """The container: a desktop as linuxserver/webtop wants it, a workbench or package
-    server locked down."""
+    """The container: a desktop as linuxserver/webtop wants it, a workbench, package
+    server or lab tools instance locked down."""
+    if res.kind == LAB:
+        from . import lab
+
+        return lab.spec(res, image)  # nothing of its own to keep: no data mount
     mounts = mounts or [_data_mount(res)]
     restart = {"Name": "unless-stopped"}
     if res.kind == "desktop":
@@ -349,6 +383,8 @@ def _mounts_from(info: dict) -> list[dict]:
 
 
 def _image_for(res: Resource) -> str:
+    if res.kind == LAB:
+        return settings.labtools_image
     if res.kind == PACKAGE:
         return settings.mcp_runner_image
     return settings.desktop_image if res.kind == "desktop" else settings.workbench_image
@@ -396,6 +432,8 @@ async def provision(res: Resource, d: Docker | None = None, *, mounts: list[dict
     res.container = name
     if res.kind in EGRESS_KINDS and res.network_access:
         await d.connect(settings.resource_network, name, [res.name])
+    if res.kind == LAB:  # its way out to your lab
+        await d.connect(settings.tools_out_network, name, [res.name])
     await d.start(name)
     res.status, res.error = "running", None
     _proxy_current[res.id] = True
@@ -735,25 +773,43 @@ def shared_desktops(server_ids: list[str]) -> dict[str, str]:
 # --------------------------------------------------------------------------- adoption
 
 
-async def adoptable(s: Session, d: Docker | None = None) -> list[dict[str, Any]]:
-    """desktop-N / workbench-N you run yourself that aren't resources yet.
+async def _compose_lab(d: Docker) -> dict[str, dict[str, Any]]:
+    """Lab tools instances compose runs (deploy/lab/compose.example.yml): {service: details}."""
+    from . import lab
+
+    if not d.enabled:
+        return {}
+    try:
+        return {c["service"]: c for c in await lab.project_containers(d)}
+    except DockerError as e:
+        log.warning("can't list compose lab tools instances: %s", e)
+        return {}
+
+
+async def adoptable(s: Session, d: Docker | None = None, *,
+                    compose_lab: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """desktop-N / workbench-N and lab tools instances you run yourself that aren't
+    resources yet.
 
     Found from registered tool servers whose address is such a host, and (with Docker
-    access) from compose services with such names.
+    access) from compose services with such names, or that run the lab tools image.
     """
+    d = d or docker()
+    labs = await _compose_lab(d) if compose_lab is None else compose_lab
     groups: dict[str, list[ToolServer]] = {}
     for srv in s.exec(select(ToolServer).where(ToolServer.resource_id == None)).all():  # noqa: E711
         host = _host(srv)
-        if NAME_RE.match(host):
+        if NAME_RE.match(host) or host in labs:
             groups.setdefault(host, []).append(srv)
     known = {r.name for r in s.exec(select(Resource)).all()}
-    d = d or docker()
     if d.enabled:
         try:
             for name in await d.compose_services():
                 groups.setdefault(name, [])
         except DockerError as e:
             log.warning("can't list compose services: %s", e)
+    for name in labs:
+        groups.setdefault(name, [])
     out = []
     for name, servers in sorted(groups.items()):
         if name in known:
@@ -761,29 +817,50 @@ async def adoptable(s: Session, d: Docker | None = None) -> list[dict[str, Any]]
         ids = {t.id for t in servers}
         agents = [a.name for a in s.exec(select(AgentDef).where(AgentDef.is_subagent == False)).all()  # noqa: E712
                   if ids & set(a.tool_server_ids or [])]
-        out.append({"name": name, "kind": NAME_RE.match(name).group(1),
-                    "servers": [t.name for t in servers], "agents": agents})
+        kind = LAB if name in labs else NAME_RE.match(name).group(1)
+        out.append({"name": name, "kind": kind, "servers": [t.name for t in servers], "agents": agents})
     return out
 
 
 async def adopt(s: Session, d: Docker | None = None) -> list[Resource]:
     """Make each adoptable container a resource (managed=False), linking its tool servers."""
+    from . import lab
+
     d = d or docker()
+    labs = await _compose_lab(d)
     made = []
-    for item in await adoptable(s, d):
+    for item in await adoptable(s, d, compose_lab=labs):
         servers = [t for t in s.exec(select(ToolServer).where(ToolServer.resource_id == None)).all()  # noqa: E711
                    if _host(t) == item["name"]]
+        is_lab = item["kind"] == LAB
         res = Resource(name=item["name"], kind=item["kind"], managed=False,
-                       scope="shared" if len(item["agents"]) > 1 else "dedicated",
+                       scope="shared" if is_lab or len(item["agents"]) > 1 else "dedicated",
                        description="adopted from docker-compose.yml")
+        if is_lab:
+            res.lab = lab.config_from_env(labs[item["name"]]["env"])
         s.add(res)
         s.flush()
         if servers:
             for t in servers:
                 t.resource_id = res.id
                 s.add(t)
+        elif is_lab:
+            lab.prepare_take_over(s, res)
+            lab.make_server(s, res)
         else:
             make_servers(s, res)
+        if is_lab:
+            found = labs[item["name"]]
+            res.container = found["container"]
+            try:
+                copied = await lab.import_files(s, d, found["container"], found["env"])
+                if copied:
+                    log.info("copied %s from %s into Lab setup", ", ".join(copied), res.name)
+            except DockerError as e:
+                log.warning("couldn't copy lab files from %s: %s", res.name, e)
+            await refresh(res, d)
+            made.append(res)
+            continue
         if d.enabled:
             try:
                 found = await d.compose_container(res.name)

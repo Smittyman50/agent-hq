@@ -4,7 +4,7 @@ This page shows which parts of Agent HQ can reach which, which inputs come from 
 
 ## Networks
 
-The services in `docker-compose.yml` (and the lab tools overlay) sit on these Docker networks. Desktops, workbenches and package servers are created by Agent HQ and join the networks shown.
+The services in `docker-compose.yml` (and the lab tools overlay) sit on these Docker networks. Desktops, workbenches, package servers and lab tools instances are created by Agent HQ and join the networks shown.
 
 | Network | Internet and LAN | Who's on it |
 |---|---|---|

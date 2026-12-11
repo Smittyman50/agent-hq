@@ -263,8 +263,8 @@ class ToolServer(SQLModel, table=True):
 
 
 class Resource(SQLModel, table=True):
-    """A desktop, workbench or package server: a container per resource, with the tool
-    servers it serves.
+    """A desktop, workbench, package server or lab tools instance: a container per
+    resource, with the tool servers it serves.
 
     Dedicated: one agent's own. Shared: several agents use it (a shared desktop is used
     by one conversation at a time, see app/resources.py). Who has it is the agents whose
@@ -273,7 +273,7 @@ class Resource(SQLModel, table=True):
 
     id: str = Field(default_factory=_id, primary_key=True)
     name: str = Field(index=True, unique=True)  # desktop-2, workbench-3: its network name
-    kind: str = "desktop"        # desktop | workbench | package
+    kind: str = "desktop"        # desktop | workbench | package | lab
     scope: str = "dedicated"     # dedicated | shared
     description: str = ""
     # Created by Agent HQ (it can start, stop, delete and recreate the container), or
@@ -292,6 +292,9 @@ class Resource(SQLModel, table=True):
     # {"registry": "npm"|"pypi", "identifier", "version", "args": [...], "env": {name: value
     # (encrypted)}, "token": bearer token (encrypted), "catalog_name", "catalog_version"}
     package: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    # Lab tools instance only (app/lab.py): {"integrations": [...], "access": "read"|"write",
+    # "env": {credential name: value (secrets encrypted)}, "token": bearer token (encrypted)}
+    lab: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     status: str = "new"          # new | running | stopped | missing | error
     error: str | None = Field(default=None, sa_column=Column(Text))
     created_at: datetime = Field(default_factory=_now)

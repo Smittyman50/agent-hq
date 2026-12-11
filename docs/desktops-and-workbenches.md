@@ -77,7 +77,7 @@ Scripts can't do anything the agent couldn't do itself. The `ahq_script_*` tools
 
 ## Desktops and workbenches
 
-Desktops and workbenches are **resources**: one container each, plus the tool servers it serves. Package servers from the MCP server catalog are resources too (see [Package servers](tools.md#package-servers)). You create them in the UI and give them to agents. Tools that aren't anyone's in particular, like MQTT or the web reader, stay plain tool servers. Tick **All agents** on one under **Settings → Tools** and every agent gets it without you ticking it on each.
+Desktops and workbenches are **resources**: one container each, plus the tool servers it serves. Package servers from the MCP server catalog are resources too (see [Package servers](tools.md#package-servers)), and so are lab tools instances (see [Lab tools](labtools.md#running-instances-from-the-ui)). You create them in the UI and give them to agents. Tools that aren't anyone's in particular, like MQTT or the web reader, stay plain tool servers. Tick **All agents** on one under **Settings → Tools** and every agent gets it without you ticking it on each.
 
 **Create one.** Under **Settings → Desktops & workbenches**, click **+ Desktop** or **+ Workbench**. Or, on an agent's page, click **+ Its own desktop** / **+ Its own workbench**. Agent HQ then:
 1. picks the next free name (`desktop-2`, `workbench-3`…);
@@ -95,7 +95,7 @@ On an agent's page, **Desktops & workbenches** lists them all: tick one to give 
 
 ### Automatic recreate after a rebuild
 
-A running container keeps the image it was made from, so rebuilding the images (`docker compose --profile images build`, which [auto-deploy](auto-deploy.md) runs when `workbench/`, `desktop/` or `mcp-runner/` change) doesn't change what's running by itself. Agent HQ closes that gap: every minute it compares each running workbench and package server with its image, and recreates the ones on an older image, the same as the **Recreate** button, so files, installed packages and saved scripts stay.
+A running container keeps the image it was made from, so rebuilding the images (`docker compose --profile images build`, which [auto-deploy](auto-deploy.md) runs when `workbench/`, `desktop/`, `mcp-runner/` or `labtools/` change) doesn't change what's running by itself. Agent HQ closes that gap: every minute it compares each running workbench, package server and lab tools instance with its image, and recreates the ones on an older image, the same as the **Recreate** button, so files, installed packages and saved scripts stay.
 - **Only when idle.** It waits until no agent that has the resource (sub-agents included) has a job queued or running. A turn waiting on your approval is still running, so it waits for that too.
 - **No half-made connections.** While a container is being replaced, it's flagged in Valkey, and a turn that starts then waits for the new container instead of failing to connect.
 - **Left alone:** stopped containers (you stopped them), ones docker compose runs (take them over first), and desktops, because recreating a desktop closes its browser and you may be using it. Add them with `AHQ_AUTO_RECREATE_KINDS=workbench,package,desktop`.
