@@ -184,8 +184,14 @@ async def test_worker_uses_registered_mcp_tool(hq):
 async def test_workers_are_listed(hq):
     await hq.start_worker(name="gpu-box", pools=["gpu", "default"])
     import asyncio
-    await asyncio.sleep(0.3)
-    workers = (await hq.http.get("/api/system/workers")).json()
+    # The worker registers from its heartbeat loop, so poll for it instead of sleeping a fixed time.
+    workers: list = []
+    for _ in range(100):
+        workers = (await hq.http.get("/api/system/workers")).json()
+        if workers:
+            break
+        await asyncio.sleep(0.1)
+    assert workers, "worker gpu-box never appeared in /api/system/workers within 10s"
     assert workers[0]["name"] == "gpu-box" and workers[0]["pools"] == ["gpu", "default"]
 
 
