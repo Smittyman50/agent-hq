@@ -457,6 +457,11 @@ PG_BIN = _pg_bin()
 STRICT = os.environ.get("AHQ_TEST_STRICT") == "1"
 EXPECTED_SKIPS = (
     "these only exist on Postgres",  # the SQLite run of a Postgres-only check
+    # Real Go and Rust builds (test_workbench.py) need the toolchains, which are in the
+    # workbench image, not the test image. The deploy builds the workbench image after the
+    # tests, and its Dockerfile runs go version and rustc --version, so a broken toolchain
+    # still fails the deploy.
+    "(it is in the workbench image)",
 )
 
 
