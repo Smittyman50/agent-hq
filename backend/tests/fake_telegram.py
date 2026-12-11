@@ -1,6 +1,6 @@
 """A fake Telegram Bot API server for the tests: enough of sendMessage, editMessageText,
-getUpdates, answerCallbackQuery, setMessageReaction, getMe and deleteWebhook to drive
-the Telegram channel end to end. It runs in a thread (uvicorn), on a free port."""
+getUpdates, answerCallbackQuery, setMessageReaction, getMe, deleteWebhook and
+createForumTopic to drive the Telegram channel end to end. It runs in a thread (uvicorn), on a free port."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ class FakeTelegram:
         self.next_update = 1
         self.next_message = 100
         self.polls = 0
+        self.next_topic = 500
+        self.gone_topics: set[int] = set()  # sendMessage there answers "thread not found"
         self.app = FastAPI()
         self.app.post("/bot{token}/{method}")(self._handle)
         self.port = 0
@@ -58,15 +60,23 @@ class FakeTelegram:
         return update
 
     def user_message(self, text: str, *, user_id: int = 42, chat_id: int | None = None,
-                     reply_to: str | int | None = None, name: str = "Mike") -> dict[str, Any]:
+                     reply_to: str | int | None = None, name: str = "Mike",
+                     topic: int | None = None) -> dict[str, Any]:
         with self.lock:
             mid = self.next_message
             self.next_message += 1
         msg: dict[str, Any] = {"message_id": mid, "date": int(time.time()), "text": text,
                                "from": {"id": user_id, "is_bot": False, "first_name": name},
                                "chat": {"id": chat_id or user_id, "type": "private"}}
+        if chat_id and chat_id < 0:
+            msg["chat"] = {"id": chat_id, "type": "supergroup", "is_forum": True, "title": "HQ"}
+        if topic is not None:
+            msg["message_thread_id"], msg["is_topic_message"] = topic, True
         if reply_to is not None:
             msg["reply_to_message"] = {"message_id": int(reply_to), "chat": msg["chat"]}
+        elif topic is not None:  # what Telegram sends: the topic's first (service) message
+            msg["reply_to_message"] = {"message_id": topic, "chat": msg["chat"],
+                                       "forum_topic_created": {"name": "x", "icon_color": 0}}
         return {"message": msg}
 
     def tap(self, message: dict[str, Any], data: str, *, user_id: int = 42, name: str = "Mike") -> dict[str, Any]:
@@ -89,6 +99,13 @@ class FakeTelegram:
             self.calls.append((method, params))
             if method == "getMe":
                 return {"ok": True, "result": BOT}
+            if method == "createForumTopic":
+                tid = self.next_topic
+                self.next_topic += 1
+                return {"ok": True, "result": {"message_thread_id": tid, "name": params.get("name"),
+                                               "icon_color": 0}}
+            if method == "sendMessage" and params.get("message_thread_id") in self.gone_topics:
+                return {"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"}
             if method == "sendMessage":
                 mid = self.next_message
                 self.next_message += 1

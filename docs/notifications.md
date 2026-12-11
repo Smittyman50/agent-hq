@@ -29,6 +29,20 @@ flowchart LR
 3. **Pair an account:** this makes a one-time code that's valid for 10 minutes. Open the `t.me` link it shows and tap **Start**, or send the bot `/start <code>`. Only paired accounts get notices and can answer. Anyone else who finds the bot is ignored without a reply, and logged under **Recent activity**.
 4. **Send a test** to check it arrives.
 
+**A topic for each agent (Telegram):** to talk to each agent in a thread of its own, use a Telegram group with **Topics** instead of a private chat with the bot:
+1. Create a group (just you is fine), open its settings and turn on **Topics**.
+2. Add the bot, and make it an **admin** with the **Manage Topics** right. An admin bot sees every message in the group, so there's no privacy mode to change in @BotFather.
+3. Pair the group: make a pairing code and send `/start <code>` in the group's **General** topic. Notices now come to the group instead of your private chat with the bot.
+4. Send `/topics` in General. Agent HQ makes a topic for every enabled agent that hasn't got one. To give an existing topic to an agent instead, send `/agent <name>` inside it.
+
+Then:
+- **Writing in an agent's topic** talks to that agent, in a conversation of the topic's own, and its answers come back to the topic. `/new` there starts a fresh conversation with that agent.
+- **General** (and any topic not given to an agent) goes to the channel's default agent, as before.
+- **Each agent's notices** (approvals, alerts, done claims and the rest) arrive in its topic, so replies and buttons there work as usual. Notices from agents without a topic go to General.
+- **Taking a topic back:** send `/agent none` in the topic, or **Remove** it under **Agent topics** on the channel. Deleting an agent removes its topics too. If a topic is deleted in Telegram, its agent's notices go to General instead.
+
+Topics also work in a private chat with the bot when its Threaded Mode is turned on in @BotFather, since recent Bot API versions let bots make topics there too. Some Telegram apps don't yet say which topic a message came from in private chats, though, so a group is the more reliable choice for now.
+
 **Setting up Discord:**
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application. On its **Bot** page, **Reset Token** and copy it.
 2. Under **Settings → Notifications**, choose **+ New… → Discord bot**, paste the token and save. Agent HQ checks it with Discord and stores it the same way as a Telegram token.
@@ -52,6 +66,7 @@ On Discord, notices are embeds coloured by kind (alerts by severity), and agents
 - **A reply that starts with approve/yes or deny/no** decides it too, and the rest becomes your note: "no, not on a Friday".
 - **Any other reply to a notice** (a goal question, an alert, an agent's answer) goes to that notice's conversation as your message.
 - **A message that isn't a reply** goes to the channel's **default agent**, in a conversation of the channel's own. `/new` (`!new` on Discord) starts a fresh one, and `/help` (`!help`) lists the commands.
+- **A message in an agent's topic** (Telegram groups with Topics, see above) goes to that agent instead.
 - **Answers come back:**
   - The agent's answer to a turn you started from the chat is sent back to the chat.
   - So is anything in the channel's own conversation.

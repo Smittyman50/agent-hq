@@ -10,8 +10,11 @@ Chat channels also take your answers, from paired people only:
   decide_request, ...), and a reply that starts with approve/deny does too, with the rest
   as your note;
 * any other reply to a notice goes to that notice's conversation as your message;
-* a message that isn't a reply goes to the channel's default agent, in the channel's chat.
-The agent's answer to a turn you started from a chat goes back to that chat.
+* a message that isn't a reply goes to the channel's default agent, in the channel's chat;
+* in a topic given to an agent (/agent <name> there, or /topics to make one per agent),
+  it goes to that agent instead, in the topic's own conversation, and that agent's
+  notices arrive in its topic.
+The agent's answer to a turn you started from a chat goes back to that chat (or topic).
 
 Deciding settles a request everywhere: whichever way you decide it (web UI, Telegram, ...),
 every message sent about it is edited to show the outcome, and its buttons go away.
@@ -33,7 +36,7 @@ from pydantic_ai import FunctionToolset, RunContext
 from sqlmodel import select
 
 from . import db
-from .channels import CHAT_KINDS, ChannelError, driver_for
+from .channels import CHAT_KINDS, ChannelError, address, driver_for
 from .config import settings
 from .models import (
     AgentDef,
@@ -293,16 +296,56 @@ def channels_for(notice: Notice) -> list[NotificationChannel]:
     return [c for c in chans if any(matches(r, notice, names) for r in by_channel.get(c.id, []))]
 
 
-def destinations(ch: NotificationChannel) -> list[str]:
-    """Where a channel's notices go: each paired chat, once (MQTT: its one topic)."""
+def destinations(ch: NotificationChannel, notice: Notice | None = None) -> list[str]:
+    """Where a channel's notices go: each paired chat, once (MQTT: its one topic). A notice
+    from an agent that has a topic in that chat goes to its topic."""
     if ch.kind not in CHAT_KINDS:
         return [""]
+    own: dict[str, str] = {}
+    if notice is not None and notice.agent_name and ch.topics:
+        with db.session() as s:
+            agent = s.exec(select(AgentDef).where(AgentDef.name == notice.agent_name)).first()
+        if agent is not None:
+            own = {str(t["chat_id"]): str(t["topic_id"]) for t in ch.topics if t.get("agent_id") == agent.id}
     seen: list[str] = []
     for p in ch.paired or []:
         c = str(p.get("chat_id") or "")
+        c = address(c, own.get(c)) if c else ""
         if c and c not in seen:
             seen.append(c)
     return seen
+
+
+# --------------------------------------------------------------------------- topics
+
+def topic_of(ch: NotificationChannel, chat_id: str, topic_id: str) -> dict[str, Any] | None:
+    return next((t for t in ch.topics or [] if str(t.get("chat_id")) == str(chat_id)
+                 and str(t.get("topic_id")) == str(topic_id)), None)
+
+
+def set_topic(channel_id: str, chat_id: str, topic_id: str, agent_id: str | None,
+              name: str = "", thread_id: str | None = None) -> None:
+    """Give a topic to an agent (None: take it away)."""
+    with db.session() as s:
+        row = s.get(NotificationChannel, channel_id)
+        if row is None:
+            return
+        keep = [t for t in row.topics or [] if not (str(t.get("chat_id")) == str(chat_id)
+                                                    and str(t.get("topic_id")) == str(topic_id))]
+        if agent_id:
+            keep.append({"chat_id": str(chat_id), "topic_id": str(topic_id), "agent_id": agent_id,
+                         "thread_id": thread_id, "name": name})
+        row.topics = keep
+        s.add(row)
+        s.commit()
+
+
+def _agent_named(name: str) -> AgentDef | None:
+    with db.session() as s:
+        for a in s.exec(select(AgentDef).where(AgentDef.enabled == True)).all():  # noqa: E712
+            if a.name.lower() == name.strip().lstrip("@").lower():
+                return a
+    return None
 
 
 async def dispatch(event: dict[str, Any]) -> bool:
@@ -329,7 +372,7 @@ async def deliver(notice: Notice, ch: NotificationChannel, chat_ids: list[str] |
         _record(notice, ch, "", "", str(e))
         return False
     ok = False
-    for chat_id in (destinations(ch) if chat_ids is None else chat_ids):
+    for chat_id in (destinations(ch, notice) if chat_ids is None else chat_ids):
         try:
             async with asyncio.timeout(30):
                 mid = await drv.send(notice, chat_id, decisions=ch.decisions_allowed)
@@ -409,6 +452,12 @@ class Sender:
     user_id: str
     chat_id: str
     name: str = ""
+    topic_id: str = ""  # a topic in the chat (Telegram forum topics); "" = General / none
+
+    @property
+    def where(self) -> str:
+        """The address answers go to: the chat, or the topic in it."""
+        return address(self.chat_id, self.topic_id)
 
 
 @dataclass
@@ -542,7 +591,7 @@ class Inbox:
         if action not in {a["id"] for a in n.actions}:
             return "That isn't a choice for this request."
         if n.thread_id:  # before deciding: the turn it wakes may answer at once
-            await self.linger(n.thread_id, ch.id, sender.chat_id)
+            await self.linger(n.thread_id, ch.id, sender.where)
         via = f"via {ch.name}" + (f" ({sender.name})" if sender.name else "")
         token = _via.set(via)
         try:
@@ -609,6 +658,16 @@ class Inbox:
             return Reply("You're already paired.")
         if cmd == "/help":
             return Reply(HELP)
+        topic = topic_of(ch, sender.chat_id, sender.topic_id) if sender.topic_id else None
+        if topic is not None and _agent_name(topic.get("agent_id")) is None:
+            topic = None  # its agent was turned off: the default agent answers there for now
+        if cmd == "/agent":
+            return self._agent_cmd(ch, sender, arg)
+        if cmd == "/topics":
+            return Reply(await self._make_topics(ch, sender))
+        if cmd == "/new" and topic is not None:
+            self.new_topic_chat(ch, topic)
+            return Reply(f"New conversation with {_agent_name(topic['agent_id'])}.")
         if cmd == "/new":
             if _agent_name(ch.default_agent_id) is None:
                 return Reply("No default agent is set for this channel (Settings → Notifications).")
@@ -619,9 +678,14 @@ class Inbox:
         if not text:
             return None
         if reply_to:
-            _, n = _delivery(channel_id, sender.chat_id, reply_to)
+            _, n = _delivery(channel_id, sender.where, reply_to)
             if n is not None:
                 return await self._reply_to_notice(ch, sender, n, text, message_id)
+        if topic is not None:
+            tid = topic.get("thread_id") if _thread_live(topic.get("thread_id")) else self.new_topic_chat(ch, topic)
+            await self._post(ch, sender, tid, text, message_id)
+            _log_in(channel_id, "chat", sender, _cut(text, 300), thread_id=tid)
+            return Reply(ack=True)
         if not ch.default_agent_id or _agent_name(ch.default_agent_id) is None:
             return Reply("Reply to a notice to answer it. To chat with an agent from here, set a "
                          "default agent for this channel in Settings → Notifications.")
@@ -648,9 +712,66 @@ class Inbox:
 
     async def _post(self, ch: NotificationChannel, sender: Sender, thread_id: str, text: str,
                     message_id: str) -> None:
-        await self.rt.enqueue_turn(thread_id, text, channel_id=ch.id, chat_id=sender.chat_id,
+        await self.rt.enqueue_turn(thread_id, text, channel_id=ch.id, chat_id=sender.where,
                                    channel_message_id=message_id, via=ch.name)
-        await self.linger(thread_id, ch.id, sender.chat_id)
+        await self.linger(thread_id, ch.id, sender.where)
+
+    def _agent_cmd(self, ch: NotificationChannel, sender: Sender, arg: str) -> Reply:
+        """/agent <name> in a topic: that agent answers there. /agent none: the default again."""
+        if not sender.topic_id:
+            return Reply("Send /agent <name> inside a topic to give that topic to an agent. "
+                         "Or send /topics here to make a topic for every agent.")
+        arg = arg.strip()
+        current = topic_of(ch, sender.chat_id, sender.topic_id)
+        if not arg:
+            who = _agent_name(current["agent_id"]) if current else None
+            return Reply(f"This topic talks to {who}." if who else
+                         "This topic isn't given to an agent: send /agent <name> here.")
+        if arg.lower() in ("none", "off", "default"):
+            set_topic(ch.id, sender.chat_id, sender.topic_id, None)
+            _log_in(ch.id, "topic", sender, f"topic {sender.topic_id}: no agent")
+            return Reply("This topic now goes to " + (_agent_name(ch.default_agent_id) or "nobody")
+                         + ", the channel's default agent.")
+        agent = _agent_named(arg)
+        if agent is None:
+            return Reply(f"No enabled agent is called {arg}.")
+        set_topic(ch.id, sender.chat_id, sender.topic_id, agent.id, agent.name)
+        _log_in(ch.id, "topic", sender, f"topic {sender.topic_id}: {agent.name}")
+        return Reply(f"This topic now talks to {agent.name}. Its notices will come here too.")
+
+    async def _make_topics(self, ch: NotificationChannel, sender: Sender) -> str:
+        """/topics: a topic for every enabled agent that hasn't one in this chat yet."""
+        with db.session() as s:
+            agents = s.exec(select(AgentDef).where(AgentDef.enabled == True)  # noqa: E712
+                            .order_by(AgentDef.name)).all()
+        have = {t.get("agent_id") for t in ch.topics or [] if str(t.get("chat_id")) == sender.chat_id}
+        todo = [a for a in agents if a.id not in have]
+        if not todo:
+            return "Every agent already has a topic here."
+        made: list[str] = []
+        drv = driver_for(ch)
+        for a in todo:
+            try:
+                topic_id = await drv.create_topic(sender.chat_id, a.name)
+            except ChannelError as e:
+                done = f" Made: {', '.join(made)}." if made else ""
+                return (f"Couldn't make a topic for {a.name}: {e}.{done} Turn on Topics for this group "
+                        "and make the bot an admin that can manage topics, then try again.")
+            set_topic(ch.id, sender.chat_id, topic_id, a.id, a.name)
+            made.append(a.name)
+        _log_in(ch.id, "topic", sender, "made topics for " + ", ".join(made))
+        return f"Made a topic for {', '.join(made)}. Write in one to talk to that agent."
+
+    def new_topic_chat(self, ch: NotificationChannel, topic: dict[str, Any]) -> str:
+        name = _agent_name(topic["agent_id"]) or "agent"
+        with db.session() as s:
+            t = Thread(agent_id=topic["agent_id"], title=f"{ch.name}: {name}")
+            s.add(t)
+            s.commit()
+            s.refresh(t)
+            tid = t.id
+        set_topic(ch.id, topic["chat_id"], topic["topic_id"], topic["agent_id"], name, tid)
+        return tid
 
     def new_chat(self, ch: NotificationChannel) -> str:
         name = _agent_name(ch.default_agent_id) or "agent"
@@ -677,7 +798,9 @@ HELP = ("Agent HQ\n"
         "• Buttons decide requests. Or reply to a request with approve or deny, and a note after it.\n"
         "• Reply to any other notice or agent message to continue that conversation.\n"
         "• Write without replying to talk to this channel's default agent.\n"
-        "• /new starts a new conversation with it (!new on Discord).")
+        "• /new starts a new conversation with it (!new on Discord).\n"
+        "• In a group with Topics: /topics makes a topic for every agent, and /agent <name> in "
+        "a topic gives it to that agent. Write in an agent's topic to talk to it.")
 
 
 def _agent_name(agent_id: str | None) -> str | None:
@@ -722,6 +845,13 @@ async def reply_back(rt, thread_id: str, job, text: str, agent_name: str) -> Non
             for ch in own:
                 for c in destinations(ch):
                     targets[(ch.id, c)] = None
+            with db.session() as s:
+                chats = s.exec(select(NotificationChannel).where(
+                    NotificationChannel.kind.in_(CHAT_KINDS))).all()
+            for ch in chats:
+                for t in ch.topics or []:
+                    if t.get("thread_id") == thread_id:
+                        targets[(ch.id, address(t["chat_id"], t["topic_id"]))] = None
             if not targets and meta.get("kind") not in NOT_LINGERING:
                 raw = await rt.broker.r.get(f"ahq:channel:linger:{thread_id}")
                 if raw:

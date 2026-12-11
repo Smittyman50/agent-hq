@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from ..config import settings
-from . import ChannelError, Driver, chunks, footer
+from . import ChannelError, Driver, address, chunks, footer, split_address
 
 log = logging.getLogger("agent_hq.channels.telegram")
 
@@ -130,19 +130,36 @@ class TelegramDriver(Driver):
 
     async def _send(self, chat_id: str, text: str, markup: dict | None = None,
                     reply_to: str | None = None) -> str:
-        params: dict[str, Any] = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+        chat, topic = split_address(chat_id)
+        params: dict[str, Any] = {"chat_id": chat, "text": text, "parse_mode": "HTML",
                                   "link_preview_options": {"is_disabled": True}}
+        if topic:
+            params["message_thread_id"] = int(topic)
         if markup:
             params["reply_markup"] = markup
         if reply_to:
             params["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
-        msg = await self.call("sendMessage", params)
+        try:
+            msg = await self.call("sendMessage", params)
+        except TelegramError as e:
+            if not (topic and "thread not found" in str(e).lower()):
+                raise
+            # The topic was deleted or closed: General rather than nothing.
+            log.warning("telegram: topic %s in %s is gone, sending to the chat instead", topic, chat)
+            params.pop("message_thread_id")
+            params.pop("reply_parameters", None)
+            msg = await self.call("sendMessage", params)
         return str(msg.get("message_id", ""))
+
+    async def create_topic(self, chat_id: str, name: str) -> str:
+        chat, _ = split_address(chat_id)
+        topic = await self.call("createForumTopic", {"chat_id": chat, "name": name[:128]})
+        return str(topic.get("message_thread_id", ""))
 
     async def settle(self, notice, chat_id: str, message_id: str) -> None:
         try:
             await self.call("editMessageText", {
-                "chat_id": chat_id, "message_id": int(message_id), "parse_mode": "HTML",
+                "chat_id": split_address(chat_id)[0], "message_id": int(message_id), "parse_mode": "HTML",
                 "text": self.render(notice, decisions=True),
                 "link_preview_options": {"is_disabled": True}})
         except TelegramError as e:
@@ -155,7 +172,7 @@ class TelegramDriver(Driver):
     async def acknowledge(self, chat_id: str, message_id: str) -> None:
         try:
             await self.call("setMessageReaction", {
-                "chat_id": chat_id, "message_id": int(message_id),
+                "chat_id": split_address(chat_id)[0], "message_id": int(message_id),
                 "reaction": [{"type": "emoji", "emoji": "👍"}]})
         except ChannelError:
             pass  # older Bot API servers, or reactions turned off in that chat
@@ -214,7 +231,7 @@ class TelegramDriver(Driver):
         if cq := update.get("callback_query"):
             frm, msg = cq.get("from") or {}, cq.get("message") or {}
             sender = Sender(user_id=str(frm.get("id", "")), chat_id=str((msg.get("chat") or {}).get("id", "")),
-                            name=sender_name(frm))
+                            name=sender_name(frm), topic_id=_topic_of(msg))
             data = cq.get("data") or ""
             text = "That button isn't one of Agent HQ's."
             if data.startswith(ACTION_PREFIX):
@@ -228,8 +245,11 @@ class TelegramDriver(Driver):
         if not m or not m.get("from") or m["from"].get("is_bot"):
             return
         chat_id = str((m.get("chat") or {}).get("id", ""))
-        sender = Sender(user_id=str(m["from"].get("id", "")), chat_id=chat_id, name=sender_name(m["from"]))
-        reply_to = (m.get("reply_to_message") or {}).get("message_id")
+        sender = Sender(user_id=str(m["from"].get("id", "")), chat_id=chat_id, name=sender_name(m["from"]),
+                        topic_id=_topic_of(m))
+        quoted = m.get("reply_to_message") or {}
+        # In a topic, a message that replies to nothing points at the topic's first message.
+        reply_to = None if quoted.get("forum_topic_created") else quoted.get("message_id")
         files = any(m.get(k) for k in ("photo", "document", "voice", "video", "audio", "sticker"))
         out = await inbox.on_message(self.row.id, sender, m.get("text") or m.get("caption") or "",
                                      reply_to=str(reply_to) if reply_to else None,
@@ -238,9 +258,17 @@ class TelegramDriver(Driver):
             return
         if out.text:
             with _suppress():
-                await self.send_text(chat_id, out.text, reply_to=str(m.get("message_id", "")))
+                await self.send_text(address(chat_id, sender.topic_id), out.text,
+                                     reply_to=str(m.get("message_id", "")))
         if out.ack:
             await self.acknowledge(chat_id, str(m.get("message_id", "")))
+
+
+def _topic_of(m: dict[str, Any]) -> str:
+    """The topic a message is in ("" for General or a chat without topics)."""
+    if m.get("is_topic_message") and m.get("message_thread_id"):
+        return str(m["message_thread_id"])
+    return ""
 
 
 class _suppress:

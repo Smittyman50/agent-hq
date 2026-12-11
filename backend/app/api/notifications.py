@@ -54,6 +54,7 @@ def _routes(s: Session, channel_id: str) -> list[NotificationRoute]:
 
 def _out(s: Session, ch: NotificationChannel) -> dict[str, Any]:
     cfg = dict(ch.config or {})
+    names = {a.id: a.name for a in s.exec(select(AgentDef)).all()} if ch.topics else {}
     return {
         "id": ch.id, "name": ch.name, "kind": ch.kind, "enabled": ch.enabled,
         "chat": ch.kind in CHAT_KINDS, "decisions_allowed": ch.decisions_allowed,
@@ -62,6 +63,9 @@ def _out(s: Session, ch: NotificationChannel) -> dict[str, Any]:
         "topic": cfg.get("topic", ""), "message_content": bool(cfg.get("message_content")),
         "invite_link": driver_for(ch).invite_link() if ch.kind == "discord" else "",
         "paired": [{k: p.get(k) for k in ("user_id", "name", "chat_id", "paired_at")} for p in ch.paired or []],
+        "topics": [{"chat_id": t.get("chat_id"), "topic_id": t.get("topic_id"), "agent_id": t.get("agent_id"),
+                    "agent_name": names.get(t.get("agent_id"), t.get("name") or ""),
+                    "thread_id": t.get("thread_id")} for t in ch.topics or []],
         "pairing_open": bool(ch.pairing_code and ch.pairing_expires_at
                              and nt._aware(ch.pairing_expires_at) > datetime.now(timezone.utc)),
         "last_error": ch.last_error, "last_ok_at": ch.last_ok_at, "created_at": ch.created_at,
@@ -219,6 +223,15 @@ def unpair(channel_id: str, user_id: str, s: Session = Depends(get_session)):
     ch.paired = [p for p in ch.paired or [] if str(p.get("user_id")) != user_id]
     s.add(ch)
     s.commit()
+
+
+@router.delete("/channels/{channel_id}/topics/{chat_id}/{topic_id}", status_code=204)
+def remove_topic(channel_id: str, chat_id: str, topic_id: str, s: Session = Depends(get_session)):
+    """Take a topic away from its agent: messages there go to the default agent again. The
+    topic itself stays in the chat (delete it there if you like)."""
+    if s.get(NotificationChannel, channel_id) is None:
+        raise HTTPException(404)
+    nt.set_topic(channel_id, chat_id, topic_id, None)
 
 
 @router.post("/channels/{channel_id}/test")

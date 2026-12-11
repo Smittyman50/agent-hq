@@ -146,6 +146,11 @@ def purge(s: Session, agent: AgentDef) -> list[str]:
            .values(default_agent_id=None, chat_thread_id=None))
     s.exec(sa_update(NotificationChannel).where(NotificationChannel.chat_thread_id.in_(tids))
            .values(chat_thread_id=None))
+    for ch in s.exec(select(NotificationChannel)).all():  # its topics go back to the default agent
+        if any(t.get("agent_id") in ids or t.get("thread_id") in tids for t in ch.topics or []):
+            ch.topics = [{**t, "thread_id": None if t.get("thread_id") in tids else t.get("thread_id")}
+                         for t in ch.topics if t.get("agent_id") not in ids]
+            s.add(ch)
     for r in s.exec(select(NotificationRoute)).all():
         if set(r.agent_ids or []) & set(ids):
             r.agent_ids = [a for a in r.agent_ids if a not in ids]

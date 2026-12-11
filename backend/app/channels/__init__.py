@@ -9,6 +9,10 @@ live in app/notifications.py, so a new kind of channel is one small file here:
 * send_text(chat_id, text, reply_to)  a plain answer to something you sent
 * listen(inbox)  (chat channels) a long-lived loop that hands what you send to the inbox
 * check()  is the configuration usable? e.g. the bot's name, from its token
+* create_topic(chat_id, name)  (Telegram) a forum topic for an agent
+
+A chat_id may name a topic in a chat as "<chat>/<topic>" (Telegram forum topics): the
+driver splits it. Everything else treats it as an opaque address.
 """
 
 from __future__ import annotations
@@ -52,6 +56,10 @@ class Driver:
     async def listen(self, inbox: Any) -> None:
         raise NotImplementedError
 
+    async def create_topic(self, chat_id: str, name: str) -> str:
+        """Make a topic in a chat and return its ID."""
+        raise ChannelError(f"{self.label or self.kind} channels have no topics")
+
     async def close(self) -> None:
         return None
 
@@ -71,6 +79,16 @@ def driver_for(row: NotificationChannel) -> Driver:
     if cls is None:
         raise ChannelError(f"unknown channel kind {row.kind!r}")
     return cls(row)
+
+
+def address(chat_id: str, topic_id: str | None = None) -> str:
+    """Where to send: a chat, or a topic in it ("<chat>/<topic>")."""
+    return f"{chat_id}/{topic_id}" if topic_id else str(chat_id)
+
+
+def split_address(addr: str) -> tuple[str, str | None]:
+    chat, _, topic = str(addr).partition("/")
+    return chat, (topic or None)
 
 
 KINDS = ("mqtt", "telegram", "discord")

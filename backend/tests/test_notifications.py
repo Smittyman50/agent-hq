@@ -392,3 +392,117 @@ def test_the_bot_token_never_reaches_the_logs(caplog):
         logging.getLogger("httpx").info('HTTP Request: POST %s "HTTP/1.1 200 OK"',
                                         "https://api.telegram.org/bot123456:AAH-secret_x/getUpdates")
     assert "AAH-secret_x" not in caplog.text and "/bot<token>/getUpdates" in caplog.text
+
+
+# --------------------------------------------------------------------------- agent topics
+
+GROUP = -1001234
+
+
+async def _paired_in_group(hq, tg, **body) -> dict:
+    r = await hq.http.post("/api/notifications/channels", json={
+        "name": "HQ group", "kind": "telegram", "token": GOOD_TOKEN, **body})
+    ch = r.json()
+    code = (await hq.http.post(f"/api/notifications/channels/{ch['id']}/pair")).json()
+    tg.push(tg.user_message(f"/start@hq_test_bot {code['code']}", chat_id=GROUP))
+    await _until(lambda: _channel(ch["id"]).paired)
+    assert _channel(ch["id"]).paired[0]["chat_id"] == str(GROUP)
+    return ch
+
+
+def _topics(cid: str) -> dict[str, dict]:
+    return {t["name"]: t for t in _channel(cid).topics or []}
+
+
+async def test_topics_give_each_agent_its_own_thread(hq, tg):
+    duke = await hq.agent(name="Duke", model="fake:echo")
+    breaker = await hq.agent(name="Breaker", model="fake:echo")
+    ch = await _paired_in_group(hq, tg, default_agent_id=duke["id"])
+    await hq.start_worker()
+    # /topics in General makes one per agent.
+    n = len(tg.sent())
+    tg.push(tg.user_message("/topics", chat_id=GROUP))
+    made = (await tg.wait_sent(n + 1))[-1]
+    assert "Made a topic for Breaker, Duke" in made["text"] and "message_thread_id" not in made
+    assert [p["name"] for p in tg.sent("createForumTopic")] == ["Breaker", "Duke"]
+    topics = _topics(ch["id"])
+    bt = int(topics["Breaker"]["topic_id"])
+    # Writing in Breaker's topic talks to Breaker, and the answer comes back to that topic.
+    tg.push(tg.user_message("check the switches", chat_id=GROUP, topic=bt))
+    reply = await _until(lambda: [m for m in tg.sent() if "You said: check the switches" in m["text"]])
+    assert reply[0]["text"].startswith("<b>Breaker</b>") and reply[0]["message_thread_id"] == bt
+    tid = _topics(ch["id"])["Breaker"]["thread_id"]
+    with db.session() as s:
+        assert s.get(Thread, tid).agent_id == breaker["id"]
+    # General still goes to the default agent, in General.
+    tg.push(tg.user_message("hello", chat_id=GROUP))
+    hi = await _until(lambda: [m for m in tg.sent() if "You said: hello" in m["text"]])
+    assert hi[0]["text"].startswith("<b>Duke</b>") and "message_thread_id" not in hi[0]
+    # A reply to Breaker's answer, inside the topic, continues the same conversation.
+    tg.push(tg.user_message("and the APs?", chat_id=GROUP, topic=bt, reply_to=reply[0]["message_id"]))
+    await _until(lambda: [m for m in tg.sent() if "You said: and the APs?" in m["text"]])
+    assert [m.content for m in hq.messages(tid) if m.role == Role.user] == ["check the switches", "and the APs?"]
+    # /new in the topic starts another conversation with Breaker.
+    tg.push(tg.user_message("/new", chat_id=GROUP, topic=bt))
+    await _until(lambda: _topics(ch["id"])["Breaker"]["thread_id"] != tid)
+    # Running /topics again makes nothing new.
+    n = len(tg.sent())
+    tg.push(tg.user_message("/topics", chat_id=GROUP))
+    assert "already has a topic" in (await tg.wait_sent(n + 1))[-1]["text"]
+    listed = next(c for c in (await hq.http.get("/api/notifications/channels")).json()
+                  if c["id"] == ch["id"])["topics"]
+    assert sorted(t["agent_name"] for t in listed) == ["Breaker", "Duke"]
+
+
+async def test_agent_command_and_notices_go_to_the_agents_topic(hq, tg):
+    duke = await hq.agent(name="Duke", model="fake:echo")
+    await hq.agent(name="Breaker", model="fake:alerter", can_alert=True)
+    ch = await _paired_in_group(hq, tg, default_agent_id=duke["id"])
+    await hq.start_worker()
+    n = len(tg.sent())
+    tg.push(tg.user_message("/agent breaker", chat_id=GROUP, topic=77))
+    ok = (await tg.wait_sent(n + 1))[-1]
+    assert "now talks to Breaker" in ok["text"] and ok["message_thread_id"] == 77
+    # Breaker's alert, raised from a conversation in the web UI, lands in its topic.
+    breaker = _topics(ch["id"])["Breaker"]["agent_id"]
+    t = await hq.thread(breaker)
+    await hq.say(t["id"], "gateway 1")
+    alert = await _until(lambda: [m for m in tg.sent() if "WAN down" in m["text"]])
+    assert alert[0]["message_thread_id"] == 77 and alert[0]["chat_id"] == str(GROUP)
+    # /agent outside a topic explains itself; an unknown name is refused.
+    n = len(tg.sent())
+    tg.push(tg.user_message("/agent breaker", chat_id=GROUP))
+    assert "inside a topic" in (await tg.wait_sent(n + 1))[-1]["text"]
+    tg.push(tg.user_message("/agent nobody", chat_id=GROUP, topic=77))
+    assert "No enabled agent" in (await tg.wait_sent(n + 2))[-1]["text"]
+    # /agent none hands the topic back to the default agent.
+    tg.push(tg.user_message("/agent none", chat_id=GROUP, topic=77))
+    await _until(lambda: not _channel(ch["id"]).topics)
+
+
+async def test_a_deleted_topic_falls_back_to_general(hq, tg):
+    await hq.agent(name="Breaker", model="fake:alerter", can_alert=True)
+    ch = await _paired_in_group(hq, tg)
+    await hq.start_worker()
+    tg.push(tg.user_message("/agent Breaker", chat_id=GROUP, topic=88))
+    await _until(lambda: _channel(ch["id"]).topics)
+    tg.gone_topics.add(88)
+    t = await hq.thread(_channel(ch["id"]).topics[0]["agent_id"])
+    await hq.say(t["id"], "gateway 1")
+    # The first try names the topic and is refused; the second goes to General.
+    alert = await _until(lambda: [m for m in tg.sent() if "WAN down" in m["text"]][1:])
+    assert alert[0]["chat_id"] == str(GROUP) and "message_thread_id" not in alert[0]
+
+
+async def test_removing_topics_from_the_ui_and_by_deleting_the_agent(hq, tg):
+    duke = await hq.agent(name="Duke", model="fake:echo")
+    breaker = await hq.agent(name="Breaker", model="fake:echo")
+    ch = await _paired_in_group(hq, tg, default_agent_id=duke["id"])
+    tg.push(tg.user_message("/topics", chat_id=GROUP))
+    await _until(lambda: len(_channel(ch["id"]).topics or []) == 2)
+    d = _topics(ch["id"])["Duke"]
+    r = await hq.http.delete(f"/api/notifications/channels/{ch['id']}/topics/{d['chat_id']}/{d['topic_id']}")
+    assert r.status_code == 204 and list(_topics(ch["id"])) == ["Breaker"]
+    await hq.http.put(f"/api/agents/{breaker['id']}", json={**breaker, "enabled": False})
+    assert (await hq.http.delete(f"/api/agents/{breaker['id']}/permanent")).status_code == 204
+    assert not _channel(ch["id"]).topics

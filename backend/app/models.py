@@ -1178,6 +1178,10 @@ class NotificationChannel(SQLModel, table=True):
     # The people allowed to use it, paired with a code from the UI, and where their notices
     # go: [{"user_id", "chat_id", "name", "paired_at"}]. Anyone else is ignored.
     paired: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
+    # Topics given to agents (Telegram forum topics): a message in one goes to that agent, in
+    # a conversation of the topic's own, and that agent's notices go there too.
+    # [{"chat_id", "topic_id", "agent_id", "thread_id", "name"}]
+    topics: list[dict[str, Any]] | None = Field(default_factory=list, sa_column=Column(JSON))
     pairing_code: str | None = None
     pairing_expires_at: datetime | None = None
     enabled: bool = True

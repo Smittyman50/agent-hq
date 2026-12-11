@@ -173,6 +173,8 @@ export interface NotifyChannel {
   message_content?: boolean; // Discord: ask for the Message Content intent
   invite_link?: string;      // Discord: add the bot to a server
   paired?: { user_id: string; name: string; chat_id: string; paired_at: string }[];
+  // Telegram topics given to agents (/topics or /agent <name> in the chat)
+  topics?: { chat_id: string; topic_id: string; agent_id: string; agent_name: string; thread_id: string | null }[];
   pairing_open?: boolean;
   last_error?: string;
   last_ok_at?: string | null;
@@ -1165,6 +1167,9 @@ export class Api {
   deleteChannel(id: string) { return this.http.delete(`/api/notifications/channels/${id}`); }
   pairChannel(id: string) { return this.http.post<PairingCode>(`/api/notifications/channels/${id}/pair`, {}); }
   unpair(id: string, userId: string) { return this.http.delete(`/api/notifications/channels/${id}/paired/${userId}`); }
+  removeTopic(id: string, chatId: string, topicId: string) {
+    return this.http.delete(`/api/notifications/channels/${id}/topics/${encodeURIComponent(chatId)}/${encodeURIComponent(topicId)}`);
+  }
   testChannel(id: string) { return this.http.post<{ sent: boolean }>(`/api/notifications/channels/${id}/test`, {}); }
   channelLog(id: string) { return this.http.get<ChannelLogRow[]>(`/api/notifications/channels/${id}/log`); }
   subagentCaps() { return this.http.get<SubagentCaps>('/api/settings/subagents'); }

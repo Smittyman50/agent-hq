@@ -161,6 +161,20 @@ function blankRoute(types: string[] = []): NoticeRoute {
             <p class="hint inline-hint"><a [routerLink]="['/chat', d.chat_thread_id]">Open the chat conversation</a>.
               {{ d.kind === 'discord' ? '!new' : '/new' }} in the chat starts another.</p>
           }
+          @if (d.kind === 'telegram') {
+            <h3>Agent topics</h3>
+            <p class="hint inline-hint">Give each agent a topic of its own: in a group with Topics turned on (bot paired
+              there and made an admin that can manage topics), send <code>/topics</code> to make one per agent, or
+              <code>/agent &lt;name&gt;</code> inside a topic. Writing in a topic talks to its agent, and that agent's
+              notices arrive there.</p>
+            <table class="grid">
+              @for (t of d.topics ?? []; track t.chat_id + '/' + t.topic_id) {
+                <tr><td>{{ t.agent_name || 'agent' }}</td><td class="muted small">topic {{ t.topic_id }}</td>
+                  <td>@if (t.thread_id) { <a [routerLink]="['/chat', t.thread_id]">Conversation</a> }</td>
+                  <td><button type="button" class="ghost small" (click)="removeTopic(d, t.chat_id, t.topic_id)">Remove</button></td></tr>
+              } @empty { <tr><td class="muted">No topics yet.</td></tr> }
+            </table>
+          }
         }
 
         @if (d.id) {
@@ -301,6 +315,10 @@ export class NotificationsPage implements OnInit {
         if (this.draft()?.id === id) { this.edit(c, false); }
       } else if (c?.pairing_open) { this.watchPairing(id, before, tries + 1); }
     }), 5000);
+  }
+
+  removeTopic(d: NotifyChannel, chatId: string, topicId: string) {
+    this.api.removeTopic(d.id!, chatId, topicId).subscribe(() => this.reload(d.id));
   }
 
   unpair(d: NotifyChannel, userId: string) {
