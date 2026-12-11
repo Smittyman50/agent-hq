@@ -70,6 +70,9 @@ die() { printf '\nDEPLOY FAILED: %s\n' "$*" >&2; rollback_hint; exit 1; }
 # with system packages and Python dependencies are cached between deploys). The suite then
 # runs twice at once, on SQLite and on Postgres (every test on a fresh database of its own),
 # in strict mode: a test that skips because something it needs is missing fails instead.
+# /tmp is a tmpfs, so the test databases (SQLite files and the throwaway Postgres cluster)
+# live in RAM: on a VM disk the suite spends most of its time waiting on fsync, and the
+# SQLite run takes more than twice as long without it.
 run_tests() {
   local commit tmp rc=0 db
   commit="$(git rev-parse --short "$1")"
@@ -80,7 +83,7 @@ run_tests() {
   tmp="$(mktemp -d)"
   declare -A pid=()
   for db in sqlite postgres; do
-    docker run --rm -e AHQ_TEST_DB="$db" -e AHQ_TEST_STRICT=1 "$TEST_IMAGE" >"$tmp/$db.log" 2>&1 &
+    docker run --rm --tmpfs /tmp:rw,exec,size=3g -e AHQ_TEST_DB="$db" -e AHQ_TEST_STRICT=1 "$TEST_IMAGE" >"$tmp/$db.log" 2>&1 &
     pid[$db]=$!
   done
   for db in sqlite postgres; do

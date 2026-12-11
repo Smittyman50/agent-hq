@@ -3,10 +3,10 @@
 # Chromium + Node (the browser tool server and PGlite tests).
 #
 # deploy/autodeploy/deploy.sh builds it from the commit being deployed (git archive | docker
-# build -) and runs the suite in it twice, on SQLite and on Postgres. By hand, from the
-# checkout:
+# build -) and runs the suite in it twice, on SQLite and on Postgres, with /tmp as a tmpfs so
+# the test databases live in RAM (much faster than a VM disk). By hand, from the checkout:
 #   docker build -t agent-hq-test -f deploy/test/Dockerfile .
-#   docker run --rm -e AHQ_TEST_DB=postgres -e AHQ_TEST_STRICT=1 agent-hq-test
+#   docker run --rm --tmpfs /tmp:rw,exec,size=3g -e AHQ_TEST_DB=postgres -e AHQ_TEST_STRICT=1 agent-hq-test
 FROM python:3.13
 
 RUN apt-get update \

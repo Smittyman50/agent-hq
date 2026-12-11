@@ -13,8 +13,10 @@ The tests use scripted fake models (no LLM needed), a real `valkey-server` or `r
 
 ```bash
 docker build -t agent-hq-test -f deploy/test/Dockerfile .
-docker run --rm -e AHQ_TEST_DB=postgres -e AHQ_TEST_STRICT=1 agent-hq-test
+docker run --rm --tmpfs /tmp:rw,exec,size=3g -e AHQ_TEST_DB=postgres -e AHQ_TEST_STRICT=1 agent-hq-test
 ```
+
+`--tmpfs` keeps the test databases in RAM; without it, on a VM disk, the suite spends most of its time waiting on fsync.
 
 They cover:
 

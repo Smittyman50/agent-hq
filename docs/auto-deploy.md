@@ -197,8 +197,8 @@ bash deploy/autodeploy/deploy.sh <commit>    # up to a given commit on main
 
   ```bash
   docker build -t agent-hq-test -f deploy/test/Dockerfile .
-  docker run --rm -e AHQ_TEST_DB=postgres -e AHQ_TEST_STRICT=1 agent-hq-test   # or AHQ_TEST_DB=sqlite
-  docker run --rm -e AHQ_TEST_DB=postgres agent-hq-test pytest -q tests/test_stop.py   # one file
+  docker run --rm --tmpfs /tmp:rw,exec,size=3g -e AHQ_TEST_DB=postgres -e AHQ_TEST_STRICT=1 agent-hq-test   # or AHQ_TEST_DB=sqlite
+  docker run --rm --tmpfs /tmp:rw,exec,size=3g -e AHQ_TEST_DB=postgres agent-hq-test pytest -q tests/test_stop.py   # one file
   ```
 - **Before the start step** (fetch, build, schema check, backup): the old version is still
   running and nothing was migrated. Fix the cause and run the workflow again.
