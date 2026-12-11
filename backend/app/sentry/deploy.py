@@ -225,9 +225,21 @@ def _running(info: dict | None) -> bool:
     return bool(info) and (info.get("State") or {}).get("Status") in ("running", "restarting")
 
 
+async def _stop_then_remove(d: resources.Docker) -> None:
+    """Stop the old sentry before removing it, so it says on Telegram that it's stopping.
+
+    Removing with force alone kills it outright and its goodbye is never sent. A stop that
+    fails doesn't keep it from being removed."""
+    try:
+        await d.stop(CONTAINER)
+    except resources.DockerError as e:
+        log.info("sentry: couldn't stop it before removing it: %s", e)
+    await d.remove(CONTAINER)
+
+
 async def _create(d: resources.Docker, image: str, cfg: dict[str, Any], *, replace: bool) -> None:
     if replace:
-        await d.remove(CONTAINER)
+        await _stop_then_remove(d)
     if not await d.network(NETWORK):
         await d.create_network(NETWORK, {LABEL: "sentry"})
     await d.create(CONTAINER, spec(image, cfg))
@@ -280,7 +292,7 @@ async def _ensure(d: resources.Docker) -> dict[str, Any]:
             if d.enabled:
                 info = await d.inspect(CONTAINER)
                 if info and ((info.get("Config") or {}).get("Labels") or info.get("Labels") or {}).get(LABEL) == "sentry":
-                    await d.remove(CONTAINER)
+                    await _stop_then_remove(d)
         except resources.DockerError as e:
             log.warning("sentry: couldn't remove its container: %s", e)
         return get_state()

@@ -111,8 +111,14 @@ async def test_it_is_kept_running_and_moves_to_a_new_image(hq, docker):
 
     os.environ["AHQ_SENTRY_IMAGE"] = "sha256:new"
     reload_settings()
+    docker.calls.clear()
     await deploy.ensure()
     assert _container(docker)["Image"] == "sha256:new" and _container(docker)["Labels"]["agent-hq.spec"] != before
+    # The old one was stopped before it was removed, so it could say it was stopping.
+    stop = ("POST", f"/containers/{deploy.CONTAINER}/stop")
+    delete = ("DELETE", f"/containers/{deploy.CONTAINER}")
+    assert stop in docker.calls and delete in docker.calls
+    assert docker.calls.index(stop) < docker.calls.index(delete)
 
 
 async def test_a_sentry_from_an_older_compose_file_is_removed(hq, docker):
