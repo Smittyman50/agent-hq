@@ -136,26 +136,41 @@ import { Avatar } from './avatar';
         <datalist id="pools">@for (p of pools(); track p) { <option [value]="p"></option> }</datalist>
 
         <fieldset>
-          <legend>Tools (MCP servers)</legend>
-          @for (t of plainServers(); track t.id) {
-            @if (t.all_agents) {
-              <label class="check" title="Set on Settings → Tool servers: every agent gets it"><input type="checkbox" checked disabled>
-                {{ t.name }} <small>all agents · {{ t.description }}</small></label>
-            } @else {
-              <label class="check"><input type="checkbox" [checked]="d.tool_server_ids.includes(t.id!)"
-                (change)="toggle(d.tool_server_ids, t.id!)"> {{ t.name }} <small>{{ t.description }}</small></label>
+          <legend>Tool servers</legend>
+          @for (row of toolRows(); track row.id) {
+            @if (row.server; as t) {
+              @if (t.all_agents) {
+                <label class="check" title="Set on Settings → Tool servers: every agent gets it"><input type="checkbox" checked disabled>
+                  {{ t.name }} <small>all agents · {{ t.description }}</small></label>
+              } @else {
+                <label class="check"><input type="checkbox" [checked]="d.tool_server_ids.includes(t.id!)"
+                  (change)="toggle(d.tool_server_ids, t.id!)"> {{ t.name }} <small>{{ t.description }}</small></label>
+              }
+            } @else if (row.res; as r) {
+              <label class="check" [class.muted]="takenBy(d, r)">
+                <input type="checkbox" [checked]="hasRes(d, r)" [disabled]="!!takenBy(d, r)" (change)="toggleRes(d, r)">
+                {{ r.name }} <span class="pill">{{ r.kind === 'lab' ? 'lab tools' : 'package' }}</span>
+                @if (r.scope === 'dedicated') { <span class="pill">dedicated</span> }
+                <small>{{ takenBy(d, r) ? 'dedicated to ' + takenBy(d, r) : r.description }}</small></label>
             }
-          } @empty { <p class="hint">No tool servers registered yet (Settings → Tool servers).</p> }
+          } @empty { <p class="hint">No tool servers yet (Settings → Tool servers, or lab tools on Resources).</p> }
+          <p class="hint inline-hint">Lab tools and package servers run in containers Agent HQ manages on
+            <a routerLink="/settings/resources">Resources</a>; approvals for every server are on
+            <a routerLink="/settings/tools">Tool servers</a>.</p>
+          <label class="check"><input type="checkbox" name="canalert" [(ngModel)]="d.can_alert">
+            Alerts <small>let it ping you on your notification channels (Telegram, MQTT) when something needs you
+            now. Your reply comes back to its conversation. Routing and the hourly cap are on
+            <a routerLink="/settings/notifications">Notifications</a>.</small></label>
         </fieldset>
 
         <fieldset>
-          <legend>Resources</legend>
-          @for (r of resources(); track r.id) {
+          <legend>Workspaces</legend>
+          @for (r of workspaces(); track r.id) {
             <label class="check" [class.muted]="takenBy(d, r)">
               <input type="checkbox" [checked]="hasRes(d, r)" [disabled]="!!takenBy(d, r)" (change)="toggleRes(d, r)">
               {{ r.name }} <span class="pill">{{ r.scope }}</span>
               <small>{{ takenBy(d, r) ? 'dedicated to ' + takenBy(d, r) : r.description }}</small></label>
-          } @empty { <p class="hint inline-hint">None yet.</p> }
+          } @empty { <p class="hint inline-hint">No desktops or workbenches yet.</p> }
           <div class="actions">
             <button type="button" class="ghost" (click)="newOwn(d, 'desktop')" [disabled]="!d.id || resBusy()">+ Its own desktop</button>
             <button type="button" class="ghost" (click)="newOwn(d, 'workbench')" [disabled]="!d.id || resBusy()">+ Its own workbench</button>
@@ -166,10 +181,6 @@ import { Avatar } from './avatar';
             Scripts with tools <small>let it run a script on its workbench that calls its other tools, so a job
             of many tool calls takes one step and only the script's output comes back. Each call still needs
             the approvals it would need directly; the script itself follows the workbench's rule for run_python.</small></label>
-          <label class="check"><input type="checkbox" name="canalert" [(ngModel)]="d.can_alert">
-            Alerts <small>let it ping you on your notification channels (Telegram, MQTT) when something needs you
-            now. Your reply comes back to its conversation. Routing and the hourly cap are on
-            <a routerLink="/settings/notifications">Notifications</a>.</small></label>
         </fieldset>
 
         <fieldset>
@@ -484,9 +495,18 @@ export class AgentsPage implements OnInit {
     this.addModel = '';
   }
 
-  /** Tool servers that aren't part of a desktop or workbench resource. */
+  /** Tool servers that aren't part of a resource Agent HQ runs. */
   plainServers = computed(() => this.servers().filter(t => !t.resource_id));
   resources = signal<Resource[]>([]);
+  /** Where the agent works: its desktops and workbenches. */
+  workspaces = computed(() => this.resources().filter(r => r.kind === 'desktop' || r.kind === 'workbench'));
+  /** Everything the agent calls, by name: tool servers you registered, and the lab tools and
+   *  package servers Agent HQ runs (ticked as a whole, like any resource). */
+  toolRows = computed(() => [
+    ...this.plainServers().map(t => ({ id: t.id!, name: t.name, server: t, res: null as Resource | null })),
+    ...this.resources().filter(r => r.kind === 'lab' || r.kind === 'package')
+      .map(r => ({ id: r.id, name: r.name, server: null as ToolServer | null, res: r })),
+  ].sort((a, b) => a.name.localeCompare(b.name)));
   resBusy = signal(false);
 
   hasRes(d: AgentDef, r: Resource) { return r.servers.some(t => d.tool_server_ids.includes(t.id)); }
