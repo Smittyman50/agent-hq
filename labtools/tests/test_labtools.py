@@ -341,12 +341,37 @@ async def test_silences_are_bounded():
 
 @respx.mock
 async def test_graylog_search_falls_back_to_the_old_api():
+    respx.get("http://graylog.lab:9000/api/streams").respond(json={"streams": [{"id": "s1", "title": "Network"}]})
     respx.post("http://graylog.lab:9000/api/search/messages").respond(404)
-    respx.get("http://graylog.lab:9000/api/search/universal/relative").respond(json={"messages": [
+    old = respx.get("http://graylog.lab:9000/api/search/universal/relative").respond(json={"messages": [
         {"message": {"timestamp": "t", "source": "crs-core", "level": 3, "message": "link down"}}]})
     r = await observe.graylog_search("source:crs-core", minutes=30)
     assert r["messages"] == [{"timestamp": "t", "source": "crs-core", "level": 3, "message": "link down"}]
+    assert old.calls.last.request.url.params["filter"] == "streams:s1"
     assert respx.calls[-1].request.headers["x-requested-by"] == "agent-hq"
+
+
+@respx.mock
+async def test_graylog_search_names_the_streams_it_may_read():
+    """A Reader account may only search streams shared with it, named in the request."""
+    respx.get("http://graylog.lab:9000/api/streams").respond(json={"streams": [
+        {"id": "s1", "title": "Network"}, {"id": "s2", "title": "Old", "disabled": True}]})
+    new = respx.post("http://graylog.lab:9000/api/search/messages").respond(json={
+        "schema": [{"field": "timestamp"}, {"field": "message"}], "datarows": [["t", "hello"]]})
+    r = await observe.graylog_search("*", minutes=60)
+    assert json.loads(new.calls.last.request.content)["streams"] == ["s1"]
+    assert r["streams"] == ["Network"] and r["messages"] == [{"timestamp": "t", "message": "hello"}]
+
+
+@respx.mock
+async def test_graylog_search_reports_a_refusal_and_no_streams():
+    respx.get("http://graylog.lab:9000/api/streams").respond(json={"streams": [{"id": "s1", "title": "Network"}]})
+    respx.post("http://graylog.lab:9000/api/search/messages").respond(403, json={"message": "Not authorized"})
+    with pytest.raises(httpx.HTTPStatusError):
+        await observe.graylog_search("*")
+    respx.get("http://graylog.lab:9000/api/streams").respond(json={"streams": []})
+    with pytest.raises(LabError, match="share the streams"):
+        await observe.graylog_search("*")
 
 
 # --------------------------------------------------------------------------- SSH

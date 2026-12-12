@@ -8,6 +8,8 @@ the Reader role (search) and event read permission.
 
 from __future__ import annotations
 
+import httpx
+
 import time
 from typing import Any
 
@@ -174,24 +176,48 @@ async def graylog(method: str, path: str, **kw: Any) -> Any:
         return r.json()
 
 
+async def graylog_streams() -> list[dict[str, Any]]:
+    """The enabled streams this account may read (the ones shared with it), narrowed to the
+    inventory's graylog `streams` (titles or ids) when it lists any. Graylog lets an account
+    without admin rights search only within streams it names, so every search names these."""
+    data = await graylog("GET", "streams")
+    rows = [s for s in (data.get("streams") or []) if not s.get("disabled")]
+    want = [str(x) for x in need("graylog").get("streams") or []]
+    if want:
+        rows = [s for s in rows if s.get("id") in want or s.get("title") in want]
+    return rows
+
+
 async def graylog_search(query: str, minutes: int = 60, limit: int = 30) -> dict[str, Any]:
     minutes = max(1, min(int(minutes), 7 * 24 * 60))
     limit = max(1, min(int(limit), 100))
     fields = ["timestamp", "source", "level", "message"]
+    streams = await graylog_streams()
+    if not streams:
+        raise LabError("this Graylog account can't read any stream: share the streams to search with its user "
+                       "(stream -> Share -> Viewer), or list them under graylog: streams: in the inventory")
+    ids = [s["id"] for s in streams]
     try:  # Graylog 5+/6: the simple message search API
         data = await graylog("POST", "search/messages", json={
-            "query": query or "*", "timerange": {"type": "relative", "range": minutes * 60},
+            "query": query or "*", "streams": ids, "timerange": {"type": "relative", "range": minutes * 60},
             "fields_in_order": fields, "size": limit, "sort": "timestamp", "sort_order": "desc"})
         schema = [c.get("field") for c in data.get("schema", [])]
         rows = [dict(zip(schema, r)) for r in data.get("datarows", [])]
-    except Exception:  # older versions: the universal relative search
-        data = await graylog("GET", "search/universal/relative", params={
-            "query": query or "*", "range": minutes * 60, "limit": limit, "fields": ",".join(fields)})
-        rows = [{k: m.get("message", {}).get(k) for k in fields} for m in data.get("messages", [])]
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code not in (404, 405):
+            raise  # a real refusal (403...) is reported as it is, not hidden by the fallback
+        # Older versions: the universal relative search, one stream at a time.
+        rows = []
+        for sid in ids[:10]:
+            data = await graylog("GET", "search/universal/relative", params={
+                "query": query or "*", "range": minutes * 60, "limit": limit, "fields": ",".join(fields),
+                "filter": f"streams:{sid}"})
+            rows += [{k: m.get("message", {}).get(k) for k in fields} for m in data.get("messages", [])]
+        rows = sorted(rows, key=lambda r: str(r.get("timestamp") or ""), reverse=True)[:limit]
     for r in rows:
         if isinstance(r.get("message"), str):
             r["message"] = r["message"][:400]
-    return {"query": query or "*", "minutes": minutes, "messages": rows}
+    return {"query": query or "*", "minutes": minutes, "streams": [s.get("title") for s in streams], "messages": rows}
 
 
 async def graylog_events(minutes: int = 60, limit: int = 30) -> list[dict[str, Any]]:

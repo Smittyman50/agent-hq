@@ -118,7 +118,7 @@ Each instance has its own credentials, under the same variable names: in its for
 | `dhcp` | `KEA_USER`/`KEA_PASSWORD` if the Control Agent uses basic auth; `lease4-get-all` needs the `lease_cmds` hook | same; deleting leases also needs `lease_cmds` |
 | `zabbix` | `ZABBIX_TOKEN`, user group with read access to your host groups | a user that may acknowledge problems |
 | `prometheus` | optional `PROMETHEUS_TOKEN` / `ALERTMANAGER_TOKEN` | Alertmanager: creates silences |
-| `graylog` | `GRAYLOG_TOKEN`, **Reader** role plus event read permission | |
+| `graylog` | `GRAYLOG_TOKEN` of a user with the **Reader** role, and each stream it should search shared with it as **Viewer** (Graylog lets such a user search only the streams it names; `log_search` names every stream it can read, or those under `streams` in the inventory) | |
 | `gitea` | `GITEA_TOKEN`, an access token with read scopes (repository, issue) | write on issues (comment) and repository (rerun) |
 | `ssh` | | the key from **Lab setup** (or, with compose, one in `deploy/lab/ssh/`), trusted host keys, and on each host a sudoers line for exactly the allowed restarts |
 

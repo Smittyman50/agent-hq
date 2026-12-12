@@ -53,6 +53,8 @@ zabbix:
 
 graylog:
   url: https://graylog.home.arpa       # the web interface address; /api is added
+  # streams: [Network, Servers]        # optional: search only these (titles or ids); default:
+                                       # every stream shared with the token's user
 
 # Gitea: Actions runs and logs, issues, pull requests. `repos` (owner/name) are the ones
 # gitea_runs checks when no repository is named, e.g. your Pi pipeline.
