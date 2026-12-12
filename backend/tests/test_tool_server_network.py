@@ -26,7 +26,7 @@ def _networks(service: dict) -> set[str]:
 
 
 def test_tool_servers_are_only_on_the_tools_networks():
-    assert len(TOOL_SERVERS) >= 7  # web reader, MQTT publisher, and the lab example's instances
+    assert len(TOOL_SERVERS) >= 6  # web reader, MQTT publisher, and the lab example's four instances
     for name, compose in TOOL_SERVERS.items():
         assert _networks(compose["services"][name]) == {"tools", "tools-out"}, name
 

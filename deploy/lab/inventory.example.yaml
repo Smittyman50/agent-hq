@@ -54,6 +54,12 @@ zabbix:
 graylog:
   url: https://graylog.home.arpa       # the web interface address; /api is added
 
+# Gitea: Actions runs and logs, issues, pull requests. `repos` (owner/name) are the ones
+# gitea_runs checks when no repository is named, e.g. your Pi pipeline.
+gitea:
+  url: https://gitea.home.arpa         # /api/v1 is added
+  repos: [lab/pi-pipeline]
+
 # Hosts the ssh integration may reach, and the only services / containers a write
 # instance may restart. `user` defaults to LABTOOLS_SSH_USER (agent-hq).
 ssh_hosts:

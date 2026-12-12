@@ -5,8 +5,8 @@ One way to build agents from the [lab tools](../labtools.md) and [lab alerts](..
 | Agent | Role | Tool servers | Delegates to |
 |---|---|---|---|
 | **Breaker** | watches the network: switches, routers, APs, DNS, DHCP | `lab-network`, `lab-monitoring` (read) | Mainframe, Lifeline |
-| **Mainframe** | watches the systems: Proxmox, TrueNAS, Gitea Actions | `lab-systems`, `lab-monitoring`, `gitea` (read) | Breaker, Lifeline |
-| **Lifeline** | applies one fix at a time, checks it worked, reports | `lab-ops` (write; 16 of its tools **Shown**) | |
+| **Mainframe** | watches the systems: Proxmox, TrueNAS, Gitea Actions | `lab-systems`, `lab-monitoring` (read) | Breaker, Lifeline |
+| **Lifeline** | applies one fix at a time, checks it worked, reports | `lab-ops` (write; 17 of its tools **Shown**) | |
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 
 How it uses the framework:
 - **The starter set of lab tools instances** (the same four as `deploy/lab/compose.example.yml`). The watchers get only read instances, so they can't change anything even if an alert's text talks them into trying. Lifeline gets the write instance, with its own narrow credentials.
-- **Shown** trims `lab-ops` (an `all` instance) to the eight write tools plus eight reads for checking state, so Lifeline sees 16 tools instead of 38.
+- **Shown** trims `lab-ops` (an `all` instance) to nine write tools plus eight reads for checking state, so Lifeline sees 17 tools instead of 46.
 - **Approval rules** set every write tool on `lab-ops` to *Ask*. Write tools suggest that anyway, and webhook-started work asks regardless.
 - **Subscriptions** route by domain tag ([lab-alerts.md](../lab-alerts.md)): `webhook/*/network` to Breaker, `systems` and untagged to Mainframe. Proxmox, TrueNAS and Gitea Actions go to Mainframe, MikroTik to Breaker. Each template picks out the useful fields and marks the body as data.
 - **Instructions** follow the same shape: check with 2 to 5 targeted tool calls, report only what the tools returned, and use a short report format (*Status / Evidence / Likely cause / Next*). The watchers hand a fix to Lifeline with the evidence and one recommended fix. Lifeline confirms the problem still exists, picks the least disruptive fix, checks before → after, and stops rather than escalating.

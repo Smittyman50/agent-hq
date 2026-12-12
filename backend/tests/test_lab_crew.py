@@ -15,14 +15,15 @@ async def test_crew_imports(hq):
     assert r.status_code == 200, r.text
     assert r.json()["agents"] == 3 and r.json()["subscriptions"] == len(CREW["subscriptions"])
     servers = {s["name"]: s for s in (await hq.http.get("/api/tool-servers")).json()}
-    assert servers["gitea"]["read_only"] and "actions_run_read" in servers["gitea"]["shown_tools"]
+    assert "gitea" not in servers  # Gitea is a lab tools integration (on lab-systems), not its own server
     assert set(servers["lab-ops"]["approval_rules"].values()) == {"ask"}
-    assert len(servers["lab-ops"]["shown_tools"]) == 16
+    assert len(servers["lab-ops"]["shown_tools"]) == 17
     agents = {a["name"]: a for a in (await hq.http.get("/api/agents")).json()}
     ids = {name: a["id"] for name, a in agents.items()}
     assert sorted(agents["Breaker"]["delegates"]) == sorted([ids["Mainframe"], ids["Lifeline"]])
     assert agents["Lifeline"]["tool_server_ids"] == [servers["lab-ops"]["id"]]
     assert agents["Breaker"]["tool_server_ids"] == [servers["lab-network"]["id"], servers["lab-monitoring"]["id"]]
+    assert agents["Mainframe"]["tool_server_ids"] == [servers["lab-systems"]["id"], servers["lab-monitoring"]["id"]]
     # Importing again updates in place.
     r = await hq.http.post("/api/agents/import", json=CREW)
     assert len((await hq.http.get("/api/agents")).json()) == 3
@@ -88,12 +89,9 @@ def test_instructions_name_only_tools_their_agents_see():
 
     tools = {}
     for srv in CREW["tool_servers"]:
-        if srv["name"] in compose and "LABTOOLS_INTEGRATIONS" in compose[srv["name"]]["environment"]:
-            env = compose[srv["name"]]["environment"]
-            found = asyncio.run(names(build(parse(env["LABTOOLS_INTEGRATIONS"]),
-                                            write=env.get("LABTOOLS_ACCESS") == "write")))
-        else:  # gitea-mcp: the tools it's limited to
-            found = set(srv["shown_tools"])
+        env = compose[srv["name"]]["environment"]  # every crew server is a lab tools instance
+        found = asyncio.run(names(build(parse(env["LABTOOLS_INTEGRATIONS"]),
+                                        write=env.get("LABTOOLS_ACCESS") == "write")))
         shown = set(srv.get("shown_tools") or found)
         assert shown <= found, (srv["name"], shown - found)
         tools[srv["name"]] = shown

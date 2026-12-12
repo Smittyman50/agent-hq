@@ -125,7 +125,7 @@ The `mqtt-publisher` service (in `docker-compose.yml`, code in `mqttpublisher/`)
 
 ## Lab tools: MCP servers for your homelab
 
-`labtools/` is one image of MCP servers for common homelab systems: MikroTik, SNMP switches, Technitium DNS, Kea DHCP, Proxmox VE, TrueNAS SCALE, Zabbix, Prometheus/Alertmanager, Graylog, allow-listed SSH restarts, and ping/port probes. Run as many instances as you like. Each picks its **integrations** (`LABTOOLS_INTEGRATIONS`), **read or write access** (`LABTOOLS_ACCESS`) and **its own credentials**, so you decide which agents can see what and which can change anything.
+`labtools/` is one image of MCP servers for common homelab systems: MikroTik, SNMP switches, Technitium DNS, Kea DHCP, Proxmox VE, TrueNAS SCALE, Zabbix, Prometheus/Alertmanager, Graylog, Gitea, allow-listed SSH restarts, and ping/port probes. Run as many instances as you like. Each picks its **integrations** (`LABTOOLS_INTEGRATIONS`), **read or write access** (`LABTOOLS_ACCESS`) and **its own credentials**, so you decide which agents can see what and which can change anything.
 
 Read tools are marked read-only. Write tools are typed and narrow, ask you first, and respect guards from the inventory: protected interfaces, SSH allow-lists, bounded silences, no node actions. Create instances under **Settings → Resources** (**+ New** next to *Lab tools*, or the starter set), with the shared inventory under **Setup** beside it. [docs/labtools.md](labtools.md) covers integrations, configuration and credentials. [docs/lab-alerts.md](lab-alerts.md) covers getting each system's alerts into webhooks. [docs/examples/homelab-crew.md](examples/homelab-crew.md) is a worked example: two read-only watchers and a fixer.
 

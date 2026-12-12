@@ -20,7 +20,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-from . import observe, proxmox, routeros, services, snmp, ssh, truenas
+from . import gitea, observe, proxmox, routeros, services, snmp, ssh, truenas
 from .common import ASK, CHANGES, READ_ONLY, LabError, clip, failsafe, section
 from .common import device as inventory_device
 
@@ -374,6 +374,59 @@ def register_graylog(mcp: FastMCP, write: bool) -> None:
         return clip(await observe.graylog_events(minutes, limit), limit)
 
 
+# --------------------------------------------------------------------------- Gitea
+
+
+def register_gitea(mcp: FastMCP, write: bool) -> None:
+    read = reads(mcp)
+
+    @read
+    async def gitea_repos(query: str = "", limit: int = 20) -> dict[str, Any]:
+        """Gitea repositories matching a search (empty: all you can see), with open issues and
+        pull requests."""
+        return clip(await gitea.repos(query, limit), limit)
+
+    @read
+    async def gitea_runs(repo: str = "", failed_only: bool = True, limit: int = 10) -> dict[str, Any]:
+        """Recent Gitea Actions runs, newest first: failed and cancelled ones only unless
+        failed_only is false. repo: owner/name; empty = the repositories the inventory watches."""
+        return await gitea.runs(repo, failed_only, limit)
+
+    @read
+    async def gitea_run(repo: str, run_id: int) -> dict[str, Any]:
+        """One Actions run: its jobs, each with its result and the steps that failed. Use a job's
+        job_id with gitea_job_log."""
+        return await gitea.run(repo, run_id)
+
+    @read
+    async def gitea_job_log(repo: str, job_id: int, tail: int = 80) -> dict[str, Any]:
+        """The last lines of an Actions job's log (10 to 300), where a failure usually shows."""
+        return await gitea.job_log(repo, job_id, tail)
+
+    @read
+    async def gitea_issues(repo: str, state: str = "open", kind: str = "issues", limit: int = 20) -> dict[str, Any]:
+        """Issues or pull requests (kind: issues | pulls) of a repository, state open | closed | all."""
+        return clip(await gitea.issues(repo, state, kind, limit), limit)
+
+    @read
+    async def gitea_issue(repo: str, number: int, comments: int = 5) -> dict[str, Any]:
+        """One issue or pull request: its text, labels, last comments and, for a pull request,
+        its branches and whether it can merge."""
+        return await gitea.issue(repo, number, comments)
+
+    if write:
+        @changes(mcp)
+        async def gitea_comment(repo: str, number: int, body: str) -> dict[str, Any]:
+            """Comment on an issue or pull request (what was found or done)."""
+            return await gitea.comment(repo, number, body)
+
+        @changes(mcp)
+        async def gitea_rerun(repo: str, run_id: int, reason: str) -> dict[str, Any]:
+            """Rerun a failed Gitea Actions run (all its jobs), e.g. after fixing the runner or the
+            network it needed. Check its result afterwards with gitea_runs."""
+            return await gitea.rerun(repo, run_id)
+
+
 # --------------------------------------------------------------------------- SSH
 
 
@@ -421,6 +474,8 @@ INTEGRATIONS: dict[str, Integration] = {i.name: i for i in (
     Integration("prometheus", "Prometheus: queries, alerts, targets down; Alertmanager silences; write: add a silence",
                 "prometheus", register_prometheus),
     Integration("graylog", "Graylog: log search and events (read-only)", "graylog", register_graylog),
+    Integration("gitea", "Gitea: repositories, Actions runs and job logs, issues and pull requests; "
+                         "write: comment, rerun a run", "gitea", register_gitea),
     Integration("ssh", "allow-listed systemd services / Docker containers: status; write: restart",
                 "ssh_hosts", register_ssh),
 )}

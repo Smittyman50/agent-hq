@@ -14,7 +14,8 @@ from labtools.integrations import INTEGRATIONS
 from labtools.server import build, parse
 
 WRITE_TOOLS = {"mikrotik_interface", "dns_flush_cache", "dhcp_lease_delete", "proxmox_guest_power",
-               "truenas_service", "zabbix_acknowledge", "alert_silence", "restart_service"}
+               "truenas_service", "zabbix_acknowledge", "alert_silence", "restart_service",
+               "gitea_comment", "gitea_rerun"}
 
 
 def data(x):

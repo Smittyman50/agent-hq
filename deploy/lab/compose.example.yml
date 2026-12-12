@@ -39,14 +39,14 @@ services:
       LABTOOLS_INTEGRATIONS: mikrotik,snmp,dns,dhcp,probes
       LABTOOLS_ACCESS: read
 
-  # Read-only: hypervisors and storage.
+  # Read-only: hypervisors, storage and Gitea.
   lab-systems:
     <<: *labtools
     env_file: [./deploy/lab/lab-systems.env]
     environment:
       <<: *labtools-env
       LABTOOLS_NAME: lab-systems
-      LABTOOLS_INTEGRATIONS: proxmox,truenas
+      LABTOOLS_INTEGRATIONS: proxmox,truenas,gitea
       LABTOOLS_ACCESS: read
 
   # Read-only: monitoring and logs.
@@ -76,19 +76,3 @@ services:
       LABTOOLS_ACCESS: write
       LABTOOLS_SSH_KEY: /etc/labtools/ssh/id_ed25519
       LABTOOLS_SSH_KNOWN_HOSTS: /etc/labtools/ssh/known_hosts
-
-  # Gitea's official MCP server, read-only (-r hides every write tool), with only the
-  # tools listed in GITEA_TOOLS. Register it with "Only reads" ticked.
-  gitea-mcp:
-    image: docker.gitea.com/gitea-mcp-server
-    restart: unless-stopped
-    networks: [tools, tools-out]
-    command: ["-t", "http", "--port", "8080"]
-    environment:
-      GITEA_HOST: ${GITEA_URL:-}
-      GITEA_ACCESS_TOKEN: ${GITEA_READ_TOKEN:-}
-      GITEA_READONLY: "true"
-      GITEA_TOOLS: actions_run_read,issue_read,list_issues,list_pull_requests,pull_request_read,search_repos
-      SSL_CERT_FILE: /etc/ssl/certs/root_ca.crt
-    volumes:
-      - ./deploy/caddy/root_ca.crt:/etc/ssl/certs/root_ca.crt:ro

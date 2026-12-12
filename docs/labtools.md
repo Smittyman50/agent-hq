@@ -25,6 +25,7 @@ The framework fixes no agents and no roles. You could build:
 | `zabbix` | `zabbix_problems`, `zabbix_host` | `zabbix_acknowledge` | `zabbix` |
 | `prometheus` | `prometheus_query`, `prometheus_alerts`, `prometheus_targets_down`, `alert_silences` | `alert_silence` (5 min to 24 h) | `prometheus` |
 | `graylog` | `log_search`, `log_events` | | `graylog` |
+| `gitea` | `gitea_repos`, `gitea_runs`, `gitea_run`, `gitea_job_log`, `gitea_issues`, `gitea_issue` | `gitea_comment`, `gitea_rerun` (a failed Actions run) | `gitea` |
 | `ssh` | `service_status` | `restart_service`, only for allow-listed services / containers | `ssh_hosts` |
 
 Every instance also has `capabilities`, which reports its integrations, its access and what it may act on.
@@ -77,11 +78,11 @@ To run instances yourself instead, use the compose overlay and these variables. 
 | Instance | Integrations | Access |
 |---|---|---|
 | `lab-network` | mikrotik, snmp, dns, dhcp, probes | read |
-| `lab-systems` | proxmox, truenas | read |
+| `lab-systems` | proxmox, truenas, gitea | read |
 | `lab-monitoring` | zabbix, prometheus, graylog | read |
 | `lab-ops` | all | write |
 
-It also runs Gitea's official MCP server in read-only mode. Use other existing MCP servers the same way: register them, tick **Only reads** if they can't change anything, and untick tools you don't need under **Shown**.
+To use another existing MCP server alongside, register it, tick **Only reads** if it can't change anything, and untick tools you don't need under **Shown**.
 
 ```bash
 cp deploy/lab/inventory.example.yaml deploy/lab/inventory.yaml        # describe your lab
@@ -94,7 +95,7 @@ Register each instance under **Settings → Tool servers** (HTTP, `http://lab-ne
 ## The inventory
 
 `deploy/lab/inventory.yaml` is shared by all instances. It lists what exists and holds no secrets:
-- devices (`mikrotik`, `snmp`) and service addresses (`technitium`, `kea`, `proxmox`, `truenas`, `prometheus`, `zabbix`, `graylog`)
+- devices (`mikrotik`, `snmp`) and service addresses (`technitium`, `kea`, `proxmox`, `truenas`, `prometheus`, `zabbix`, `graylog`, `gitea`)
 - `ssh_hosts`: the services and containers that may be restarted on each host
 
 It also sets guards that write instances respect:
@@ -118,6 +119,7 @@ Each instance has its own credentials, under the same variable names: in its for
 | `zabbix` | `ZABBIX_TOKEN`, user group with read access to your host groups | a user that may acknowledge problems |
 | `prometheus` | optional `PROMETHEUS_TOKEN` / `ALERTMANAGER_TOKEN` | Alertmanager: creates silences |
 | `graylog` | `GRAYLOG_TOKEN`, **Reader** role plus event read permission | |
+| `gitea` | `GITEA_TOKEN`, an access token with read scopes (repository, issue) | write on issues (comment) and repository (rerun) |
 | `ssh` | | the key from **Lab setup** (or, with compose, one in `deploy/lab/ssh/`), trusted host keys, and on each host a sudoers line for exactly the allowed restarts |
 
 Sudoers example: `agent-hq ALL=(root) NOPASSWD: /usr/bin/systemctl restart isc-kea-dhcp4-server`.

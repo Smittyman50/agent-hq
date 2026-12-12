@@ -36,6 +36,9 @@ zabbix:
   url: http://zbx.lab
 graylog:
   url: http://graylog.lab:9000
+gitea:
+  url: https://git.lab
+  repos: [lab/pi-pipeline, lab/agent-hq]
 ssh_hosts:
   - name: dhcp1
     host: dhcp.lab
@@ -53,7 +56,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setenv("LAB_INVENTORY", str(inv))
     for k, v in {"MIKROTIK_USER": "watch", "MIKROTIK_PASSWORD": "pw", "TECHNITIUM_TOKEN": "t",
                  "PROXMOX_TOKEN": "watch@pve!mon=abc", "TRUENAS_API_KEY": "k", "ZABBIX_TOKEN": "z",
-                 "GRAYLOG_TOKEN": "g"}.items():
+                 "GRAYLOG_TOKEN": "g", "GITEA_TOKEN": "gt"}.items():
         monkeypatch.setenv(k, v)
     common.inventory.cache_clear()
     yield

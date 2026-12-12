@@ -82,6 +82,8 @@ INTEGRATIONS: dict[str, dict[str, Any]] = {
                               ("ALERTMANAGER_TOKEN", "Alertmanager token (optional)", True)]},
     "graylog": {"summary": "Graylog: log search and events",
                 "fields": [("GRAYLOG_TOKEN", "Access token", True)]},
+    "gitea": {"summary": "Gitea: Actions runs and logs, issues, pull requests; write: comment, rerun",
+              "fields": [("GITEA_TOKEN", "Access token", True)]},
     "ssh": {"summary": "Allow-listed service and container restarts over SSH (key from Lab setup)",
             "fields": [("LABTOOLS_SSH_USER", "Default SSH user (agent-hq if empty)", False)]},
 }
@@ -90,8 +92,8 @@ INTEGRATIONS: dict[str, dict[str, Any]] = {
 STARTERS = [
     {"name": "lab-network", "integrations": ["mikrotik", "snmp", "dns", "dhcp", "probes"], "access": "read",
      "description": "Network devices, DNS, DHCP and probes (read-only)"},
-    {"name": "lab-systems", "integrations": ["proxmox", "truenas"], "access": "read",
-     "description": "Hypervisors and storage (read-only)"},
+    {"name": "lab-systems", "integrations": ["proxmox", "truenas", "gitea"], "access": "read",
+     "description": "Hypervisors, storage and Gitea (read-only)"},
     {"name": "lab-monitoring", "integrations": ["zabbix", "prometheus", "graylog"], "access": "read",
      "description": "Monitoring and logs (read-only)"},
     {"name": "lab-ops", "integrations": list(INTEGRATIONS), "access": "write",
@@ -101,7 +103,7 @@ STARTERS = [
 # Inventory sections labtools knows (deploy/lab/inventory.example.yaml): lists of named
 # devices or hosts, and single services with a url.
 LIST_SECTIONS = {"mikrotik": "host", "snmp": "host", "ssh_hosts": "host"}
-MAP_SECTIONS = ("technitium", "kea", "proxmox", "truenas", "prometheus", "zabbix", "graylog")
+MAP_SECTIONS = ("technitium", "kea", "proxmox", "truenas", "prometheus", "zabbix", "graylog", "gitea")
 
 
 def plain_names() -> set[str]:

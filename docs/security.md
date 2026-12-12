@@ -10,7 +10,7 @@ The services in `docker-compose.yml` (and the lab tools overlay) sit on these Do
 |---|---|---|
 | `default` | yes | `hq`, the workers, `caddy`, `egress`, **agent desktops**, and workbenches or package servers with **Internet and LAN access** ticked |
 | `workbench` (internal) | no | `hq`, the workers, `egress`, **every workbench and package server** |
-| `tools` (internal) | no | `hq`, the workers, and the tool servers: `web-reader`, `mqtt-publisher`, the lab tools instances, `gitea-mcp` |
+| `tools` (internal) | no | `hq`, the workers, and the tool servers: `web-reader`, `mqtt-publisher`, the lab tools instances |
 | `tools-out` | yes | only the tool servers: their way out to feeds, your MQTT broker, Proxmox and the rest |
 | `docker-api` (internal) | no | `hq` and `docker-proxy` |
 | `ahq-sentry` | yes | only the sentry's container, made by Agent HQ when you start it: out to Postgres and its Telegram bot ([Sentry](sentry.md)) |
@@ -27,7 +27,7 @@ flowchart LR
         WBS["workbenches,<br/>package servers"]
     end
     subgraph tools["tools (internal)"]
-        TS["web-reader, mqtt-publisher,<br/>lab tools, gitea-mcp"]
+        TS["web-reader, mqtt-publisher,<br/>lab tools"]
     end
     subgraph dapi["docker-api (internal)"]
         DP[docker-proxy]
