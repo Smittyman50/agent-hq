@@ -468,7 +468,7 @@ const EVERYONE = '__huddle__';
           <a [href]="d.desktop_url" target="_blank">Open in tab</a></header>
         @if (desk(); as s) {
           @if (!s.has_desktop_tools) {
-            <div class="desk-bar muted">To use take-control, tick "Controls an agent desktop" on this desktop's tool server (Settings → Tools).</div>
+            <div class="desk-bar muted">To use take-control, tick "Controls an agent desktop" on this desktop's tool server (Settings → Tool servers).</div>
           } @else if (s.user_has_control) {
             <div class="desk-bar">
               <input [(ngModel)]="deskNote" name="desknote" placeholder="Note for the agent (optional), e.g. logged in, 2FA done">

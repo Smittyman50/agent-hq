@@ -1,5 +1,5 @@
 # Lab tools instances run by hand (docs/labtools.md). Agent HQ can run them for you instead:
-# Settings -> Desktops & workbenches -> Lab tools -> + New (or Create the starter set), with the
+# Settings -> Resources -> Lab tools -> + New (or Create the starter set), with the
 # inventory, CA and SSH key under Lab tools -> Setup; it can also import and take over instances
 # started from this file.
 #

@@ -8,7 +8,7 @@ Tools:
 Much faster and cheaper than driving a browser, and fine for small local models. Use an
 agent desktop only for pages that need a login, JavaScript or actually looking at them.
 
-Listens on http://0.0.0.0:8800/mcp. Register that URL under Settings -> Tools (leave
+Listens on http://0.0.0.0:8800/mcp. Register that URL under Settings -> Tool servers (leave
 "Controls an agent desktop" unticked) and tick it on the agents that should use it.
 
 Settings (environment variables):
@@ -19,7 +19,7 @@ Settings (environment variables):
   WEBREADER_ALLOW_HOSTS     comma-separated hosts allowed even when private, e.g. wiki.home.arpa
   WEBREADER_USER_AGENT      the User-Agent sent to websites
   WEBREADER_TOKEN           bearer token every request must carry; give the server the header
-                            "Authorization: Bearer <token>" under Settings -> Tools
+                            "Authorization: Bearer <token>" under Settings -> Tool servers
 
 Private addresses are refused by default: agents read untrusted web content, and a page
 could try to talk them into probing your LAN. Allow specific internal hosts instead.
@@ -317,7 +317,7 @@ def _managed_by_agent_hq() -> bool:
 
 class BearerToken:
     """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
-    Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
+    Agent HQ sends the header (Settings -> Tool servers -> Headers), so only it can call these tools;
     anything else that can reach this container (a desktop, a workbench) can't use them to get
     around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched.
 

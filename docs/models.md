@@ -140,7 +140,7 @@ Each desktop container now runs a Chromium window (kept on the desktop, with its
 - It costs far fewer tokens than screenshots.
 - It works in the same browser you see, so a login you do through take-control stays in place for the agent.
 
-Every desktop made under **Settings → Desktops & workbenches** registers it for you as `desktop-N-browser` (`http://desktop-N:8931/mcp`, **Controls an agent desktop** ticked, *Prefix tool names* unticked, since its tools are already called `browser_*`). Agents should call `browser_snapshot` after navigating to read the page.
+Every desktop made under **Settings → Resources** registers it for you as `desktop-N-browser` (`http://desktop-N:8931/mcp`, **Controls an agent desktop** ticked, *Prefix tool names* unticked, since its tools are already called `browser_*`). Agents should call `browser_snapshot` after navigating to read the page.
 
 ### 2. Vision as a tool (per-agent vision model)
 

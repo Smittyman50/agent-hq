@@ -28,7 +28,7 @@ How it uses the framework:
 
 ## Set it up
 
-1. Under **Settings → Desktops & workbenches**: fill in **Lab setup** (inventory, CA, and for Lifeline an SSH key and trusted host keys), click **Create the starter set** under *Lab tools*, and add each instance's credentials ([labtools.md](../labtools.md)). Then configure the senders ([lab-alerts.md](../lab-alerts.md)).
+1. Under **Settings → Resources**: fill in **Lab setup** (inventory, CA, and for Lifeline an SSH key and trusted host keys), click **Create the starter set** under *Lab tools*, and add each instance's credentials ([labtools.md](../labtools.md)). Then configure the senders ([lab-alerts.md](../lab-alerts.md)).
 2. **Settings → Agents → Import** `examples/homelab-crew.json`. It doesn't include a supervisor, because importing replaces an existing agent's tools and delegates.
 3. Pick each agent's model. The watchers do well on a good local tool-calling model. For the fixer, use your strongest local model plus a frontier **fallback model**.
 4. Add the three to your supervisor's delegates.

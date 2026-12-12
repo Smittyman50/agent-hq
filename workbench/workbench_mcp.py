@@ -1,7 +1,7 @@
 """MCP server for an agent's workbench: its own Python venv, files and shell.
 
 Runs in a `workbench-N` container (see the Dockerfile) at http://workbench-N:8770/mcp.
-Register that URL in Agent HQ (Settings → Tools) and tick it on the agent that owns it.
+Register that URL in Agent HQ (Settings → Tool servers) and tick it on the agent that owns it.
 
 Everything lives in /work, a persistent volume: files the agent writes, the virtual
 environment at /work/.venv (packages from pip_install survive restarts), saved

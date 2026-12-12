@@ -1,6 +1,6 @@
 """Files passed in the environment, for an instance Agent HQ runs from its UI.
 
-An instance made under Settings -> Desktops & workbenches (kind "lab tools") has no files
+An instance made under Settings -> Resources (kind "lab tools") has no files
 mounted from the host: Agent HQ hands it the shared inventory, your CA certificate and, for
 the ssh integration, the key and known_hosts as environment variables. Before the server
 starts, each one is written to a file of its own under /tmp (a tmpfs; the root file system

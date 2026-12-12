@@ -95,7 +95,7 @@ class Settings:
     # `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep it safe: hooks
     # stop verifying senders if it changes (rotate their secrets then).
     secret_key: str = field(default_factory=lambda: _env("SECRET_KEY", ""))
-    # MCP server catalog (Settings → Tools → Browse catalog): a registry that speaks the
+    # MCP server catalog (Settings → Tool servers → Browse catalog): a registry that speaks the
     # official MCP Registry API (/v0/servers). The official one by default; point it at a
     # sub-registry or one you host yourself. Empty turns the catalog off.
     mcp_registry_url: str = field(default_factory=lambda: _env("MCP_REGISTRY_URL", "https://registry.modelcontextprotocol.io").rstrip("/"))

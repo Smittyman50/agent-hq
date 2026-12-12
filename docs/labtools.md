@@ -33,11 +33,11 @@ Every instance also has `capabilities`, which reports its integrations, its acce
 - **Read tools** carry `readOnlyHint`. They don't trigger webhook caution, and they start ticked as *Safe in tests*.
 - **Write tools** are marked as changing things and suggest **Ask**. Agent HQ waits for your approval unless your rules say otherwise, and work started by a webhook asks regardless.
 
-Each tool does one specific read or change and returns a short answer, so small local models handle them well. An instance with a few integrations has 5 to 20 tools. Use **Shown** on the Tools page to trim further.
+Each tool does one specific read or change and returns a short answer, so small local models handle them well. An instance with a few integrations has 5 to 20 tools. Use **Shown** on the Tool servers page to trim further.
 
 ## Running instances from the UI
 
-**Settings → Desktops & workbenches** runs lab tools instances for you, like desktops and workbenches. Nothing to edit on the host: no compose overlay, no `.env` files, no mounted inventory.
+**Settings → Resources** runs lab tools instances for you, like desktops and workbenches. Nothing to edit on the host: no compose overlay, no `.env` files, no mounted inventory.
 
 1. **Setup**, next to *Lab tools* in the list, holds what every instance shares:
    - **Inventory**: the YAML below. **Start from the example** fills in `deploy/lab/inventory.example.yaml`. Saving checks it (each section's shape, names and hosts present) and warns about sections lab tools doesn't know.
@@ -89,7 +89,7 @@ cp deploy/lab/instance.env.example deploy/lab/lab-network.env         # one per 
 docker compose -f docker-compose.yml -f deploy/lab/compose.example.yml up -d --build
 ```
 
-Register each instance under **Settings → Tools** (HTTP, `http://lab-network:8820/mcp`, untick *Prefix tool names*) and tick it on the agents that should have it. **Test connection** lists its tools. Agent HQ gives each instance a bearer token of its own and sends it with every call, so only Agent HQ can call it; there's nothing to set ([Tool server tokens](tools.md#tool-server-tokens)). The instances are on the internal `tools` network, which agent desktops and workbenches can't reach.
+Register each instance under **Settings → Tool servers** (HTTP, `http://lab-network:8820/mcp`, untick *Prefix tool names*) and tick it on the agents that should have it. **Test connection** lists its tools. Agent HQ gives each instance a bearer token of its own and sends it with every call, so only Agent HQ can call it; there's nothing to set ([Tool server tokens](tools.md#tool-server-tokens)). The instances are on the internal `tools` network, which agent desktops and workbenches can't reach.
 
 ## The inventory
 

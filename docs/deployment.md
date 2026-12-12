@@ -10,7 +10,7 @@ Deploy Agent HQ with Docker: infrastructure, the application, more machines, upg
    - `hq`: API, UI and MQTT bridge (plain HTTP on 8000, for this host only). Its `hq-data` volume holds the knowledge library's uploads and Git clones. NFS shares for the knowledge library are mounted here too, under `/shares` (see [Knowledge library](memory-and-knowledge.md#knowledge-library)). It also reads your step-ca root from `deploy/caddy/root_ca.crt` (`AHQ_EXTRA_CA_FILE`), so Git and web sources on your HTTPS hosts (your Gitea) are trusted.
    - `worker`: pool `default`
    - `worker-desktop`: pool `desktop`, for agents that drive desktops
-   - `docker-proxy`: the Docker API `hq` uses to run desktops and workbenches, which you create under **Settings → Desktops & workbenches** (see [Desktops and workbenches](desktops-and-workbenches.md#desktops-and-workbenches))
+   - `docker-proxy`: the Docker API `hq` uses to run desktops and workbenches, which you create under **Settings → Resources** (see [Desktops and workbenches](desktops-and-workbenches.md#desktops-and-workbenches))
    - `egress`: the workbenches' proxy, which applies each one's network rules (see [Workbenches](desktops-and-workbenches.md#workbenches-an-agents-own-python-environment))
 3. **More machines:** copy `docker-compose.yml` and `.env` to another host and keep only the worker services you want there, with `--pools` set to whatever runs on that machine (`gpu`, `desktop`, `lab-east`…). Workers show up on the **Settings → System** page with their pools and load, and each pool's queue depth appears next to them.
 4. **More workers on one host:** `docker compose up -d --scale worker=3`.

@@ -15,7 +15,7 @@ they get that token from Agent HQ instead of from an env file, so nothing needs 
 * A recreated container has lost its token and refuses calls (503) until hq gives it back,
   within one interval. Several containers of one service each get it.
 
-What happened is kept per server and shown under Settings -> Tools.
+What happened is kept per server and shown under Settings -> Tool servers.
 """
 
 from __future__ import annotations

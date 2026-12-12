@@ -123,7 +123,7 @@ def _managed_by_agent_hq() -> bool:
 
 class BearerToken:
     """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
-    Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
+    Agent HQ sends the header (Settings -> Tool servers -> Headers), so only it can call these tools;
     anything else that can reach this container (a desktop, a workbench) can't use them to get
     around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched.
 

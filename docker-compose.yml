@@ -66,7 +66,7 @@ services:
       AHQ_WORKER_NAME: worker-desktop
 
   # Text-only web tools: RSS/Atom feeds, readable pages, and search via your SearXNG.
-  # Register in the UI (Settings -> Tools): HTTP, http://web-reader:8800/mcp, untick
+  # Register in the UI (Settings -> Tool servers): HTTP, http://web-reader:8800/mcp, untick
   # "Prefix tool names", leave "Controls an agent desktop" unticked.
   web-reader:
     build: ./webreader
@@ -84,7 +84,7 @@ services:
       WEBREADER_MAX_CHARS: ${WEBREADER_MAX_CHARS:-12000}
 
   # Outbound MQTT: agents publish their status and allow-listed commands to your broker.
-  # Register in the UI (Settings -> Tools): HTTP, http://mqtt-publisher:8810/mcp, untick
+  # Register in the UI (Settings -> Tool servers): HTTP, http://mqtt-publisher:8810/mcp, untick
   # "Prefix tool names", leave "Controls an agent desktop" unticked. `publish` asks you first.
   mqtt-publisher:
     build: ./mqttpublisher
@@ -107,7 +107,7 @@ services:
 
   # Lab tools (docs/labtools.md): MCP servers for your lab's systems, as many instances as you
   # like, each with its own integrations, read or write access and credentials. Create them
-  # under Settings -> Desktops & workbenches (Lab tools -> + New); Agent HQ runs their containers from
+  # under Settings -> Resources (Lab tools -> + New); Agent HQ runs their containers from
   # the labtools-image below. deploy/lab/compose.example.yml is the older way, by hand.
 
   # HTTPS for the UI (certificate from your step-ca) and sign-in-protected desktop viewers.
@@ -127,7 +127,7 @@ services:
     depends_on: [hq]
 
   # Docker API for hq, limited to containers, images, networks and volumes, so the
-  # Settings -> Desktops & workbenches page can create, start, stop and remove them.
+  # Settings -> Resources page can create, start, stop and remove them.
   # Only hq is on its network. Anyone who controls hq can run containers on this host:
   # leave this service out (and AHQ_DOCKER_URL unset) to manage containers by hand.
   docker-proxy:
@@ -145,7 +145,7 @@ services:
       ALLOW_STOP: 1
       ALLOW_RESTARTS: 1
 
-  # Images for Settings -> Desktops & workbenches, which creates every desktop and
+  # Images for Settings -> Resources, which creates every desktop and
   # workbench (and registers their tool servers). These services never run a container:
   # they only build agent-hq/desktop, agent-hq/workbench and agent-hq/mcp-runner. The images are built only
   # with the "images" profile (plain `up --build` skips them):
@@ -163,14 +163,14 @@ services:
     image: agent-hq/workbench:latest
     profiles: [images]
 
-  # Package servers (Settings -> Tools -> Catalog -> Install): an npm or PyPI MCP server
+  # Package servers (Settings -> Tool servers -> Catalog -> Install): an npm or PyPI MCP server
   # in a container of its own, locked down like a workbench, behind the egress proxy.
   mcp-runner-image:
     build: ./mcp-runner
     image: agent-hq/mcp-runner:latest
     profiles: [images]
 
-  # Lab tools instances (Settings -> Desktops & workbenches -> Lab tools -> + New; docs/labtools.md):
+  # Lab tools instances (Settings -> Resources -> Lab tools -> + New; docs/labtools.md):
   # each one a container of this image, run by Agent HQ on the tools network.
   labtools-image:
     build: ./labtools
@@ -178,7 +178,7 @@ services:
     profiles: [images]
 
   # The workbenches' only way out: a proxy that checks each workbench's rules (PyPI for
-  # all of them by default). Edit the rules under Settings -> Desktops & workbenches
+  # all of them by default). Edit the rules under Settings -> Resources
   # (Network, and each workbench's page); they apply within seconds, from Valkey.
   egress:
     build: ./deploy/egress

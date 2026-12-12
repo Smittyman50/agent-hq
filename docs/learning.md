@@ -110,7 +110,7 @@ It then may do three things:
 
 **Replay, so tests never touch your lab:**
 - **Recorded calls:** a call that matches the recording gets the recorded result.
-- **Calls with no recording:** they run for real only if the tool is set to Allow *and* ticked **Safe in tests** (Settings → Tools). Anything else is told "not available in a test run", and the result shows it.
+- **Calls with no recording:** they run for real only if the tool is set to Allow *and* ticked **Safe in tests** (Settings → Tool servers). Anything else is told "not available in a test run", and the result shows it.
 - **Ask and Block tools** never run in a test, and no approval requests are raised.
 - **Agent HQ's own tools:** the read-only ones (skills, knowledge search, memory recall) run normally. Ones that would change something (memories, delegation, proposals) are stubbed.
 

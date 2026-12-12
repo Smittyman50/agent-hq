@@ -6,7 +6,7 @@ one of its rules allows the host and port:
 
 * the default rules, which every workbench gets (PyPI, crates.io and the Go module
   proxy, out of the box), plus
-* the workbench's own rules, set on its page under Settings -> Desktops & workbenches.
+* the workbench's own rules, set on its page under Settings -> Resources.
 * A workbench with "Internet and LAN access" ticked is let through to anything.
 
 Rules, one per entry:
@@ -376,7 +376,7 @@ class Proxy:
             await self.source.blocked(who.name, host, port, "not allowed")
             _reply(writer, "403 Forbidden",
                    f"Blocked by the Agent HQ egress proxy: {host}:{port} isn't allowed for {who.name}. "
-                   "The user can allow it on the workbench's page (Settings -> Desktops & workbenches).\n")
+                   "The user can allow it on the workbench's page (Settings -> Resources).\n")
             return
 
         upstream, err = None, None

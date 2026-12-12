@@ -17,7 +17,7 @@ import { KnowledgeProposalCard } from './knowledge-proposal-card';
   imports: [ApprovalCard],
   template: `
   <div class="inbox">
-    <p class="hint inline-hint">Tool calls waiting for your OK. Choose which tools need it under Settings → Tools → Approvals.</p>
+    <p class="hint inline-hint">Tool calls waiting for your OK. Choose which tools need it under Settings → Tool servers → Approvals.</p>
     @if (linked(); as id) { <hq-approval-card [approvalId]="id" [showLink]="true" (decided)="reload()" class="linked" /> }
     @for (a of pending(); track a.id) {
       @if (a.id !== linked()) { <hq-approval-card [approvalId]="a.id" [showLink]="true" (decided)="reload()" /> }

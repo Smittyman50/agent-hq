@@ -91,7 +91,7 @@ const KEPT = '(saved, encrypted)';
                 <label>It may also reach <small>one rule per line, besides PyPI{{ n.pkg.registry === 'npm' ? ' and the npm registry' : '' }}; e.g. the API it talks to</small>
                   <textarea name="iegress" rows="2" [(ngModel)]="n.egressText" placeholder="api.example.com&#10;gitea.home.arpa:3000"></textarea></label>
                 <p class="hint inline-hint">Every tool starts on <b>Ask me</b> and no agent has it until you tick it. If it needs a
-                  host you didn't list, its page under Desktops &amp; workbenches shows the blocked request with an Allow button.</p>
+                  host you didn't list, its page under Resources shows the blocked request with an Allow button.</p>
                 @if (catalogError()) { <p class="error">{{ catalogError() }}</p> }
                 <div class="actions">
                   <button type="submit" [disabled]="busy()">{{ busy() ? 'Installing…' : 'Install' }}</button>
@@ -113,7 +113,7 @@ const KEPT = '(saved, encrypted)';
         @if (d.resource_id) {
           <p class="hint inline-hint">This server belongs to a desktop, workbench or package server. Give it to agents
             (or tick it on an agent), run its container and delete it on
-            <a routerLink="/settings/resources">Desktops &amp; workbenches</a>. Set its approvals here.</p>
+            <a routerLink="/settings/resources">Resources</a>. Set its approvals here.</p>
         }
         @if (picked(); as p) {
           <p class="hint inline-hint">From the catalog: <code>{{ p.entry.name }}</code> v{{ p.entry.version }}

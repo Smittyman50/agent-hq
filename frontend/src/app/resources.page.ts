@@ -45,7 +45,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
                 <button class="small-btn" (click)="startNew('workbench')" title="Python, Go and Rust, files and shell">+ New</button>
               }
               @case ('package') {
-                <a class="small-link" routerLink="/settings/tools" title="Install a package server from Tools → Catalog">Catalog</a>
+                <a class="small-link" routerLink="/settings/tools" title="Install a package server from Tool servers → Catalog">Catalog</a>
               }
               @case ('lab') {
                 <button class="ghost small-btn" [class.active]="labSetup()" (click)="openLabSetup()"
@@ -70,7 +70,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
                 (read-only network, systems and monitoring, plus a write instance for fixes).</p>
               @if (starterNames()) { <button class="ghost small-btn starter" (click)="createStarters()" [disabled]="busy()">Create the starter set</button> }
             } @else {
-              <p class="hint">{{ group.kind === 'package' ? 'Install one from Tools → Catalog.' : 'None yet.' }}</p>
+              <p class="hint">{{ group.kind === 'package' ? 'Install one from Tool servers → Catalog.' : 'None yet.' }}</p>
             }
           </div>
         }
@@ -247,7 +247,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
               container from the current image (after <code>docker compose --profile images build</code>)@if (r.kind === 'lab') {;
               it keeps nothing of its own, so nothing is lost.} @else { and keeps its data.}
               @if (r.kind === 'package') { The first start downloads the package, which can take a minute before
-                <b>Test connection</b> on Tools lists its tools. }}
+                <b>Test connection</b> on Tool servers lists its tools. }}
             @else { docker compose runs <code>{{ r.container || r.name + ' (not found)' }}</code>. To manage it here, click
               <b>Take over</b>: Agent HQ replaces it with its own container on the same data. Then delete its block from
               docker-compose.yml before your next <code>docker compose up</code>. }
@@ -274,7 +274,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
               <li><code>{{ t.name }}</code><span class="muted small">{{ t.url }}</span></li>
             }
           </ul>
-          <p class="hint inline-hint">Set their approvals and shown tools on <a routerLink="/settings/tools">Tools</a>.</p>
+          <p class="hint inline-hint">Set their approvals and shown tools on <a routerLink="/settings/tools">Tool servers</a>.</p>
         </fieldset>
 
         <div class="actions">
@@ -286,7 +286,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
       </form>
     } @else {
       <div class="empty">Select a desktop, workbench, package server or lab tools instance, or create one. Each is a
-        container of its own, dedicated to one agent or shared by several. Package servers come from Tools → Catalog.</div>
+        container of its own, dedicated to one agent or shared by several. Package servers come from Tool servers → Catalog.</div>
     }
   </div>`,
   styles: [`/* The list is as wide as its contents need (header buttons, pills), within limits. */

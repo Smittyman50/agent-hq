@@ -4,11 +4,11 @@ Adding tools from MCP servers and the catalog, the bundled tool servers, the hom
 
 ## Adding tools
 
-Register MCP servers on the **Settings → Tools** page:
+Register MCP servers on the **Settings → Tool servers** page:
 - **HTTP:** a URL like `http://mcp-host:8811/mcp`
 - **stdio:** a command plus arguments, which is launched **on whichever worker runs the agent**, so it must be installed there
 
-Click **Test connection** to list the server's tools (this connects from the API host), then tick the server on any agent, or tick **All agents** on the server to give it to every agent (sub-agents included). Desktops and workbenches aren't registered here: create them under **Settings → Desktops & workbenches** (see [Desktops and workbenches](desktops-and-workbenches.md#desktops-and-workbenches)). Tool names are prefixed with the server name by default (`proxmox_list_vms`) so they never collide.
+Click **Test connection** to list the server's tools (this connects from the API host), then tick the server on any agent, or tick **All agents** on the server to give it to every agent (sub-agents included). Desktops and workbenches aren't registered here: create them under **Settings → Resources** (see [Desktops and workbenches](desktops-and-workbenches.md#desktops-and-workbenches)). Tool names are prefixed with the server name by default (`proxmox_list_vms`) so they never collide.
 
 The worker image is a slim Python image without `npx` or `uvx`, so a stdio server you'd normally start with those commands won't run there. Install it from the catalog as a [package server](#package-servers) instead (its own container, served over HTTP), or run it as a container yourself and register it over HTTP, the way the web reader below does.
 
@@ -22,7 +22,7 @@ Your approvals apply when an agent calls a tool through Agent HQ. The bundled to
 `TOKEN_FROM_AGENT_HQ=1` (set in `docker-compose.yml` and `deploy/lab/compose.example.yml`), so
 there's nothing to edit:
 
-- Register the server under **Settings → Tools** as usual (for example
+- Register the server under **Settings → Tool servers** as usual (for example
   `http://web-reader:8800/mcp`). Within half a minute Agent HQ makes a token for it, writes it
   into that server's container only (`/tmp/agent-hq-token`, through the Docker API), and adds
   the matching `Authorization: Bearer …` header. The server shows a **token** tag in the list.
@@ -36,13 +36,13 @@ there's nothing to edit:
 **Your own token instead.** `WEBREADER_TOKEN` and `MQTT_PUBLISH_TOKEN` in `.env`, or
 `LABTOOLS_TOKEN` in a lab instance's `deploy/lab/<name>.env`, fix the token yourself; Agent HQ
 then leaves it alone, and you add the same `Authorization: Bearer <token>` header under
-**Settings → Tools** (the server's page says when they don't match). A server started without
+**Settings → Tool servers** (the server's page says when they don't match). A server started without
 `TOKEN_FROM_AGENT_HQ` and without a token checks nothing, logs a warning, and is reported by the
 [sentry](sentry.md) (rule R1).
 
 ### The MCP server catalog
 
-Instead of writing a tool server yourself, look for one someone has already published. **Settings → Tools → Catalog** searches the [official MCP Registry](https://registry.modelcontextprotocol.io), the open, community-run list of MCP servers. Each entry shows its publisher (a GitHub account, or a domain they proved they own), version, repository and how it runs.
+Instead of writing a tool server yourself, look for one someone has already published. **Settings → Tool servers → Catalog** searches the [official MCP Registry](https://registry.modelcontextprotocol.io), the open, community-run list of MCP servers. Each entry shows its publisher (a GitHub account, or a domain they proved they own), version, repository and how it runs.
 
 - **Remote servers** (hosted at a URL) have an **Add** button. It opens the usual form, filled in: name, description, URL and any headers the server asks for (an API key, say), with what each header is for. Fill in the values and save.
 - **Package servers** (an npm or PyPI package) have an **Install** button. See [Package servers](#package-servers) below. Servers published only as a Docker image are listed but can't be installed yet.
@@ -59,10 +59,10 @@ Most published MCP servers are npm or PyPI packages that talk over stdio. Agent 
 docker compose --profile images build
 ```
 
-**Installing.** In **Settings → Tools → Catalog**, click **Install npm package** (or **pypi**) on an entry. The form shows what it will run (`npx -y <package>@<version>` or `uvx <package>==<version>`) and asks for what the package needs: its settings (environment variables; required and secret ones are marked), its arguments (anything in `<angle brackets>` must be replaced, e.g. a directory or a URL), and the hosts it may reach. Install creates:
+**Installing.** In **Settings → Tool servers → Catalog**, click **Install npm package** (or **pypi**) on an entry. The form shows what it will run (`npx -y <package>@<version>` or `uvx <package>==<version>`) and asks for what the package needs: its settings (environment variables; required and secret ones are marked), its arguments (anything in `<angle brackets>` must be replaced, e.g. a directory or a URL), and the hosts it may reach. Install creates:
 
-- a **resource** of kind *package server* under **Settings → Desktops & workbenches**, where you start, stop, restart, recreate and delete its container, change its settings and arguments (saving recreates the container) and see what it was refused;
-- a **tool server** with the same name at `http://<name>:8790/mcp`, every tool on **Ask me**, given to no agent. Its first start downloads the package, so give it a minute, then **Test connection** on the Tools page, set its approvals and tick it on the agents that need it.
+- a **resource** of kind *package server* under **Settings → Resources**, where you start, stop, restart, recreate and delete its container, change its settings and arguments (saving recreates the container) and see what it was refused;
+- a **tool server** with the same name at `http://<name>:8790/mcp`, every tool on **Ask me**, given to no agent. Its first start downloads the package, so give it a minute, then **Test connection** on the Tool servers page, set its approvals and tick it on the agents that need it.
 
 **How it is contained.** Each package server runs like a workbench: an unprivileged user, a read-only root filesystem (the package and its caches live in its own volume, `/work`), no capabilities, 1 CPU, 1 GB of memory, and only the `workbench` network. It reaches the outside only through the egress proxy, signed in with its own token: PyPI for every one (the workbench defaults), the npm registry for npm packages, plus the hosts you list. When the server needs a host you didn't list (the API it talks to, say), the request is refused and shows under **Blocked lately** on its page with an **Allow** button. Node servers go through the proxy too (`NODE_USE_ENV_PROXY=1`).
 
@@ -82,7 +82,7 @@ The `web-reader` service (in `docker-compose.yml`, code in `webreader/`) gives a
 | `fetch_page(url, offset)` | A page's readable content as Markdown (the article or documentation, without menus, ads or scripts). Long pages come back in parts: call again with `next_offset`. |
 | `search_web(query, limit, time_range, categories)` | Results from **your own SearXNG**: titles, links, snippets. Only offered when `SEARXNG_URL` is set. |
 
-Register it under **Settings → Tools**: HTTP, `http://web-reader:8800/mcp`, untick **Prefix tool names**, leave **Controls an agent desktop** unticked. Then tick it on your researcher (or tick **All agents**). A good split is for the researcher to use feeds, pages and search first, and delegate to the desktop agent only for pages that need a login, JavaScript, or actually looking at them (charts, dashboards).
+Register it under **Settings → Tool servers**: HTTP, `http://web-reader:8800/mcp`, untick **Prefix tool names**, leave **Controls an agent desktop** unticked. Then tick it on your researcher (or tick **All agents**). A good split is for the researcher to use feeds, pages and search first, and delegate to the desktop agent only for pages that need a login, JavaScript, or actually looking at them (charts, dashboards).
 
 **Behaviour:**
 - `fetch_page` honours `robots.txt` (`WEBREADER_RESPECT_ROBOTS=false` to turn that off) and returns at most `WEBREADER_MAX_CHARS` (12,000) characters per call.
@@ -114,12 +114,12 @@ The `mqtt-publisher` service (in `docker-compose.yml`, code in `mqttpublisher/`)
 1. On your broker, create a user for the publisher with **write access only to the topics you'll allow**. The broker then enforces the same limits as the publisher.
 2. In `.env`, set `MQTT_PUBLISH_URL=mqtt://agent-hq-pub:<password>@<broker>:1883` (`mqtts://` for TLS; for a step-ca certificate, mount your root certificate and set `MQTT_PUBLISH_CA_FILE`). Set `MQTT_PUBLISH_ALLOW` to the topic filters `publish` may use, for example `agent-hq/agents/#,homelab/cmd/#`.
 3. Run `docker compose up -d mqtt-publisher`.
-4. Under **Settings → Tools**, register HTTP `http://mqtt-publisher:8810/mcp`, untick **Prefix tool names**, and leave **Controls an agent desktop** unticked. Then tick it on the agents that should publish, or tick **All agents** on it.
+4. Under **Settings → Tool servers**, register HTTP `http://mqtt-publisher:8810/mcp`, untick **Prefix tool names**, and leave **Controls an agent desktop** unticked. Then tick it on the agents that should publish, or tick **All agents** on it.
 
 **Safeguards:**
 - Topics with wildcards, broker system topics (`$SYS/…`) and anything matching `MQTT_PUBLISH_DENY` (default `agent-hq/notifications/#`, so agents can't fake your notifications) are refused.
 - Payloads are capped at `MQTT_PUBLISH_MAX_BYTES` (16 KB), and the server sends at most `MQTT_PUBLISH_RATE_PER_MINUTE` (30) messages a minute across all agents.
-- `publish` asks for your approval by default, with the usual card in the conversation and the Requests inbox. Once you trust an agent with a topic, set the tool to **Allow** under **Settings → Tools → (server) → Approvals**, or approve with "don't ask again" (an hour, for that agent in that conversation).
+- `publish` asks for your approval by default, with the usual card in the conversation and the Requests inbox. Once you trust an agent with a topic, set the tool to **Allow** under **Settings → Tool servers → (server) → Approvals**, or approve with "don't ask again" (an hour, for that agent in that conversation).
 - **Watch for loops.** If an Events subscription matches a topic agents publish to, every publish wakes an agent again (the cooldown limits the damage). Keep publish topics outside your subscription filters.
 - The agent passes its own name to `publish_status`; the server can't verify it, so status topics are informational and should not be used for access decisions.
 
@@ -127,15 +127,15 @@ The `mqtt-publisher` service (in `docker-compose.yml`, code in `mqttpublisher/`)
 
 `labtools/` is one image of MCP servers for common homelab systems: MikroTik, SNMP switches, Technitium DNS, Kea DHCP, Proxmox VE, TrueNAS SCALE, Zabbix, Prometheus/Alertmanager, Graylog, allow-listed SSH restarts, and ping/port probes. Run as many instances as you like. Each picks its **integrations** (`LABTOOLS_INTEGRATIONS`), **read or write access** (`LABTOOLS_ACCESS`) and **its own credentials**, so you decide which agents can see what and which can change anything.
 
-Read tools are marked read-only. Write tools are typed and narrow, ask you first, and respect guards from the inventory: protected interfaces, SSH allow-lists, bounded silences, no node actions. Create instances under **Settings → Desktops & workbenches** (**+ New** next to *Lab tools*, or the starter set), with the shared inventory under **Setup** beside it. [docs/labtools.md](labtools.md) covers integrations, configuration and credentials. [docs/lab-alerts.md](lab-alerts.md) covers getting each system's alerts into webhooks. [docs/examples/homelab-crew.md](examples/homelab-crew.md) is a worked example: two read-only watchers and a fixer.
+Read tools are marked read-only. Write tools are typed and narrow, ask you first, and respect guards from the inventory: protected interfaces, SSH allow-lists, bounded silences, no node actions. Create instances under **Settings → Resources** (**+ New** next to *Lab tools*, or the starter set), with the shared inventory under **Setup** beside it. [docs/labtools.md](labtools.md) covers integrations, configuration and credentials. [docs/lab-alerts.md](lab-alerts.md) covers getting each system's alerts into webhooks. [docs/examples/homelab-crew.md](examples/homelab-crew.md) is a worked example: two read-only watchers and a fixer.
 
-Two tool-server settings help with any MCP server, yours or someone else's (Settings → Tools):
+Two tool-server settings help with any MCP server, yours or someone else's (Settings → Tool servers):
 - **Shown** per tool: untick tools agents never need. Hidden tools aren't listed to the model at all, which matters for small local models; a *blocked* tool is still listed, it just can't run.
 - **Only reads**: every tool of the server counts as read-only, as if it carried `readOnlyHint`, so webhook-started work doesn't ask before using it. Only tick it for servers you know can't change anything, e.g. `gitea-mcp -r`.
 
 ## Tool approvals
 
-For every tool on every tool server, you choose under **Settings → Tools → (server) → Approvals**:
+For every tool on every tool server, you choose under **Settings → Tool servers → (server) → Approvals**:
 - **Allow:** the call runs.
 - **Ask me:** the call waits for your OK.
 - **Block:** the call is refused, and the agent is told it isn't allowed.

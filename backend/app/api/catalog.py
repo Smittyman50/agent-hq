@@ -1,5 +1,5 @@
 """MCP server catalog: search an MCP registry (the official one by default) and turn an
-entry into a tool server draft for the Tools page.
+entry into a tool server draft for the Tool servers page.
 
 The backend talks to the registry, never the browser. Entries are normalized to what the
 UI needs. A server reachable at a URL (a "remote") is added as a plain HTTP tool server.

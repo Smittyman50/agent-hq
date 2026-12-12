@@ -256,5 +256,5 @@ log "Deployed $(git rev-parse --short HEAD) in ${SECONDS}s"
 if [ "$images_changed" = 1 ]; then
   echo "The desktop/workbench images were rebuilt. Agent HQ moves each workbench and package server"
   echo "to its new image by itself once its agents are idle (their files are kept). Desktops keep the"
-  echo "old image until you Recreate them (Settings -> Desktops & workbenches)."
+  echo "old image until you Recreate them (Settings -> Resources)."
 fi

@@ -34,7 +34,7 @@ def _agent(agent_id: str) -> AgentDef:
 def _servers(agent: AgentDef):
     servers = desktop_servers(agent)
     if not servers:
-        raise HTTPException(409, f"{agent.name} has no desktop tool server. On the Tools page, "
+        raise HTTPException(409, f"{agent.name} has no desktop tool server. On the Tool servers page, "
                                  "tick 'controls an agent desktop' on its desktop server.")
     return servers
 

@@ -1,6 +1,6 @@
 """Tool approvals: decide per tool whether agents may call it, must ask you, or can't.
 
-Rules live on each tool server (Settings → Tools → Approvals), keyed by tool name, with
+Rules live on each tool server (Settings → Tool servers → Approvals), keyed by tool name, with
 "*" for the server's default:
 
 * **allow**: the call just runs (the default for tools with no rule).

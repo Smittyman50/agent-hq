@@ -4,7 +4,7 @@ Agents' own coding environments (Python, Go and Rust) and desktops: creating the
 
 ## Workbenches: an agent's own coding environment
 
-A workbench is a small container per agent that gives it somewhere to write and run code: Python, Go and Rust (with `rustfmt` and `clippy`), plus Node to check and run JavaScript. It's like a desktop, but for code instead of a browser. Each one (created under **Settings → Desktops & workbenches**) exposes an MCP server on `:8770` with these tools:
+A workbench is a small container per agent that gives it somewhere to write and run code: Python, Go and Rust (with `rustfmt` and `clippy`), plus Node to check and run JavaScript. It's like a desktop, but for code instead of a browser. Each one (created under **Settings → Resources**) exposes an MCP server on `:8770` with these tools:
 
 | Tool | What it does | Approval suggested |
 |---|---|---|
@@ -30,7 +30,7 @@ A workbench is a small container per agent that gives it somewhere to write and 
 - **Container:** it runs as an unprivileged user with a read-only root filesystem and no Linux capabilities, capped at 2 CPUs, 2 GB of memory and 512 processes.
 
 **The network is off by default.** A workbench is only on the internal `workbench` network, which has no route to the internet or your LAN. Its one way out is the `egress` proxy (`deploy/egress/egress_proxy.py`). Each workbench signs in to it with its own name and token (its `HTTPS_PROXY`), so the proxy knows whose rules apply:
-- **Every workbench** may reach the defaults: out of the box, PyPI (`pypi.org`, `files.pythonhosted.org`) so `pip_install` works, crates.io (`index.crates.io`, `static.crates.io`) for Cargo, and the Go module proxy (`proxy.golang.org`, `sum.golang.org`) for Go. A Go module the proxy doesn't serve (a private repository) is fetched from its own host, which shows up under blocked requests until you allow it. If you saved your own defaults before Go and Rust were added, the new registries are added to your list once; remove any you don't want and they stay removed. Change them under **Settings → Desktops & workbenches → Network**.
+- **Every workbench** may reach the defaults: out of the box, PyPI (`pypi.org`, `files.pythonhosted.org`) so `pip_install` works, crates.io (`index.crates.io`, `static.crates.io`) for Cargo, and the Go module proxy (`proxy.golang.org`, `sum.golang.org`) for Go. A Go module the proxy doesn't serve (a private repository) is fetched from its own host, which shows up under blocked requests until you allow it. If you saved your own defaults before Go and Rust were added, the new registries are added to your list once; remove any you don't want and they stay removed. Change them under **Settings → Resources → Network**.
 - **One workbench** may also reach its own rules, under **Network** on its page.
 - **Internet and LAN access**, ticked on a workbench, lets it reach everything directly.
 
@@ -42,12 +42,12 @@ The proxy carries HTTPS (CONNECT) and plain HTTP, which covers tools that use `H
 
 **Set one up:**
 1. Build the image and start the proxy: `docker compose --profile images build` and `docker compose up -d egress`.
-2. Under **Settings → Desktops & workbenches**, click **+ New** next to *Workbenches*, or **+ Its own workbench** on the agent's page. See [Desktops and workbenches](#desktops-and-workbenches).
-3. Its code tools already ask for approval (see the table above). Change that per tool under its server's **Approvals** on **Settings → Tools**.
+2. Under **Settings → Resources**, click **+ New** next to *Workbenches*, or **+ Its own workbench** on the agent's page. See [Desktops and workbenches](#desktops-and-workbenches).
+3. Its code tools already ask for approval (see the table above). Change that per tool under its server's **Approvals** on **Settings → Tool servers**.
 
 ## Scripts with tools: many tool calls in one step
 
-Some jobs take many tool calls: list 40 VMs, check each one's backups, summarise. Done call by call, that's 40-odd model requests, and every result piles into the model's context window, which on a small local model means slow turns and trimmed history. With **Scripts with tools** ticked on an agent (Settings → Agents → Desktops & workbenches), the agent can instead write one Python script and run it with `run_with_tools`. The script calls the agent's tools as functions, the loop runs on the workbench, and only what the script prints (plus anything it hands to `tools.result(...)`) comes back to the model.
+Some jobs take many tool calls: list 40 VMs, check each one's backups, summarise. Done call by call, that's 40-odd model requests, and every result piles into the model's context window, which on a small local model means slow turns and trimmed history. With **Scripts with tools** ticked on an agent (Settings → Agents → Resources), the agent can instead write one Python script and run it with `run_with_tools`. The script calls the agent's tools as functions, the loop runs on the workbench, and only what the script prints (plus anything it hands to `tools.result(...)`) comes back to the model.
 
 ```python
 vms = tools.labtools_proxmox_list_vms()
@@ -77,9 +77,9 @@ Scripts can't do anything the agent couldn't do itself. The `ahq_script_*` tools
 
 ## Desktops and workbenches
 
-Desktops and workbenches are **resources**: one container each, plus the tool servers it serves. Package servers from the MCP server catalog are resources too (see [Package servers](tools.md#package-servers)), and so are lab tools instances (see [Lab tools](labtools.md#running-instances-from-the-ui)). You create them in the UI and give them to agents. Tools that aren't anyone's in particular, like MQTT or the web reader, stay plain tool servers. Tick **All agents** on one under **Settings → Tools** and every agent gets it without you ticking it on each.
+Desktops and workbenches are **resources**: one container each, plus the tool servers it serves. Package servers from the MCP server catalog are resources too (see [Package servers](tools.md#package-servers)), and so are lab tools instances (see [Lab tools](labtools.md#running-instances-from-the-ui)). You create them in the UI and give them to agents. Tools that aren't anyone's in particular, like MQTT or the web reader, stay plain tool servers. Tick **All agents** on one under **Settings → Tool servers** and every agent gets it without you ticking it on each.
 
-**Create one.** Under **Settings → Desktops & workbenches**, click **+ New** next to *Desktops* or *Workbenches*. Or, on an agent's page, click **+ Its own desktop** / **+ Its own workbench**. Agent HQ then:
+**Create one.** Under **Settings → Resources**, click **+ New** next to *Desktops* or *Workbenches*. Or, on an agent's page, click **+ Its own desktop** / **+ Its own workbench**. Agent HQ then:
 1. picks the next free name (`desktop-2`, `workbench-3`…);
 2. creates and starts the container through the Docker API (a desktop with 1 GB of shared memory; a workbench read-only, without capabilities, on the internal network behind the egress proxy, capped at 2 CPUs, 2 GB and 512 processes) with a named volume `ahq-<name>` for its data;
 3. registers its tool servers: a desktop's screen (`:8765`) and browser (`:8931`, Playwright, unprefixed), or a workbench's `:8770`;
@@ -89,7 +89,7 @@ Desktops and workbenches are **resources**: one container each, plus the tool se
 - **Dedicated:** one agent's own. Agent HQ refuses to give it to another agent, whether from the Resources page or by ticking it on the agent's page.
 - **Shared:** any number of agents. A shared workbench is shared files. A shared desktop is used by **one conversation at a time**. The first desktop call takes it. Calls from other conversations wait up to `AHQ_DESKTOP_LEASE_WAIT` seconds (600) and then report it busy. It's let go when that run ends, or `AHQ_DESKTOP_LEASE_TTL` seconds (300) after its last desktop call. Agents delegating within the same conversation share it without waiting. **Take control** pauses the desktop for every agent that has it.
 
-On an agent's page, **Desktops & workbenches** lists them all: tick one to give it to the agent (all of its servers go together), and dedicated ones belonging to someone else are greyed out.
+On an agent's page, **Resources** lists them all: tick one to give it to the agent (all of its servers go together), and dedicated ones belonging to someone else are greyed out.
 
 **Running them.** The resource's page has **Start**, **Stop**, **Restart**, **Recreate** (a new container from the current image, same data, e.g. after `docker compose --profile images build`) and **Delete**. Delete takes it from its agents and removes its tool servers and container. Its data volume goes only if you say so. Otherwise a new desktop with the same name picks it up again.
 

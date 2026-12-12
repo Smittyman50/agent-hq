@@ -139,17 +139,17 @@ import { Avatar } from './avatar';
           <legend>Tools (MCP servers)</legend>
           @for (t of plainServers(); track t.id) {
             @if (t.all_agents) {
-              <label class="check" title="Set on Settings → Tools: every agent gets it"><input type="checkbox" checked disabled>
+              <label class="check" title="Set on Settings → Tool servers: every agent gets it"><input type="checkbox" checked disabled>
                 {{ t.name }} <small>all agents · {{ t.description }}</small></label>
             } @else {
               <label class="check"><input type="checkbox" [checked]="d.tool_server_ids.includes(t.id!)"
                 (change)="toggle(d.tool_server_ids, t.id!)"> {{ t.name }} <small>{{ t.description }}</small></label>
             }
-          } @empty { <p class="hint">No tool servers registered yet (Settings → Tools).</p> }
+          } @empty { <p class="hint">No tool servers registered yet (Settings → Tool servers).</p> }
         </fieldset>
 
         <fieldset>
-          <legend>Desktops &amp; workbenches</legend>
+          <legend>Resources</legend>
           @for (r of resources(); track r.id) {
             <label class="check" [class.muted]="takenBy(d, r)">
               <input type="checkbox" [checked]="hasRes(d, r)" [disabled]="!!takenBy(d, r)" (change)="toggleRes(d, r)">
@@ -161,7 +161,7 @@ import { Avatar } from './avatar';
             <button type="button" class="ghost" (click)="newOwn(d, 'workbench')" [disabled]="!d.id || resBusy()">+ Its own workbench</button>
           </div>
           <p class="hint inline-hint">@if (!d.id) { Save the agent first to give it its own. }
-            Shared ones and containers are on <a routerLink="/settings/resources">Desktops &amp; workbenches</a>.</p>
+            Shared ones and containers are on <a routerLink="/settings/resources">Resources</a>.</p>
           <label class="check"><input type="checkbox" name="scriptstools" [(ngModel)]="d.scripts_with_tools">
             Scripts with tools <small>let it run a script on its workbench that calls its other tools, so a job
             of many tool calls takes one step and only the script's output comes back. Each call still needs

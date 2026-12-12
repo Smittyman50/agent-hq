@@ -6,7 +6,7 @@ results recorded from the job it came from. Running a case replays those recordi
 * a tool call that matches the recording gets the recorded result, so a test never
   touches your lab and gives the same answer every time;
 * a call with no recording runs for real only if the tool is set to Allow *and* is safe
-  in tests (Settings → Tools; tools the server declares read-only start out safe);
+  in tests (Settings → Tool servers; tools the server declares read-only start out safe);
   anything else gets "not available in a test run", and the result shows it;
 * Agent HQ's own read-only tools (skills, knowledge search) run normally; anything that
   would change something (memories, delegation, proposals) is stubbed.

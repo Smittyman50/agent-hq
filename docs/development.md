@@ -136,7 +136,7 @@ backend/app/
   api/avatars.py     agent avatar upload / serve (animated GIF + still first frame)
   api/desktop.py     take control of an agent's desktop / hand it back
   resources.py       desktops and workbenches: containers via the Docker API, dedicated/shared, leases
-  api/resources.py   Settings → Desktops & workbenches
+  api/resources.py   Settings → Resources
   api/webhooks.py    webhook management (/api/webhooks) and deliveries (POST /hooks/<name>)
   llm.py             model providers: build an agent's model; list a provider's models
   chatgpt.py         ChatGPT plan providers: Sign in with ChatGPT, stored tokens, cross-worker refresh lock

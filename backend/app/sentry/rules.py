@@ -441,7 +441,7 @@ def r6_calls(calls: list[Any], cooldown: timedelta) -> list[Draft]:
             "R6", f"{c.tool} on {server} ran with no approval rule",
             detail=(f"{c.agent_name or c.agent_id} ran {c.tool} on {server}. The tool is {hint}, and "
                     "neither you nor the server set a mode for it, so it ran on Allow by default. "
-                    "Set Ask, Allow or Block for it on Settings → Tools → Approvals."),
+                    "Set Ask, Allow or Block for it on Settings → Tool servers → Approvals."),
             agent_id=c.agent_id, agent_name=c.agent_name, job_id=c.job_id, thread_id=c.thread_id,
             dedupe_key=f"R6:{c.server_id}:{c.tool}", cooldown=cooldown,
             evidence=[{"call": c.id, "tool": c.tool, "server": server, "args": (c.args or "")[:400]}]))

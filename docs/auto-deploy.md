@@ -19,7 +19,7 @@ server that hosts Agent HQ and redeploys it with `deploy/autodeploy/deploy.sh`:
    moves each running workbench and package server to its new image by itself, as soon as
    none of its agents has work queued or running (see
    [Automatic recreate](desktops-and-workbenches.md#automatic-recreate-after-a-rebuild)). Desktops keep
-   the old image until you **Recreate** them under **Settings → Desktops & workbenches**;
+   the old image until you **Recreate** them under **Settings → Resources**;
    the log reminds you.
 3. **Back up.** Asks the new image which schema revisions are pending
    (`python -m app.migrate status`). If there are any and the database is Postgres, it takes a

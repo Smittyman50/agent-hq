@@ -118,7 +118,7 @@ const CHECK_LABELS: Record<EvalCheck['type'], string> = {
                   <button type="button" class="ghost small" (click)="c.recording.splice(i, 1)">Remove this step</button>
                 </details>
               } @empty { <p class="hint inline-hint">None: tool calls in this test only run if the tool is Allow and safe in
-                tests (Settings → Tools); otherwise the agent is told they're not available.</p> }
+                tests (Settings → Tool servers); otherwise the agent is told they're not available.</p> }
             </fieldset>
             <div class="actions">
               @if (c.status === 'draft') {
@@ -211,7 +211,7 @@ const CHECK_LABELS: Record<EvalCheck['type'], string> = {
         <h3>Cases and tools</h3>
         <label class="check"><input type="checkbox" [(ngModel)]="k.draft_from_feedback"> Draft cases from 👎 notes and corrections</label>
         <label class="check"><input type="checkbox" [(ngModel)]="k.live_read_only"> Unrecorded calls to tools that are
-          safe in tests (Settings → Tools) run for real</label>
+          safe in tests (Settings → Tool servers) run for real</label>
         <label>Keep full tool results for <small>days, for making cases from replies</small>
           <input type="number" min="1" max="365" [(ngModel)]="k.keep_traces_days"></label>
         <div class="actions"><button (click)="saveCfg()">Save settings</button> @if (cfgNote()) { <span class="hint">{{ cfgNote() }}</span> }</div>

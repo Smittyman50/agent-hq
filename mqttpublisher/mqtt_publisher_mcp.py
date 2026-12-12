@@ -9,7 +9,7 @@ Agent HQ already listens on MQTT (Settings -> Events) and sends you notification
 This is the other direction: an agent reporting "backup check done, 2 warnings" for a
 Home Assistant dashboard, or sending a command to something in the lab that listens on MQTT.
 
-Listens on http://0.0.0.0:8810/mcp. Register that URL under Settings -> Tools (untick
+Listens on http://0.0.0.0:8810/mcp. Register that URL under Settings -> Tool servers (untick
 "Prefix tool names", leave "Controls an agent desktop" unticked) and tick it on the agents
 that should publish.
 
@@ -23,11 +23,11 @@ Settings (environment variables):
   MQTT_PUBLISH_MAX_BYTES       largest payload, in bytes (default 16384)
   MQTT_PUBLISH_RATE_PER_MINUTE most messages per minute across all agents (default 30)
   MQTT_PUBLISH_TOKEN           bearer token every request must carry; give the server the header
-                               "Authorization: Bearer <token>" under Settings -> Tools
+                               "Authorization: Bearer <token>" under Settings -> Tool servers
 
 Safety: topics starting with `$` and topics with wildcards are refused; `publish` asks for
 your approval by default ("agent_hq/approval": "ask"), `publish_status` doesn't. Change either
-per tool under Settings -> Tools -> Approvals. Give the broker user write access only to the
+per tool under Settings -> Tool servers -> Approvals. Give the broker user write access only to the
 topics you allow here, so the broker enforces the same limits.
 
 Watch for loops: if an Events subscription in Agent HQ matches a topic agents publish to,
@@ -277,7 +277,7 @@ def _managed_by_agent_hq() -> bool:
 
 class BearerToken:
     """ASGI middleware: answer 401 to any HTTP request without "Authorization: Bearer <token>".
-    Agent HQ sends the header (Settings -> Tools -> Headers), so only it can call these tools;
+    Agent HQ sends the header (Settings -> Tool servers -> Headers), so only it can call these tools;
     anything else that can reach this container (a desktop, a workbench) can't use them to get
     around your approvals. Pure ASGI, so MCP's streamed responses pass through untouched.
 
