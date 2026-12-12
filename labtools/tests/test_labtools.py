@@ -359,7 +359,9 @@ async def test_graylog_search_names_the_streams_it_may_read():
     new = respx.post("http://graylog.lab:9000/api/search/messages").respond(json={
         "schema": [{"field": "timestamp"}, {"field": "message"}], "datarows": [["t", "hello"]]})
     r = await observe.graylog_search("*", minutes=60)
-    assert json.loads(new.calls.last.request.content)["streams"] == ["s1"]
+    body = json.loads(new.calls.last.request.content)
+    assert body["streams"] == ["s1"] and body["fields"] == ["timestamp", "source", "level", "message"]
+    assert "fields_in_order" not in body and body["timerange"] == {"type": "relative", "from": 3600}
     assert r["streams"] == ["Network"] and r["messages"] == [{"timestamp": "t", "message": "hello"}]
 
 

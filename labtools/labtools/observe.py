@@ -198,9 +198,10 @@ async def graylog_search(query: str, minutes: int = 60, limit: int = 30) -> dict
                        "(stream -> Share -> Viewer), or list them under graylog: streams: in the inventory")
     ids = [s["id"] for s in streams]
     try:  # Graylog 5+/6: the simple message search API
+        # The search scripting API (Graylog 5.1+): `fields`, newest first by default.
         data = await graylog("POST", "search/messages", json={
-            "query": query or "*", "streams": ids, "timerange": {"type": "relative", "range": minutes * 60},
-            "fields_in_order": fields, "size": limit, "sort": "timestamp", "sort_order": "desc"})
+            "query": query or "*", "streams": ids, "timerange": {"type": "relative", "from": minutes * 60},
+            "fields": fields, "size": limit})
         schema = [c.get("field") for c in data.get("schema", [])]
         rows = [dict(zip(schema, r)) for r in data.get("datarows", [])]
     except httpx.HTTPStatusError as e:
