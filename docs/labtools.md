@@ -39,14 +39,14 @@ Each tool does one specific read or change and returns a short answer, so small 
 
 **Settings → Desktops & workbenches** runs lab tools instances for you, like desktops and workbenches. Nothing to edit on the host: no compose overlay, no `.env` files, no mounted inventory.
 
-1. **Lab setup** (button at the top of the list) holds what every instance shares:
+1. **Setup**, next to *Lab tools* in the list, holds what every instance shares:
    - **Inventory**: the YAML below. **Start from the example** fills in `deploy/lab/inventory.example.yaml`. Saving checks it (each section's shape, names and hosts present) and warns about sections lab tools doesn't know.
    - **CA certificate**: your step-ca `root_ca.crt` (PEM), so HTTPS to your systems is verified.
    - **SSH key**: **Make a key** creates an Ed25519 key pair for the `ssh` integration. The private half is stored encrypted and goes only to write instances with `ssh`; copy the public key to each host's `authorized_keys`.
    - **Trusted host keys**: **Scan** reads the key each `ssh_hosts` host presents (nothing logs in) and shows its fingerprint. Only the keys you tick and **Trust** go into `known_hosts`. A host whose key changed is flagged, not trusted.
 
    Saving any of these restarts the instances Agent HQ runs (a few seconds each), so they read the new values.
-2. **+ Lab tools** creates an instance: a name (its tool server's name too), the integrations, read or write, the credentials those integrations need (secrets stored encrypted), and the agents to give it to. Or click **Create the starter set** under *Lab tools* for four instances, without credentials: `lab-network`, `lab-systems` and `lab-monitoring` (read) and `lab-ops` (write; see the table below), then fill those in on each one.
+2. **+ New**, next to *Lab tools*, creates an instance: a name (its tool server's name too), the integrations, read or write, the credentials those integrations need (secrets stored encrypted), and the agents to give it to. Or click **Create the starter set** under *Lab tools* for four instances, without credentials: `lab-network`, `lab-systems` and `lab-monitoring` (read) and `lab-ops` (write; see the table below), then fill those in on each one.
 3. Agent HQ registers the instance's tool server (`http://<name>:8820/mcp`, *Only reads* ticked for a read instance), gives it a bearer token of its own, and ticks it on the agents you chose.
 
 Each instance runs as `ahq-<name>` from the `agent-hq/labtools` image (built by `docker compose --profile images build`, which [auto-deploy](auto-deploy.md) runs when `labtools/` changes or the image is missing). Its root file system is read-only, it has no Linux capabilities, and it's on the internal `tools` network (as its name, for `hq` and the workers) and `tools-out` (to reach your lab), nothing else. It keeps nothing of its own, so **Recreate** loses nothing, and Agent HQ moves idle instances to a rebuilt image by itself. Changing an instance's integrations, access or credentials recreates it.

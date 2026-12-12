@@ -19,16 +19,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
   template: `
   <div class="split">
     <aside class="list">
-      <div class="list-head"><h2>Resources</h2>
-        <span class="inline">
-          <button (click)="startNew('desktop')" title="A desktop with Chromium, driven by its MCP servers">+ Desktop</button>
-          <button (click)="startNew('workbench')" title="A Python venv, files and shell">+ Workbench</button>
-          <button (click)="startNew('lab')" title="MCP tools for your lab's systems: the integrations you pick, read or write">+ Lab tools</button>
-          <button class="ghost" [class.active]="network()" (click)="openNetwork()"
-                  title="What every workbench may reach, and what was blocked">Network</button>
-          <button class="ghost" [class.active]="labSetup()" (click)="openLabSetup()"
-                  title="What every lab tools instance shares: inventory, CA, SSH key, host keys">Lab setup</button>
-        </span></div>
+      <div class="list-head"><h2>Resources</h2></div>
       @if (!docker()) {
         <p class="hint">Agent HQ has no Docker access, so it can register a resource's tool servers but not
           run its container. Start the <code>docker-proxy</code> service and set <code>AHQ_DOCKER_URL</code>
@@ -41,7 +32,29 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         </div>
       }
       @for (group of groups(); track group.kind) {
-        <div class="side-label">{{ group.label }}</div>
+        <div class="group-head">
+          <span class="side-label">{{ group.label }}</span>
+          <span class="group-actions">
+            @switch (group.kind) {
+              @case ('desktop') {
+                <button class="small-btn" (click)="startNew('desktop')" title="A desktop with Chromium, driven by its MCP servers">+ New</button>
+              }
+              @case ('workbench') {
+                <button class="ghost small-btn" [class.active]="network()" (click)="openNetwork()"
+                        title="What every workbench and package server may reach, and what was blocked">Network</button>
+                <button class="small-btn" (click)="startNew('workbench')" title="Python, Go and Rust, files and shell">+ New</button>
+              }
+              @case ('package') {
+                <a class="small-link" routerLink="/settings/tools" title="Install a package server from Tools → Catalog">Catalog</a>
+              }
+              @case ('lab') {
+                <button class="ghost small-btn" [class.active]="labSetup()" (click)="openLabSetup()"
+                        title="What every lab tools instance shares: inventory, CA, SSH key, host keys">Setup</button>
+                <button class="small-btn" (click)="startNew('lab')" title="MCP tools for your lab's systems: the integrations you pick, read or write">+ New</button>
+              }
+            }
+          </span>
+        </div>
         @for (r of group.items; track r.id) {
           <button class="row" [class.active]="selected()?.id === r.id" (click)="select(r)">
             <span class="name">{{ r.name }} <span class="pill">{{ r.scope }}</span>
@@ -51,9 +64,9 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
           </button>
         } @empty {
           @if (group.kind === 'lab') {
-            <p class="hint">None yet. Create one with <b>+ Lab tools</b>, or the starter set: {{ starterNames() }}
+            <p class="hint">None yet. Create one with <b>+ New</b>, or the starter set: {{ starterNames() }}
               (read-only network, systems and monitoring, plus a write instance for fixes).</p>
-            @if (starterNames()) { <button class="ghost" (click)="createStarters()" [disabled]="busy()">Create the starter set</button> }
+            @if (starterNames()) { <button class="ghost small-btn starter" (click)="createStarters()" [disabled]="busy()">Create the starter set</button> }
           } @else {
             <p class="hint">{{ group.kind === 'package' ? 'Install one from Tools → Catalog.' : 'None yet.' }}</p>
           }
@@ -275,9 +288,15 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
   </div>`,
   styles: [`/* The list is as wide as its contents need (header buttons, pills), within limits. */
             .split { grid-template-columns: max-content minmax(0, 1fr); }
-            .list { min-width: 280px; max-width: 460px; overflow-x: hidden; }
-            .list-head .inline { display: flex; gap: 6px; flex-wrap: nowrap; }
-            .list-head button { white-space: nowrap; }
+            .list { min-width: 300px; max-width: 460px; overflow-x: hidden; }
+            /* Each section carries its own buttons, so the top row never runs out of room. */
+            .group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                          padding: 10px 12px 2px 0; }
+            .group-head .side-label { padding-top: 0; padding-bottom: 0; }
+            .group-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+            .group-actions button { white-space: nowrap; }
+            .small-link { font-size: 12px; white-space: nowrap; }
+            .starter { margin: 0 18px 8px; }
             .save-row { margin-bottom: 20px; }
             .blocked { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; }
             .blocked .inline { display: flex; gap: 6px; }

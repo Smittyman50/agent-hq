@@ -107,7 +107,7 @@ services:
 
   # Lab tools (docs/labtools.md): MCP servers for your lab's systems, as many instances as you
   # like, each with its own integrations, read or write access and credentials. Create them
-  # under Settings -> Desktops & workbenches (+ Lab tools); Agent HQ runs their containers from
+  # under Settings -> Desktops & workbenches (Lab tools -> + New); Agent HQ runs their containers from
   # the labtools-image below. deploy/lab/compose.example.yml is the older way, by hand.
 
   # HTTPS for the UI (certificate from your step-ca) and sign-in-protected desktop viewers.
@@ -170,7 +170,7 @@ services:
     image: agent-hq/mcp-runner:latest
     profiles: [images]
 
-  # Lab tools instances (Settings -> Desktops & workbenches -> + Lab tools; docs/labtools.md):
+  # Lab tools instances (Settings -> Desktops & workbenches -> Lab tools -> + New; docs/labtools.md):
   # each one a container of this image, run by Agent HQ on the tools network.
   labtools-image:
     build: ./labtools

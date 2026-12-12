@@ -42,7 +42,7 @@ The proxy carries HTTPS (CONNECT) and plain HTTP, which covers tools that use `H
 
 **Set one up:**
 1. Build the image and start the proxy: `docker compose --profile images build` and `docker compose up -d egress`.
-2. Under **Settings → Desktops & workbenches**, click **+ Workbench**, or **+ Its own workbench** on the agent's page. See [Desktops and workbenches](#desktops-and-workbenches).
+2. Under **Settings → Desktops & workbenches**, click **+ New** next to *Workbenches*, or **+ Its own workbench** on the agent's page. See [Desktops and workbenches](#desktops-and-workbenches).
 3. Its code tools already ask for approval (see the table above). Change that per tool under its server's **Approvals** on **Settings → Tools**.
 
 ## Scripts with tools: many tool calls in one step
@@ -79,7 +79,7 @@ Scripts can't do anything the agent couldn't do itself. The `ahq_script_*` tools
 
 Desktops and workbenches are **resources**: one container each, plus the tool servers it serves. Package servers from the MCP server catalog are resources too (see [Package servers](tools.md#package-servers)), and so are lab tools instances (see [Lab tools](labtools.md#running-instances-from-the-ui)). You create them in the UI and give them to agents. Tools that aren't anyone's in particular, like MQTT or the web reader, stay plain tool servers. Tick **All agents** on one under **Settings → Tools** and every agent gets it without you ticking it on each.
 
-**Create one.** Under **Settings → Desktops & workbenches**, click **+ Desktop** or **+ Workbench**. Or, on an agent's page, click **+ Its own desktop** / **+ Its own workbench**. Agent HQ then:
+**Create one.** Under **Settings → Desktops & workbenches**, click **+ New** next to *Desktops* or *Workbenches*. Or, on an agent's page, click **+ Its own desktop** / **+ Its own workbench**. Agent HQ then:
 1. picks the next free name (`desktop-2`, `workbench-3`…);
 2. creates and starts the container through the Docker API (a desktop with 1 GB of shared memory; a workbench read-only, without capabilities, on the internal network behind the egress proxy, capped at 2 CPUs, 2 GB and 512 processes) with a named volume `ahq-<name>` for its data;
 3. registers its tool servers: a desktop's screen (`:8765`) and browser (`:8931`, Playwright, unprefixed), or a workbench's `:8770`;
