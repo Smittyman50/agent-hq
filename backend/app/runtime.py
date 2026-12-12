@@ -374,6 +374,73 @@ class ReachableToolset(WrapperToolset):
             raise ToolServerUnreachable(self.server_name, self.where, _root_reason(e)) from e
 
 
+def server_slug(name: str) -> str:
+    """A tool server's name as a tool-name prefix: lab-monitoring -> lab_monitoring."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def original_tool_name(srv: ToolServer, name: str, renamed: dict | None = None) -> str:
+    """The server's own name for a tool as the agent sees it: as DistinctNamesToolset
+    renamed it (`renamed`), or without the server prefix (Prefix tool names)."""
+    if renamed and name in renamed:
+        name = renamed[name]
+    if srv.prefix_tools and name.startswith(f"{srv.name}_"):
+        return name[len(srv.name) + 1:]
+    return name
+
+
+@dataclass
+class DistinctNamesToolset(WrapperToolset):
+    """Two of an agent's tool servers may serve a tool of the same name when Prefix tool names
+    is off (every lab tools instance has `capabilities`, say). The agent would then fail to
+    start. Instead, a tool whose name a server earlier in the agent's list already uses is
+    renamed <server>_<tool> (lab-monitoring's becomes lab_monitoring_capabilities), and its
+    description says which server it comes from. Calls reach the server under its own name,
+    so approval rules and the server itself see the name they know."""
+
+    server_name: str = ""
+    earlier: list = field(default_factory=list)  # the agent's servers before this one (as built)
+    renamed: dict = field(default_factory=dict)   # new name -> the server's own name
+
+    async def _taken(self, ctx) -> set[str]:
+        names: set[str] = set()
+        for ts in self.earlier:
+            try:
+                names |= set((await ts.get_tools(ctx)).keys())
+            except Exception:  # a server that's down has no names to clash with
+                continue
+        return names
+
+    async def get_tools(self, ctx):
+        tools = await super().get_tools(ctx)
+        if not self.earlier:
+            return tools
+        taken = await self._taken(ctx)
+        if not taken & set(tools):
+            return tools
+        out: dict = {}
+        base = server_slug(self.server_name)
+        for name, tool in tools.items():
+            if name not in taken:
+                out[name] = tool
+                continue
+            new, n = f"{base}_{name}", 2
+            while new in taken or new in tools or new in out:
+                new, n = f"{base}_{name}_{n}", n + 1
+            self.renamed[new] = name
+            desc = tool.tool_def.description or ""
+            out[new] = dataclasses.replace(tool, toolset=self, tool_def=dataclasses.replace(
+                tool.tool_def, name=new, description=f"(From {self.server_name}.) {desc}".strip()))
+        return out
+
+    async def call_tool(self, name, tool_args, ctx, tool):
+        original = self.renamed.get(name, name)
+        if original != name:
+            ctx = dataclasses.replace(ctx, tool_name=original)
+            tool = dataclasses.replace(tool, tool_def=dataclasses.replace(tool.tool_def, name=original))
+        return await super().call_tool(original, tool_args, ctx, tool)
+
+
 def build_tool_toolsets(agent: AgentDef, wrap=None, chat: str | None = None) -> list[tuple[Any, str | None]]:
     """[(toolset, desktop server id or None)] for the agent's MCP servers; chat is the
     conversation the run belongs to (workbenches keep a folder per chat).
@@ -392,7 +459,10 @@ def build_tool_toolsets(agent: AgentDef, wrap=None, chat: str | None = None) -> 
         ts = ts.filtered(lambda ctx, td, shown=shown: not td.name.startswith("ahq_")
                          and (not shown or td.name in shown))
         final = PrefixedToolset(ts, srv.name) if srv.prefix_tools else ts
+        if out:  # a name an earlier server already uses gets this server's name in front
+            final = DistinctNamesToolset(final, server_name=srv.name, earlier=[t for t, _ in out])
         final.ahq_server = srv  # which server it is (run_with_tools needs its rules)
+        final.ahq_renamed = final.renamed if isinstance(final, DistinctNamesToolset) else {}
         out.append((final, srv.id if srv.desktop else None))
     return out
 
@@ -2158,7 +2228,7 @@ class Runtime:
                                     lease_resource_id=shared.get(desk) if desk else None,
                                     source="mcp" if i < mcp_count else "internal")
                     for i, (t, desk) in enumerate(toolsets)]
-        script_targets[:] = [(getattr(t, "ahq_server", None), observed[i])
+        script_targets[:] = [(getattr(t, "ahq_server", None), observed[i], getattr(t, "ahq_renamed", {}))
                              for i, (t, _) in enumerate(toolsets[:mcp_count])]
         built = Agent(
             model,
@@ -3270,7 +3340,7 @@ class Runtime:
                 return {"error": refusal}
             callable_tools: dict[str, tuple[Any, Any]] = {}
             specs: list[dict] = []
-            for srv, ts in targets:
+            for srv, ts, renamed in targets:
                 if srv is None or srv.desktop or srv.id == wb.id:
                     continue
                 try:
@@ -3279,7 +3349,7 @@ class Runtime:
                     log.warning("run_with_tools: no tools from %s: %s", srv.name, e)
                     continue
                 for name, tool in found.items():
-                    raw = name[len(srv.name) + 1:] if srv.prefix_tools and name.startswith(f"{srv.name}_") else name
+                    raw = original_tool_name(srv, name, renamed)
                     meta = ((tool.tool_def.metadata or {}).get("meta"))
                     if approvals.mode_for(srv.approval_rules, raw, meta) == "block":
                         continue  # blocked tools aren't in the script's tools module either
