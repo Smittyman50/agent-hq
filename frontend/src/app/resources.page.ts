@@ -63,13 +63,16 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
             <span class="sub">{{ agentNames(r) || 'no agent yet' }}@if (r.description) { · {{ r.description }} }</span>
           </button>
         } @empty {
-          @if (group.kind === 'lab') {
-            <p class="hint">None yet. Create one with <b>+ New</b>, or the starter set: {{ starterNames() }}
-              (read-only network, systems and monitoring, plus a write instance for fixes).</p>
-            @if (starterNames()) { <button class="ghost small-btn starter" (click)="createStarters()" [disabled]="busy()">Create the starter set</button> }
-          } @else {
-            <p class="hint">{{ group.kind === 'package' ? 'Install one from Tools → Catalog.' : 'None yet.' }}</p>
-          }
+          <!-- Same bottom line as a row, so an empty section is divided from the next like the others. -->
+          <div class="empty-group">
+            @if (group.kind === 'lab') {
+              <p class="hint">None yet. Create one with <b>+ New</b>, or the starter set: {{ starterNames() }}
+                (read-only network, systems and monitoring, plus a write instance for fixes).</p>
+              @if (starterNames()) { <button class="ghost small-btn starter" (click)="createStarters()" [disabled]="busy()">Create the starter set</button> }
+            } @else {
+              <p class="hint">{{ group.kind === 'package' ? 'Install one from Tools → Catalog.' : 'None yet.' }}</p>
+            }
+          </div>
         }
       }
     </aside>
@@ -297,6 +300,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
             .group-actions button { white-space: nowrap; }
             .small-link { font-size: 12px; white-space: nowrap; }
             .starter { margin: 0 18px 8px; }
+            .empty-group { border-bottom: 1px solid var(--line); padding-bottom: 4px; }
             .save-row { margin-bottom: 20px; }
             .blocked { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; }
             .blocked .inline { display: flex; gap: 6px; }
