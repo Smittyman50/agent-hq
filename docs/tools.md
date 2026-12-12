@@ -133,6 +133,8 @@ Two tool-server settings help with any MCP server, yours or someone else's (Sett
 - **Shown** per tool: untick tools agents never need. Hidden tools aren't listed to the model at all, which matters for small local models; a *blocked* tool is still listed, it just can't run.
 - **Only reads**: every tool of the server counts as read-only, as if it carried `readOnlyHint`, so webhook-started work doesn't ask before using it. Only tick it for servers you know can't change anything, e.g. `gitea-mcp -r`.
 
+**Same tool name on two servers.** With **Prefix tool names** off, two of an agent's servers can serve a tool of the same name: every lab tools instance has `capabilities`, for one. The server listed first on the agent keeps the name, and the later one's copy is renamed `<server>_<tool>` (`lab_monitoring_capabilities`), with *(From lab-monitoring.)* at the start of its description. Calls still reach the server under its own name, so its approval rules apply as set.
+
 ## Tool approvals
 
 For every tool on every tool server, you choose under **Settings → Tool servers → (server) → Approvals**:
