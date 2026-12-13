@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -105,6 +106,12 @@ def _prefixed(model: str, text: str, is_query: bool) -> str:
     return text
 
 
+# A job embeds its message for memory recall, knowledge recall and skill matching; the
+# same question is embedded once and reused for a short while.
+_query_cache: dict[tuple[str, str, str], tuple[float, list[float]]] = {}
+QUERY_CACHE_SECONDS = 300
+
+
 async def embed_texts(texts: list[str], *, is_query: bool = False,
                       cfg: dict | None = None) -> tuple[list[list[float]], str] | None:
     """Embed with the configured provider. Returns (vectors, model) or None if not set up."""
@@ -116,6 +123,21 @@ async def embed_texts(texts: list[str], *, is_query: bool = False,
         p = s.get(ModelProvider, cfg["embedding_provider_id"])
     if p is None or not p.enabled:
         return None
+    key = (p.id, model, texts[0]) if is_query and len(texts) == 1 else None
+    if key:
+        hit = _query_cache.get(key)
+        if hit and time.monotonic() - hit[0] < QUERY_CACHE_SECONDS:
+            return [hit[1]], model
+    got = await _embed_with(p, model, texts, is_query)
+    if key:
+        if len(_query_cache) > 256:
+            _query_cache.clear()
+        _query_cache[key] = (time.monotonic(), got[0][0])
+    return got
+
+
+async def _embed_with(p: ModelProvider, model: str, texts: list[str],
+                      is_query: bool) -> tuple[list[list[float]], str]:
     inputs = [_prefixed(model, t, is_query) for t in texts]
     async with httpx.AsyncClient(timeout=60) as client:
         if p.kind == ProviderKind.ollama:
@@ -185,6 +207,10 @@ NOISE_PROBES = [
 _probe_vectors: dict[str, list[list[float]]] = {}
 
 RECALL_BAND = 0.08  # recall keeps only hits this close to the best one
+# When an agent searches on purpose (the recall and search_knowledge tools), it gets what
+# plausibly fits: a looser margin and band than recall, but still no filler.
+SEARCH_MARGIN_SHARE = 0.6
+SEARCH_BAND = 0.12
 
 
 async def noise_floor(qvec: list[float], model: str, cfg: dict | None = None) -> float | None:
@@ -309,7 +335,7 @@ def _scope_ok(m: Memory, agent_id: str | None, thread_id: str | None, everything
 async def search(query: str, *, agent_id: str | None = None, thread_id: str | None = None,
                  k: int = 8, include_retired: bool = False, everything: bool = False,
                  min_score: float = 0.0, strict: bool = False,
-                 min_margin: float | None = None) -> list[Hit]:
+                 min_margin: float | None = None, band: float = RECALL_BAND) -> list[Hit]:
     """Hybrid search. `everything` ignores scopes (the Memory page). `strict` is for recall,
     where nothing was asked for: it keeps only memories that clearly match (relevant,
     keep_close), so an unrelated question recalls nothing rather than the least unrelated."""
@@ -391,7 +417,7 @@ async def search(query: str, *, agent_id: str | None = None, thread_id: str | No
         hits.append(hit)
     hits.sort(key=lambda h: h.score, reverse=True)
     if strict:
-        hits = keep_close(hits)
+        hits = keep_close(hits, band)
     return hits[:k]
 
 

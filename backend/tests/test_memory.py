@@ -458,3 +458,21 @@ async def test_postgres_keyword_only(pg_mem):
 async def test_postgres_tidy(pg_mem, embed_server):
     await use_embeddings(pg_mem, embed_server)
     await _tidy_without_model(pg_mem)
+
+
+async def test_searching_on_purpose_leaves_out_filler(hq, embed_server):
+    """The recall tool is looser than automatic recall, but an unrelated query still finds nothing."""
+    await use_embeddings(hq, embed_server, model=BIASED)
+    for t in SEED:
+        await remember(hq, t)
+    loose = dict(strict=True, band=memory.SEARCH_BAND, min_margin=0.15 * memory.SEARCH_MARGIN_SHARE)
+    assert await memory.search("List the open Zabbix problems.", **loose) == []
+    [hit] = await memory.search("is pve1 running out of disk", **loose)
+    assert hit.memory.text.startswith("pve1 root disk")
+
+
+def test_overlap_goes_by_the_margin_when_there_is_one():
+    from app import subagents
+    assert subagents.overlaps({"score": 0.62, "margin": 0.20})
+    assert not subagents.overlaps({"score": 0.65, "margin": 0.12})  # high raw score, but noise
+    assert subagents.overlaps({"score": 0.61, "margin": None}) and not subagents.overlaps({"score": 0.5, "margin": None})

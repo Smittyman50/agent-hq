@@ -8,8 +8,8 @@ A **skill** is a short, named procedure. It has a title, a line saying *when to 
 
 **How agents use them:**
 - **Listing:** on each run, an agent's instructions list up to 8 skills that fit the task, each with its name and *when to use* line.
-  - **How they're matched:** by meaning when an embedding model is set (Settings → Memory), and by keywords otherwise.
-  - **Small collections:** with 12 or fewer skills, all of them are listed.
+  - **How they're matched:** by meaning when an embedding model is set (Settings → Memory), by the same rules as memory recall: a skill is listed only if its title and *when to use* line clearly fit the task (the stand-out margin over the task's noise floor, see [Memory](memory-and-knowledge.md)). A task no skill is about lists none, however few skills there are.
+  - **Without an embedding model:** with 8 or fewer skills, all of them are listed (what fits can't be judged, and a short list costs little); with more, those sharing a telling word with the task.
 - **Loading:** the agent calls `load_skill` to read a skill's full procedure and follows it. `list_skills` searches the rest.
 - **Files:** a skill can come with files (scripts, reference docs, templates), as imported skills often do. `load_skill` lists them and the agent reads one with `read_skill_file` when the procedure points to it.
 - **Tracking:** each time a skill is loaded, the outcome of that job (done, partial or failed) is recorded, along with your 👍/👎 on the reply. **Settings → Skills** shows each skill's uses, when it was last used, its success rate and its ratings.
@@ -82,7 +82,7 @@ Choose whether new skills are for every agent or for one. Every skill found beco
 
 It then may do three things:
 - **propose skills,** new or improved, through the same path as `propose_skill`, so your learning mode applies;
-- **save lessons** to its memory, and post "noted for next time: …" in the conversation;
+- **save lessons** to its memory (ordinary memories marked "from a reflection", embedded and recalled like any other; 👎 on one retires it), and post "noted for next time: …" in the conversation;
 - **suggest a line for your profile** when you stated a standing rule.
 
 **Settings → Learning** controls all of this and keeps a log of every reflection: why it ran, what it concluded, and links to what it proposed. Each reflection has **Run now** and **Cancel**.

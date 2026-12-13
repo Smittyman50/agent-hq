@@ -5,6 +5,8 @@ from __future__ import annotations
 from sqlmodel import select
 
 from app import db, skills
+
+from .test_memory import embed_server  # noqa: F401  (fixture)
 from app.models import SkillUse
 
 BACKUPS = {"name": "check_pve_backups", "title": "Check Proxmox backups",
@@ -215,3 +217,21 @@ async def test_turning_down_a_skill_review_change_doesnt_block_agents(hq):
         steps=k["body"] + "\n4. Check the verify job.", reason="better", revise=k["name"], thread_id=None)
     assert got["status"] == "pending"
     assert skills.turned_down(me) == []
+
+
+async def test_only_skills_that_fit_are_listed(hq, embed_server):  # noqa: F811
+    """With a model that scores everything around 0.5, the old 0.3 cut listed the closest
+    eight skills for any task. Now a task no skill is about lists none, however few there are."""
+    from app.runtime import load_agent
+
+    from .test_memory import BIASED, use_embeddings
+
+    await use_embeddings(hq, embed_server, model=BIASED)
+    await hq.http.post("/api/skills", json=BACKUPS)
+    await hq.http.post("/api/skills", json={**BACKUPS, "name": "patch_opnsense", "title": "Patch OPNsense",
+                                            "when_to_use": "When the firewall needs a firmware update."})
+    agent = load_agent((await hq.agent(name="Duke", model="fake:worker"))["id"])
+    assert await skills.relevant(agent, "hi") == []
+    assert await skills.relevant(agent, "List the open Zabbix problems.") == []
+    assert [k.name for k in await skills.relevant(agent, "did last night's Proxmox backups work?")] == \
+        ["check_pve_backups"]

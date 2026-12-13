@@ -32,6 +32,7 @@ import contextvars
 import difflib
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -45,7 +46,6 @@ log = logging.getLogger("agent_hq.skills")
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,60}$")
 LIST_LIMIT = 8          # skills listed in an agent's instructions per run
 LIST_ALL_UNDER = 12     # with this few skills, list them all (no matching needed)
-MIN_MATCH = 0.3         # embedding similarity for a skill to be listed
 
 PROPOSE_RULES = """- When you work out how to do something that will come up again (a procedure, a
   workaround, a pitfall), or a skill you used was wrong or incomplete, call
@@ -106,34 +106,61 @@ def find(name: str, agent: AgentDef | None = None) -> Skill | None:
 
 # --------------------------------------------------------------------------- matching
 
-_vec_cache: dict[tuple[str, int], list[float]] = {}
+_vec_cache: dict[tuple[str, int, str], list[float]] = {}  # (skill id, version, embedding model)
 
 
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower())}
 
 
+@dataclass
+class _Match:
+    skill: Skill
+    sim: float
+    margin: float | None
+    strong: bool
+
+
 async def relevant(agent: AgentDef, task: str, limit: int = LIST_LIMIT) -> list[Skill]:
-    """The skills worth listing for this task."""
+    """The skills worth listing for this task: only those that clearly fit it, by the same
+    rules as memory recall (memory.relevant), so a task no skill is about lists none. The
+    agent can still find any skill with list_skills."""
     pool = visible_to(agent)
-    if len(pool) <= min(limit, LIST_ALL_UNDER):
-        return pool
+    if not pool:
+        return []
+
     def text(k: Skill) -> str:
         return f"{k.title}. {k.when_to_use}"
+
     try:
-        q = await memory.embed_texts([task], is_query=True)
+        q = await memory.embed_texts([task], is_query=True) if task.strip() else None
         if q and q[0]:
-            missing = [k for k in pool if (k.id, k.version) not in _vec_cache]
+            qvec, model = q[0][0], q[1]
+            missing = [k for k in pool if (k.id, k.version, model) not in _vec_cache]
             if missing:
                 got = await memory.embed_texts([text(k) for k in missing], is_query=False)
-                for k, v in zip(missing, (got[0] if got else [])):
-                    _vec_cache[(k.id, k.version)] = v
-            scored = sorted(((memory.cosine(q[0][0], _vec_cache.get((k.id, k.version), [])), k)
-                             for k in pool), key=lambda x: -x[0])
-            return [k for score, k in scored[:limit] if score >= MIN_MATCH]
+                for k, v in zip(missing, (got[0] if got and got[1] == model else [])):
+                    _vec_cache[(k.id, k.version, model)] = v
+            floor = await memory.noise_floor(qvec, model)
+            need = float(memory.get_settings()["min_margin"])
+            q_tokens = memory.tokens(task)
+            found = []
+            for k in pool:
+                v = _vec_cache.get((k.id, k.version, model))
+                strong = memory.strong_match(q_tokens, memory.tokens(f"{text(k)} {k.name.replace('_', ' ')}"))
+                sim = memory.cosine(qvec, v) if v else None
+                margin = sim - floor if sim is not None and floor is not None else None
+                if memory.relevant(margin, strong, need):
+                    found.append(_Match(k, sim or 0.0, margin, strong))
+            found.sort(key=lambda m: -m.sim)
+            return [m.skill for m in memory.keep_close(found)[:limit]]
     except Exception as e:  # matching must never stop the agent
         log.warning("skill matching by meaning failed, using keywords: %s", e)
-    words = _words(task)
+    # No embedding model: with only a few skills, list them all (what fits can't be judged,
+    # and a short list costs little); with more, those sharing a telling word with the task.
+    if len(pool) <= min(limit, LIST_ALL_UNDER):
+        return pool
+    words = _words(task) - memory.GENERIC - memory.STOP
     scored = sorted(((len(words & _words(text(k) + " " + k.name.replace("_", " "))), k) for k in pool),
                     key=lambda x: -x[0])
     return [k for score, k in scored[:limit] if score > 0]

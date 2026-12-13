@@ -2295,7 +2295,7 @@ class Runtime:
         recalled = await self._recall(agent, asked, deps)
         excerpts = await self._knowledge_recall(agent, asked, deps)
         try:
-            skills_block = skills.listing(await skills.relevant(agent, prompt))
+            skills_block = skills.listing(await skills.relevant(agent, asked))
         except Exception as e:  # skills must never stop the agent from working
             log.warning("skill listing failed: %s", e)
             skills_block = ""
@@ -2918,12 +2918,18 @@ class Runtime:
             cols = knowledge.readable_collections(me)
             if collection:
                 cols = [c for c in cols if c.name.lower() == collection.strip().lower()] or cols
-            hits = await knowledge.search(query, collection_ids=[c.id for c in cols],
-                                          k=max(1, min(int(limit or 5), 10)), tags=tags)
+            hits = await knowledge.search(
+                query, collection_ids=[c.id for c in cols], k=max(1, min(int(limit or 5), 10)), tags=tags,
+                strict=True, band=memory.SEARCH_BAND,
+                min_margin=float(knowledge.get_settings()["min_margin"]) * memory.SEARCH_MARGIN_SHARE)
             await rt.broker.publish(ctx.deps.thread_id, "knowledge_search", agent=me.name, query=query,
                                     count=len(hits), depth=ctx.deps.depth)
-            return {"results": [h.out() for h in hits],
-                    "collections": [c.name for c in knowledge.readable_collections(me)]}
+            out = {"results": [h.out() for h in hits],
+                   "collections": [c.name for c in knowledge.readable_collections(me)]}
+            if not hits:
+                out["note"] = ("Nothing in the library matches this. Try other words (a host or service "
+                               "name, say), or another collection.")
+            return out
 
         async def read_document(ctx: RunContext[RunDeps], ref: str, part: int = 1) -> dict:
             """Read a whole document from the knowledge library (what search_knowledge finds).
@@ -3028,8 +3034,10 @@ class Runtime:
                 query: What you want to know, e.g. "pve1 disk" or "how do we patch OPNsense".
                 include_retired: also show memories that were retired as outdated.
             """
-            hits = await memory.search(query, agent_id=ctx.deps.agent_id, thread_id=ctx.deps.thread_id,
-                                       k=8, include_retired=include_retired, min_score=0.1)
+            hits = await memory.search(
+                query, agent_id=ctx.deps.agent_id, thread_id=ctx.deps.thread_id, k=8,
+                include_retired=include_retired, min_score=0.1, strict=True, band=memory.SEARCH_BAND,
+                min_margin=float(memory.get_settings()["min_margin"]) * memory.SEARCH_MARGIN_SHARE)
             return [{"id": h.memory.id, "text": h.memory.text, "kind": h.memory.kind.value,
                      "date": h.memory.last_confirmed.strftime("%Y-%m-%d"),
                      "retired": h.memory.invalidated_reason} for h in hits]

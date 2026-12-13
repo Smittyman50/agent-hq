@@ -930,7 +930,7 @@ class Hit:
 
 async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score: float = 0.0,
                  tags: list[str] | None = None, strict: bool = False,
-                 min_margin: float | None = None) -> list[Hit]:
+                 min_margin: float | None = None, band: float = memory.RECALL_BAND) -> list[Hit]:
     """Hybrid search over the chunks of the given collections. `strict` is for recall: only
     excerpts that clearly match the query, as memory.search does it."""
     if not collection_ids or not query.strip():
@@ -1011,7 +1011,7 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
             hits.append(hit)
     hits.sort(key=lambda h: h.score, reverse=True)
     if strict:
-        hits = memory.keep_close(hits)
+        hits = memory.keep_close(hits, band)
     # At most two sections from one document, so one long note doesn't crowd out the rest.
     per_doc: dict[str, int] = {}
     out = []

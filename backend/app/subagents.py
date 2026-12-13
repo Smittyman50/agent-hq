@@ -182,13 +182,25 @@ def defined_agents(exclude_id: str | None = None) -> list[AgentDef]:
     return [a for a in rows if a.id != exclude_id]
 
 
-_desc_cache: dict[tuple[str, str], list[float]] = {}
+_desc_cache: dict[tuple[str, str, str], list[float]] = {}  # (agent id, description, model)
+
+# A planned sub-agent overlaps an existing agent when its role matches that agent's
+# description this much better than it matches unrelated text (memory.noise_floor). Agent
+# descriptions are short and alike, so unrelated pairs reach +0.16 with nomic-embed-text.
+OVERLAP_MARGIN = 0.18
+OVERLAP_SIM = 0.6  # used instead when the noise floor can't be measured
 
 
 async def _embed(texts: list[str], is_query: bool) -> list[list[float]] | None:
     """Embeddings from the memory settings' embedding model, or None if none is set."""
     got = await memory.embed_texts(texts, is_query=is_query)
     return got[0] if got else None
+
+
+def overlaps(hit: dict[str, Any]) -> bool:
+    if hit.get("margin") is not None:
+        return hit["margin"] >= OVERLAP_MARGIN
+    return hit["score"] >= OVERLAP_SIM
 
 
 async def overlapping_agents(text: str, *, exclude_id: str | None = None) -> list[dict[str, Any]]:
@@ -204,17 +216,21 @@ async def overlapping_agents(text: str, *, exclude_id: str | None = None) -> lis
         q = await _embed([text], True)
         if not q:
             return []
-        missing = [a for a in agents if (a.id, a.description) not in _desc_cache]
+        qvec, model = q[0], str(memory.get_settings().get("embedding_model") or "")
+        missing = [a for a in agents if (a.id, a.description, model) not in _desc_cache]
         if missing:
             vecs = await _embed([a.description for a in missing], False) or []
             for a, v in zip(missing, vecs):
-                _desc_cache[(a.id, a.description)] = v
+                _desc_cache[(a.id, a.description, model)] = v
+        floor = await memory.noise_floor(qvec, model) if model else None
     except Exception as e:  # never let the check itself break the agent
         log.warning("sub-agent overlap check failed: %s", e)
         return []
-    hits = [{"id": a.id, "name": a.name,
-             "score": round(memory.cosine(q[0], _desc_cache.get((a.id, a.description), [])), 3)}
-            for a in agents]
+    hits = []
+    for a in agents:
+        sim = memory.cosine(qvec, _desc_cache.get((a.id, a.description, model), []))
+        hits.append({"id": a.id, "name": a.name, "score": round(sim, 3),
+                     "margin": None if floor is None else round(sim - floor, 3)})
     return sorted(hits, key=lambda h: -h["score"])
 
 
@@ -397,7 +413,7 @@ async def estimate(me: AgentDef, plans: list[dict[str, Any]], *, concurrent: int
     """The system's own view of what a request costs, shown next to the agent's case."""
     from . import budgets, slots
 
-    items, overlaps = [], []
+    items, overlapping = [], []
     for plan in plans:
         p = _provider(plan.get("provider_id"))
         avg = model_averages(plan.get("provider_id"), plan.get("model", ""))
@@ -410,13 +426,13 @@ async def estimate(me: AgentDef, plans: list[dict[str, Any]], *, concurrent: int
             "provider_slots": u["limit"] if u else 0, "slots_free_now": free,
             "ledger": avg, "budgets": budgets.headroom(plan.get("provider_id"), me.id)})
         hits = await overlapping_agents(f"{plan['role']}: {plan.get('purpose', '')}", exclude_id=me.id)
-        if hits and hits[0]["score"] >= 0.6:
-            overlaps.append({"role": plan["role"], "closest_agent": hits[0]["name"],
+        if hits and overlaps(hits[0]):
+            overlapping.append({"role": plan["role"], "closest_agent": hits[0]["name"],
                              "score": hits[0]["score"]})
     total = sum(int(i["est_minutes"] or 0) for i in items)
     return {"subagents": items, "total_minutes": total, "peak_concurrent": min(concurrent, len(items)),
             "wall_minutes": round(total / max(1, min(concurrent, len(items))), 1) if items else 0,
-            "overlaps": overlaps,
+            "overlaps": overlapping,
             "overlap_check": bool(memory.get_settings().get("embedding_model"))}
 
 
