@@ -1,6 +1,7 @@
 # An agent's workbench: a persistent Python environment, files and a shell, exposed as an
 # MCP server on :8770. One container per agent that needs one (workbench-1, workbench-2…).
-# Python, Go and Rust are installed; Node is there to check and run JavaScript.
+# Python, Go and Rust are installed; Node is there to check and run JavaScript, and a
+# headless Chromium (chromium-headless) to load pages: browser tests, screenshots, exports.
 #
 # Everything the agent makes lives in /work (a volume): its files, its virtual environment
 # (/work/.venv, so installed packages persist), its saved scripts (/work/scripts) and the
@@ -20,7 +21,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential git curl jq ca-certificates nodejs \
       libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgdk-pixbuf-2.0-0 \
       shared-mime-info fontconfig fonts-dejavu-core fonts-liberation \
-      librsvg2-bin poppler-utils \
+      librsvg2-bin poppler-utils chromium-headless-shell \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "fastmcp>=2" \
  && useradd --create-home --uid 1000 agent \
@@ -51,6 +52,7 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
  && /usr/local/cargo/bin/rustc --version && /usr/local/cargo/bin/cargo --version
 
 COPY workbench_mcp.py /opt/workbench/workbench_mcp.py
+COPY --chmod=755 chromium-headless /usr/local/bin/chromium-headless
 USER agent
 WORKDIR /work
 # GOTOOLCHAIN=local: never download another Go toolchain because a go.mod asks for one.
@@ -58,6 +60,8 @@ WORKDIR /work
 # CARGO_BUILD_JOBS=2: as many compile jobs as the container has CPUs.
 ENV WORKBENCH_DIR=/work PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PATH=/usr/local/cargo/bin:/usr/local/go/bin:$PATH \
-    GOTOOLCHAIN=local GOFLAGS=-modcacherw CARGO_BUILD_JOBS=2 CARGO_TERM_COLOR=never
+    GOTOOLCHAIN=local GOFLAGS=-modcacherw CARGO_BUILD_JOBS=2 CARGO_TERM_COLOR=never \
+    CHROME_PATH=/usr/local/bin/chromium-headless PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium-headless \
+    ARCHIFY_CHROME=/usr/local/bin/chromium-headless ARCHIFY_CHROME_NO_SANDBOX=1
 EXPOSE 8770
 CMD ["python", "/opt/workbench/workbench_mcp.py"]

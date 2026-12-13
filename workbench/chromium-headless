@@ -1,0 +1,6 @@
+#!/bin/sh
+# Headless Chromium for the workbench (archify's browser checks, Playwright, Puppeteer, or
+# `chromium-headless --screenshot=... page.html`). The container is the sandbox: it runs
+# unprivileged, with no capabilities and no-new-privileges, which Chrome's own sandbox
+# can't start under. /dev/shm is Docker's 64 MB default, so Chrome uses /tmp instead.
+exec /usr/bin/chromium-headless-shell --no-sandbox --disable-dev-shm-usage "$@"
