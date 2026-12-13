@@ -328,6 +328,9 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
 
       @if (cfg(); as k) {
         <h3>Library settings</h3>
+        <p class="hint inline-hint">Embedding model:
+          @if (embedModel(); as em) { <strong>{{ em }}</strong> } @else { none (keyword search only) }
+          · shared with memory, set on <a routerLink="/settings/memory">Settings → Memory</a></p>
         <label class="check"><input type="checkbox" [(ngModel)]="k.recall"> Excerpts come up by themselves</label>
         <div class="inline">
           <label>How many <input type="number" min="0" max="10" [(ngModel)]="k.recall_count"></label>
@@ -366,6 +369,7 @@ export class KnowledgePage implements OnInit, OnDestroy {
   hits = signal<KnowledgeHit[]>([]);
   searched = signal(false);
   cfg = signal<KnowledgeSettings | null>(null);
+  embedModel = signal<string>('');  // the library embeds with memory's model (Settings → Memory)
   cfgNote = signal('');
   proposing = signal(false);
   proposeNote = signal('');
@@ -384,6 +388,7 @@ export class KnowledgePage implements OnInit, OnDestroy {
   ngOnInit() {
     this.loadCollections();
     this.api.knowledgeSettings().subscribe(c => this.cfg.set(c));
+    this.api.memorySettings().subscribe(m => this.embedModel.set(m.embedding_provider_id ? m.embedding_model : ''));
     // While something is indexing, keep the counts and statuses fresh.
     this.timer = setInterval(() => { if (this.busy()) this.refreshCurrent(); }, 3000);
   }
