@@ -416,3 +416,30 @@ async def test_run_review_now_from_the_api(hq):
             break
         await asyncio.sleep(0.05)
     assert row["status"] == "done" and row["trigger"] == "manual"
+
+
+def _program_skill(body_chars: int, n_files: int) -> dict[str, bytes]:
+    md = ("---\nname: archify\ndescription: Draw validated diagrams as HTML. Use when visualizing systems.\n---\n\n"
+          "Run `node bin/archify.mjs finalize <type> <in.json> <out.html>`.\n\n" + "More detail. " * (body_chars // 13))
+    tree = {"archify/SKILL.md": md.encode(), "archify/package.json": b'{"name": "archify"}'}
+    tree.update({f"archify/modules/m{i}.mjs": b"export {}" for i in range(n_files)})
+    return tree
+
+
+async def test_a_program_packaged_as_a_skill_is_explained(hq):
+    """archify (a 26 MB Node CLI with a 26K-character SKILL.md) was refused for its length; the
+    real issue is that agents can't run a skill's files, and the refusal says what to do."""
+    [sk], problems = skills_io.from_tree(_program_skill(26000, 670))
+    assert "package.json" in sk.program and "bin/archify.mjs" in sk.program and sk.trimmed
+    [res] = await skills_io.propose([sk], origin="test")
+    assert res["status"] == "refused" and "under 20,000 characters" in res["summary"]
+    assert "program packaged as a skill" in res["summary"] and "workbench" in res["summary"]
+
+    # Small enough to import: it goes through, with a note that its scripts won't run from it.
+    [small], _ = skills_io.from_tree(_program_skill(500, 3))
+    [res] = await skills_io.propose([small], origin="test")
+    assert res["status"] == "proposed" and any("copy them to a workbench" in n for n in res["notes"])
+
+    # An ordinary skill with reference files isn't flagged.
+    [plain], _ = skills_io.from_tree({"pdf/SKILL.md": PDF_MD.encode(), "pdf/reference.md": b"# Forms"})
+    assert plain.program == ""

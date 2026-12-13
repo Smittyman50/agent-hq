@@ -55,6 +55,7 @@ Choose whether new skills are for every agent or for one. Every skill found beco
 - **Tests:** it runs through your test cases without and with it, like any other skill change. A new skill for every agent is tested against all active cases, since any agent might pick it up. A skill for one agent is tested against that agent's cases, plus any that name it.
 - **Updates:** a skill that's already here comes in as a revision with a diff (files included). One that's identical is reported as *unchanged* and skipped. Approving an update to an archived skill restores it.
 - **Limits:** up to 50 skills per import, 200 files and 5 MB per skill, and 50 MB unpacked. Folders named `.git`, `node_modules` and `__MACOSX` are skipped. Problems, such as a `SKILL.md` without frontmatter, are listed after the import.
+- **Programs packaged as skills:** some published skills are really tools: their instructions run their own scripts (`node bin/archify.mjs …`) and their folder is an installable project (a `package.json`, `pyproject.toml` and the like). Agents can read a skill's files, but nothing installs or runs them, so such a skill can't work as imported. When one also breaks a limit, the import says so instead of only naming the limit; when it fits, it comes in with a note. To use the tool, copy it onto an agent's workbench and write a short skill of your own that runs it there.
 
 ### Upkeep: stale skills, the skill review and archiving
 

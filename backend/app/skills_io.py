@@ -70,6 +70,36 @@ class Parsed:
     files: list[dict[str, str]] = field(default_factory=list)
     where: str = ""  # path of the SKILL.md within what was imported
     notes: list[str] = field(default_factory=list)
+    trimmed: bool = False  # some of its files were left out (MAX_FILES, MAX_SKILL_BYTES)
+    program: str = ""  # why it looks like a program packaged as a skill (see looks_like_program)
+
+
+# Files that mean a skill folder is a project to install, not instructions to read.
+MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "setup.py", "go.mod",
+             "Cargo.toml", "Gemfile", "composer.json")
+RUNS_OWN = re.compile(r"\b(?:node|python3?|bash|sh|npx|deno|bun|uv run|go run|cargo run)\s+"
+                      r"(?:\./)?((?:bin|scripts|tools|src|cli)/[\w./-]+)")
+
+
+def looks_like_program(body: str, files: list[tuple[str, bytes]]) -> str:
+    """Why a skill seems to be a program wrapped in a SKILL.md (its instructions run its own
+    scripts, or its folder is an installable project), or "" if it doesn't. Agents read a
+    skill's files; nothing installs or runs them."""
+    why = []
+    manifests = sorted({rel for rel, _ in files if rel in MANIFESTS})
+    if manifests:
+        why.append("it has " + ", ".join(manifests))
+    runs = sorted(set(RUNS_OWN.findall(body)))
+    if runs:
+        why.append("its instructions run " + ", ".join(runs[:2]) + (" and more" if len(runs) > 2 else ""))
+    if why and len(files) > 50:
+        why.append(f"{len(files)} files")
+    return "; ".join(why)
+
+
+PROGRAM_HINT = ("it looks like a program packaged as a skill ({why}). Agents can read a skill's "
+                "files but nothing installs or runs them, so copy the tool onto an agent's "
+                "workbench and add a short skill of your own that runs it there")
 
 
 # --------------------------------------------------------------------------- names
@@ -316,12 +346,15 @@ def from_tree(tree: dict[str, bytes]) -> tuple[list[Parsed], list[str]]:
             continue
         sk.where = where
         rest = by_root[r]
+        sk.program = looks_like_program(sk.body, rest)
         if len(rest) > MAX_FILES:
             problems.append(f"{where}: {len(rest)} files; keeping the first {MAX_FILES}")
             rest = rest[:MAX_FILES]
+            sk.trimmed = True
         if sum(len(d) for _, d in rest) > MAX_SKILL_BYTES:
             problems.append(f"{where}: its files are over {MAX_SKILL_BYTES // 1_000_000} MB, so they were left out")
             rest = []
+            sk.trimmed = True
         sk.files = [_file_entry(rel, d) for rel, d in rest]
         if r and PurePosixPath(r).name != to_spec_name(sk.name) and PurePosixPath(r).name != sk.name:
             sk.notes.append(f"its folder is {PurePosixPath(r).name!r}")
@@ -426,9 +459,19 @@ async def propose(items: list[Parsed], *, origin: str, scope: str = "team",
     for sk in items:
         res: dict[str, Any] = {"name": sk.name, "title": sk.title, "where": sk.where, "notes": sk.notes}
         why = skills.check_fields(sk.name, sk.title, sk.when_to_use, sk.body)
+        if sk.program and (why or sk.trimmed):
+            # The limits aren't the real problem: even within them it couldn't run.
+            hint = PROGRAM_HINT.format(why=sk.program)
+            results.append({**res, "status": "refused",
+                            "summary": (f"{why}; " if why else "") + hint})
+            continue
         if why:
             results.append({**res, "status": "refused", "summary": why})
             continue
+        if sk.program:
+            sk.notes.append(f"its instructions run its own scripts ({sk.program}); agents can read "
+                            "them but not run them from the skill, so copy them to a workbench to use them")
+            res["notes"] = sk.notes
         base = skills.find(sk.name)
         if base is not None and _same(base, sk):
             results.append({**res, "status": "unchanged", "skill_id": base.id,
