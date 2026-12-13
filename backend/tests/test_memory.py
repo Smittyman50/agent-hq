@@ -37,6 +37,15 @@ def fake_vector(text: str, dims: int = 256) -> list[float]:
     return [x / n for x in v]
 
 
+BIASED = "biased-embed"
+
+
+def biased_vector(text: str) -> list[float]:
+    """Like a real embedding model: every pair of texts scores about 0.5 even with no words in
+    common (nomic-embed-text gives unrelated text 0.45 to 0.6), and shared words add to that."""
+    return [0.7] + [0.714 * x for x in fake_vector(text)]
+
+
 def embed_app() -> FastAPI:
     app = FastAPI()
 
@@ -48,7 +57,8 @@ def embed_app() -> FastAPI:
     async def embed(req: Request):
         body = await req.json()
         EMBED_INPUTS.extend(body["input"])
-        return {"embeddings": [fake_vector(t) for t in body["input"]]}
+        vec = biased_vector if body.get("model") == BIASED else fake_vector
+        return {"embeddings": [vec(t) for t in body["input"]]}
 
     return app
 
@@ -171,7 +181,14 @@ def tidier(messages, info: AgentInfo) -> ModelResponse:
         {"type": "merge", "ids": ids, "text": "pve1 backups: nightly at 02:00 to PBS on rewind (merged)"}]}))])
 
 
-SCRIPTS.update({"mem-echo": mem_echo, "rememberer": rememberer, "tidier": tidier})
+def greedy_tidier(messages, info: AgentInfo) -> ModelResponse:
+    ids = re.findall(r"id=(\w+)", _last_prompt(messages))
+    return ModelResponse(parts=[TextPart(json.dumps({"actions": [
+        {"type": "merge", "ids": ids, "text": "Lab procedures: " + "check backups, GPUs, deploys and reports; " * 20}]}))])
+
+
+SCRIPTS.update({"mem-echo": mem_echo, "rememberer": rememberer, "tidier": tidier,
+                "greedy-tidier": greedy_tidier})
 
 
 async def test_recall_is_injected_into_instructions(hq, embed_server):
@@ -288,6 +305,66 @@ async def test_tidy_merges_with_a_model(hq, embed_server):
     assert report["merged"] == 1 and report["model_used"]
     [m] = (await hq.http.get("/api/memory")).json()
     assert m["text"].endswith("(merged)") and m["source"] == "tidy"
+
+
+async def test_tidy_wont_run_different_subjects_together(hq, embed_server):
+    """A merge into one long catch-all memory is skipped: such a memory matches every question
+    a little, so it would come up all the time."""
+    await use_embeddings(hq, embed_server)
+    await hq.http.put("/api/memory/settings", json={"tidy_model": "fake:greedy-tidier", "related_threshold": 0.3})
+    await remember(hq, "pve1 backups run nightly at 02:00")
+    await remember(hq, "pve1 backups go to the PBS server rewind")
+    report = (await hq.http.post("/api/memory/tidy")).json()
+    assert report["merged"] == 0 and report["skipped"] == 1
+    assert len((await hq.http.get("/api/memory")).json()) == 2
+
+
+# --------------------------------------------------------------------------- recall relevance
+
+
+def test_strong_match_needs_telling_words_or_an_identifier():
+    t = memory.tokens
+    assert memory.strong_match(t("Is pve1 down?"), t("pve1 root disk filled up"))
+    assert memory.strong_match(t("check 10.0.0.5"), t("10.0.0.5 is the NAS"))
+    assert memory.strong_match(t("backups on the datastore"), t("backups go to the PBS datastore"))
+    assert not memory.strong_match(t("List the open Zabbix problems"), t("Open WebUI is open source"))
+    assert not memory.strong_match(t("run a log search for the last hour"), t("run it again in the last hour"))
+
+
+def test_relevance_and_closeness_rules():
+    assert memory.relevant(0.20, False, 0.15) and not memory.relevant(0.10, False, 0.15)
+    assert memory.relevant(0.08, True, 0.15) and not memory.relevant(0.05, True, 0.15)
+    assert memory.relevant(None, True, 0.15) and not memory.relevant(None, False, 0.15)
+    hits = [memory.Hit(None, 1, margin=0.34), memory.Hit(None, 1, margin=0.30),
+            memory.Hit(None, 1, margin=0.19), memory.Hit(None, 1, margin=0.17, strong=True)]
+    assert [h.margin for h in memory.keep_close(hits)] == [0.34, 0.30, 0.17]
+
+
+async def _agent_def(agent_id):
+    from app.models import AgentDef
+
+    with db.session() as s:
+        return s.get(AgentDef, agent_id)
+
+
+async def test_recall_skips_memories_that_only_resemble_the_question(hq, embed_server):
+    """With a model that scores everything around 0.5, the old threshold recalled the six least
+    unrelated memories for any question. Now an unrelated question recalls nothing, and a
+    related one only what fits."""
+    await use_embeddings(hq, embed_server, model=BIASED)
+    for t in SEED + ["Basalt is the inference backend on einstein; the deploy bundle has a validator",
+                     "The homelab-diagram tests must pin DISCOVERY_DB to an empty temp file"]:
+        await remember(hq, t)
+    agent = await _agent_def((await hq.agent(name="Breaker", model="fake:mem-echo"))["id"])
+
+    for question in ["List the open Zabbix problems.", "hi", "thanks!"]:
+        assert await memory.recall_for(agent, question, None) == "", question
+        assert await memory.search(question, agent_id=agent.id, min_score=0.25), "plain search still ranks"
+
+    block = await memory.recall_for(agent, "Is pve1 disk filling up again?", None)
+    assert "pve1 root disk" in block and block.count("\n- [") == 1
+    block = await memory.recall_for(agent, "how do I validate the Basalt deploy bundle", None)
+    assert "Basalt" in block and "pve1" not in block and "DISCOVERY_DB" not in block
 
 
 async def test_reembed_after_choosing_a_model(hq, embed_server):

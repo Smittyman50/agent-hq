@@ -446,3 +446,10 @@ async def test_hand_offs_after_at_huddle_share_one_cap(hq):
     await hq.wait_agent_replies(t["id"], 5)
     await asyncio.sleep(0.6)
     assert len([m for m in hq.messages(t["id"]) if m.role == Role.agent]) == 5
+
+
+def test_recall_searches_with_the_message_not_the_catch_up():
+    prompt = ("[Huddle: the conversation so far]\nThe user: @Scarlett hi\n\nScarlett: hello\n"
+              + huddles.CATCH_UP_END + "\n\nand you, Duke? where is the RSS feed list?")
+    assert huddles.own_message(prompt) == "and you, Duke? where is the RSS feed list?"
+    assert huddles.own_message("where is the RSS feed list?") == "where is the RSS feed list?"

@@ -285,6 +285,9 @@ def roster_note(agent: AgentDef, thread: Thread) -> str:
 SIDE_POSTS = ("huddle_finding", "huddle_question", "goal_handoff")
 
 
+CATCH_UP_END = "[End of huddle catch-up]"
+
+
 def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = None,
              budget_chars: int = 12000) -> str:
     """What was said in the huddle since this agent last spoke, as plain text for the start
@@ -335,7 +338,15 @@ def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = 
             line = line[: budget_chars - 20] + " …(cut)"
         body.append(line)
         size += len(line) + 1
-    return head + "\n" + "\n\n".join(reversed(body)) + "\n[End of huddle catch-up]"
+    return head + "\n" + "\n\n".join(reversed(body)) + "\n" + CATCH_UP_END
+
+
+def own_message(prompt: str) -> str:
+    """The message itself, without the huddle catch-up in front of it: what memory and the
+    library are searched with, so recall matches what was asked, not the chat around it."""
+    if CATCH_UP_END not in prompt:
+        return prompt
+    return prompt.rsplit(CATCH_UP_END, 1)[1].strip() or prompt
 
 
 def posted_note(name: str) -> str:

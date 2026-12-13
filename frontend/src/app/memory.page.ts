@@ -157,7 +157,9 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
         <div class="inline">
           <label>Memories per job<input type="number" min="0" max="20" [(ngModel)]="c.recall_count"></label>
           <label>Minimum match<input type="number" min="0" max="1" step="0.05" [(ngModel)]="c.min_score"></label>
+          <label>Stand-out margin<input type="number" min="0" max="1" step="0.01" [(ngModel)]="c.min_margin"></label>
         </div>
+        <p class="hint inline-hint">A memory comes up by itself only if it matches the question this much better than unrelated text does, or shares a host name or several telling words with it. Raise it if unrelated memories still come up; lower it if useful ones are missed.</p>
         <h3>Automatic capture</h3>
         <label class="check"><input type="checkbox" [(ngModel)]="c.capture_delegations"> Results of delegated work</label>
         <label class="check"><input type="checkbox" [(ngModel)]="c.capture_events"> How MQTT events were handled</label>

@@ -43,6 +43,10 @@ DEFAULTS: dict[str, Any] = {
     "embedding_model": "",
     "recall_count": 6,
     "min_score": 0.25,
+    # Recall needs a memory to match the question by this much more than the question matches
+    # unrelated text (see noise_floor). Embedding models score everything well above zero
+    # (nomic-embed-text gives 0.45 to 0.6 for unrelated text), so a plain threshold lets noise in.
+    "min_margin": 0.15,
     "capture_delegations": True,
     "capture_events": True,
     "duplicate_threshold": 0.93,   # similarity above which two memories are the same thing
@@ -148,6 +152,73 @@ def tokens(text: str) -> set[str]:
     return {w for w in words if w not in STOP}
 
 
+# Words so common in requests that sharing them says nothing about a memory being relevant.
+GENERIC = set("""list show run check get tell give find last hour hours minute minutes day days week
+today now open new please thanks thank help need want make see look know also just like use using
+set up out one two about after before again still yet some more most other into over ok okay
+hi hello hey yes yeah sure""".split())
+
+
+def strong_match(query_tokens: set[str], text_tokens: set[str]) -> bool:
+    """Whether the words alone show a match: two telling words in common, or one identifier
+    (a host, address, version or path, such as pve1, 10.0.0.5 or zfs/tank)."""
+    shared = (query_tokens & text_tokens) - GENERIC
+    return len(shared) >= 2 or any(len(w) >= 3 and re.search(r"[0-9._:/-]", w) for w in shared)
+
+
+# Sentences on everyday subjects that nothing an agent is asked should really be about. How
+# closely a question matches them is how closely it matches unrelated text: the noise floor.
+NOISE_PROBES = [
+    "Tomatoes need full sun and regular watering.",
+    "The recipe calls for two cups of flour and a pinch of salt.",
+    "The meeting was moved to Thursday afternoon.",
+    "She painted the fence blue last summer.",
+    "The train to the coast leaves every hour.",
+    "A good night's sleep helps you focus.",
+    "The museum's new exhibit covers ancient pottery.",
+    "He bought a new pair of running shoes.",
+    "The software update fixed several bugs.",
+    "Notes from the weekly planning call.",
+    "The server was restarted after the update.",
+    "Remember to back up your files regularly.",
+]
+_probe_vectors: dict[str, list[list[float]]] = {}
+
+RECALL_BAND = 0.08  # recall keeps only hits this close to the best one
+
+
+async def noise_floor(qvec: list[float], model: str, cfg: dict | None = None) -> float | None:
+    """How closely the query matches unrelated text, for the model that embedded it. None if
+    the probes can't be embedded (then recall goes by the words alone)."""
+    vecs = _probe_vectors.get(model)
+    if vecs is None:
+        try:
+            got = await embed_texts(NOISE_PROBES, cfg=cfg)
+        except Exception as e:
+            log.warning("couldn't embed the noise probes (%s)", e)
+            return None
+        if not got or got[1] != model:
+            return None
+        vecs = _probe_vectors[model] = got[0]
+    return sum(cosine(qvec, v) for v in vecs) / len(vecs)
+
+
+def relevant(margin: float | None, strong: bool, min_margin: float) -> bool:
+    """Whether a hit is worth putting in front of an agent unasked."""
+    if margin is None:  # no usable embedding: only a clear match on the words will do
+        return strong
+    return margin >= min_margin or (strong and margin >= min_margin / 2)
+
+
+def keep_close(hits: list, band: float = RECALL_BAND) -> list:
+    """Drop hits far behind the best one: when one memory clearly fits, the also-rans are noise."""
+    margins = [h.margin for h in hits if h.margin is not None]
+    if not margins:
+        return hits
+    best = max(margins)
+    return [h for h in hits if h.strong or h.margin is None or h.margin >= best - band]
+
+
 def keyword_score(query_tokens: set[str], text: str) -> float:
     if not query_tokens:
         return 0.0
@@ -221,6 +292,8 @@ class Hit:
     similarity: float | None = None
     keywords: float = 0.0
     parts: dict = field(default_factory=dict)
+    margin: float | None = None  # similarity above the noise floor (strict search only)
+    strong: bool = False         # the words alone show a match (strong_match)
 
 
 def _scope_ok(m: Memory, agent_id: str | None, thread_id: str | None, everything: bool) -> bool:
@@ -235,8 +308,11 @@ def _scope_ok(m: Memory, agent_id: str | None, thread_id: str | None, everything
 
 async def search(query: str, *, agent_id: str | None = None, thread_id: str | None = None,
                  k: int = 8, include_retired: bool = False, everything: bool = False,
-                 min_score: float = 0.0) -> list[Hit]:
-    """Hybrid search. `everything` ignores scopes (the Memory page)."""
+                 min_score: float = 0.0, strict: bool = False,
+                 min_margin: float | None = None) -> list[Hit]:
+    """Hybrid search. `everything` ignores scopes (the Memory page). `strict` is for recall,
+    where nothing was asked for: it keeps only memories that clearly match (relevant,
+    keep_close), so an unrelated question recalls nothing rather than the least unrelated."""
     cfg = get_settings()
     qvec, model = None, None
     try:
@@ -283,21 +359,39 @@ async def search(query: str, *, agent_id: str | None = None, thread_id: str | No
                 sim = cosine(qvec, m.embedding) if qvec is not None and m.embedding and m.embedding_model == model else None
                 candidates[m.id] = (m, sim)
 
+    floor = await noise_floor(qvec, model, cfg) if strict and qvec is not None and model else None
+    need = float(cfg["min_margin"] if min_margin is None else min_margin)
     hits = []
     for m, sim in candidates.values():
         if not _scope_ok(m, agent_id, thread_id, everything):
             continue
-        kw = keyword_score(q_tokens, m.text)
+        m_tokens = tokens(m.text)
+        kw = len(q_tokens & m_tokens) / len(q_tokens) if q_tokens else 0.0
         rec = recency(m)
+        # Recency only breaks ties between matches: it scales the score instead of adding to
+        # it, so a memory from this week can't come up just for being recent.
+        fresh = 0.85 + 0.15 * rec
         if qvec is not None:
-            score = 0.65 * max(sim or 0.0, 0.0) + 0.25 * kw + 0.10 * rec
+            score = (0.70 * max(sim or 0.0, 0.0) + 0.30 * kw) * fresh
         else:
-            score = 0.80 * kw + 0.20 * rec if kw > 0 else 0.0
+            score = 0.85 * kw * fresh
         if m.invalidated_at is not None:
             score *= 0.6  # retired memories (shown only on request) rank below current ones
-        if score >= min_score:
-            hits.append(Hit(m, score, sim, kw, {"recency": rec}))
+        hit = Hit(m, score, sim, kw, {"recency": rec})
+        if strict:
+            hit.strong = strong_match(q_tokens, m_tokens)
+            hit.margin = sim - floor if floor is not None and sim is not None else None
+            if not relevant(hit.margin, hit.strong, need):
+                continue
+            hit.parts["margin"] = hit.margin
+        # A long question dilutes the keyword share; in recall a clear match on the words
+        # (an identifier, or two telling words) counts whatever the score.
+        if score < min_score and not hit.strong:
+            continue
+        hits.append(hit)
     hits.sort(key=lambda h: h.score, reverse=True)
+    if strict:
+        hits = keep_close(hits)
     return hits[:k]
 
 
@@ -411,7 +505,7 @@ async def recall_for(agent: AgentDef, query: str, thread_id: str | None) -> str:
     if not cfg["enabled"] or not agent.memory_enabled or not query.strip():
         return ""
     hits = await search(query[:2000], agent_id=agent.id, thread_id=thread_id,
-                        k=int(cfg["recall_count"]), min_score=float(cfg["min_score"]))
+                        k=int(cfg["recall_count"]), min_score=float(cfg["min_score"]), strict=True)
     return format_recall(hits)
 
 
@@ -465,8 +559,14 @@ Reply with JSON only, in this shape:
   {{"type": "merge", "ids": ["id1", "id2"], "text": "one combined memory"}},
   {{"type": "retire", "id": "id3", "reason": "why it is outdated or wrong"}}
 ]}}
-Use "merge" for duplicates or memories that belong together. Use "retire" when a newer memory
-shows an older one is no longer true. Leave memories you would keep as-is out of the list."""
+Use "merge" only for memories that say the same thing, or the same thing about one specific
+subject (one host, service, project or preference), and write the result as one short,
+self-contained statement. Never merge memories about different subjects into one, even if
+they are all procedures or all about the lab: a memory that covers several things matches
+every question a little and none of them well. Use "retire" when a newer memory shows an
+older one is no longer true. Leave memories you would keep as-is out of the list."""
+
+MERGE_MAX_CHARS = 600  # a merged memory longer than this is several memories run together
 
 
 def _same_audience(a: Memory, b: Memory) -> bool:
@@ -551,6 +651,12 @@ async def _apply(actions: list[dict], group: list[Memory], report: dict) -> None
         if a.get("type") == "merge":
             merged_ids = [i for i in a.get("ids", []) if i in ids]
             if len(merged_ids) < 2 or not a.get("text"):
+                continue
+            longest = max(len(by_id[i].text) for i in merged_ids)
+            if len(a["text"]) > max(MERGE_MAX_CHARS, int(longest * 1.25)):
+                log.info("tidy: skipped a merge of %d memories into %d characters (too broad)",
+                         len(merged_ids), len(a["text"]))
+                report["skipped"] = report.get("skipped", 0) + 1
                 continue
             first = by_id[merged_ids[-1]]
             new = await add(a["text"], kind=first.kind, scope=first.scope, agent_id=first.agent_id,

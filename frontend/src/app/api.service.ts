@@ -498,7 +498,7 @@ export interface MemoryItem {
 }
 export interface MemorySettings {
   enabled: boolean; embedding_provider_id: string | null; embedding_model: string;
-  recall_count: number; min_score: number; capture_delegations: boolean; capture_events: boolean;
+  recall_count: number; min_score: number; min_margin: number; capture_delegations: boolean; capture_events: boolean;
   duplicate_threshold: number; related_threshold: number;
   tidy_provider_id: string | null; tidy_model: string; tidy_nightly: boolean; tidy_hour: number;
 }
@@ -616,7 +616,7 @@ export function blankServer(): ToolServer {
     env: {}, headers: {}, prefix_tools: true, desktop: false, all_agents: false, enabled: true, approval_rules: {} };
 }
 
-export interface KnowledgeSettings { recall: boolean; recall_count: number; min_score: number; chunk_chars: number; max_file_mb: number; agent_suggestions: boolean; }
+export interface KnowledgeSettings { recall: boolean; recall_count: number; min_score: number; min_margin: number; chunk_chars: number; max_file_mb: number; agent_suggestions: boolean; }
 
 export interface KnowledgeCollection {
   id: string; name: string; description: string; agent_ids: string[]; auto_recall: boolean; enabled: boolean;

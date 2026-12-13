@@ -332,7 +332,9 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
         <div class="inline">
           <label>How many <input type="number" min="0" max="10" [(ngModel)]="k.recall_count"></label>
           <label>Threshold <small>0–1</small><input type="number" min="0" max="1" step="0.05" [(ngModel)]="k.min_score"></label>
+          <label>Stand-out margin <small>0–1</small><input type="number" min="0" max="1" step="0.01" [(ngModel)]="k.min_margin"></label>
         </div>
+        <p class="hint inline-hint">An excerpt comes up by itself only if it matches the question this much better than unrelated text does, or shares a host name or several telling words with it.</p>
         <div class="inline">
           <label>Section size <small>characters</small><input type="number" min="500" max="8000" step="100" [(ngModel)]="k.chunk_chars"></label>
           <label>Largest file <small>MB</small><input type="number" min="1" max="200" [(ngModel)]="k.max_file_mb"></label>

@@ -59,6 +59,7 @@ DEFAULTS: dict[str, Any] = {
     "recall": True,          # matching excerpts come up by themselves
     "recall_count": 3,
     "min_score": 0.45,       # recall threshold (search shows everything)
+    "min_margin": 0.15,      # recall also needs this much over the noise floor (memory.noise_floor)
     "chunk_chars": 2400,     # target section size
     "max_file_mb": 20,
     "agent_suggestions": True,  # agents may suggest documents (into collections that allow it)
@@ -90,6 +91,7 @@ def save_settings(values: dict[str, Any]) -> dict[str, Any]:
     merged = {**get_settings(), **{k: v for k, v in values.items() if k in DEFAULTS}}
     merged["recall_count"] = max(0, min(10, int(merged["recall_count"])))
     merged["min_score"] = max(0.0, min(1.0, float(merged["min_score"])))
+    merged["min_margin"] = max(0.0, min(1.0, float(merged["min_margin"])))
     merged["chunk_chars"] = max(500, min(8000, int(merged["chunk_chars"])))
     merged["max_file_mb"] = max(1, min(200, int(merged["max_file_mb"])))
     merged["agent_suggestions"] = bool(merged["agent_suggestions"])
@@ -911,6 +913,8 @@ class Hit:
     keyword: float
     source: str = ""   # where it came from, in words (SOURCE_LABELS)
     own: bool = True   # from one of your own collections, not outside content
+    margin: float | None = None  # similarity above the noise floor (strict search only)
+    strong: bool = False         # the words alone show a match (memory.strong_match)
 
     def ref(self) -> str:
         return f"{self.doc.title}" + (f" › {self.chunk.heading}" if self.chunk.heading else "")
@@ -925,8 +929,10 @@ class Hit:
 
 
 async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score: float = 0.0,
-                 tags: list[str] | None = None) -> list[Hit]:
-    """Hybrid search over the chunks of the given collections."""
+                 tags: list[str] | None = None, strict: bool = False,
+                 min_margin: float | None = None) -> list[Hit]:
+    """Hybrid search over the chunks of the given collections. `strict` is for recall: only
+    excerpts that clearly match the query, as memory.search does it."""
     if not collection_ids or not query.strip():
         return []
     qvec, model = None, None
@@ -977,6 +983,8 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
         sources = {x.id: x for x in s.exec(select(KnowledgeSource).where(
             KnowledgeSource.id.in_(list({d.source_id for d in docs.values()})))).all()}
     own = own_map(list({c.collection_id for c in chunks}))
+    floor = await memory.noise_floor(qvec, model) if strict and qvec is not None and model else None
+    need = float(get_settings()["min_margin"] if min_margin is None else min_margin)
     want_tags = {t.lstrip("#").lower() for t in (tags or []) if t.strip()}
     hits = []
     for ch in chunks:
@@ -986,15 +994,24 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
         if want_tags and not want_tags & {t.lower() for t in doc.tags}:
             continue
         sim = cands.get(ch.id)
-        kw = memory.keyword_score(q_tokens, f"{doc.title} {ch.heading} {ch.text}")
+        c_tokens = memory.tokens(f"{doc.title} {ch.heading} {ch.text}")
+        kw = len(q_tokens & c_tokens) / len(q_tokens) if q_tokens else 0.0
         if qvec is not None:
             score = 0.7 * max(sim or 0.0, 0.0) + 0.3 * kw
         else:
             score = 0.85 * kw
-        if score >= min_score and (score > 0 or not query.strip()):
-            hits.append(Hit(ch, doc, names.get(ch.collection_id, ""), score, sim, kw,
-                            source_label(sources.get(doc.source_id)), own.get(ch.collection_id, True)))
+        hit = Hit(ch, doc, names.get(ch.collection_id, ""), score, sim, kw,
+                  source_label(sources.get(doc.source_id)), own.get(ch.collection_id, True))
+        if strict:
+            hit.strong = memory.strong_match(q_tokens, c_tokens)
+            hit.margin = sim - floor if floor is not None and sim is not None else None
+            if not memory.relevant(hit.margin, hit.strong, need):
+                continue
+        if (score >= min_score or hit.strong) and (score > 0 or not query.strip()):
+            hits.append(hit)
     hits.sort(key=lambda h: h.score, reverse=True)
+    if strict:
+        hits = memory.keep_close(hits)
     # At most two sections from one document, so one long note doesn't crowd out the rest.
     per_doc: dict[str, int] = {}
     out = []
@@ -1032,7 +1049,7 @@ async def recall_for(agent: AgentDef, query: str) -> str:
         return ""
     ids = [c.id for c in readable_collections(agent, recall_only=True)]
     hits = await search(query[:2000], collection_ids=ids, k=int(cfg["recall_count"]),
-                        min_score=float(cfg["min_score"]))
+                        min_score=float(cfg["min_score"]), strict=True)
     return format_recall(hits)
 
 

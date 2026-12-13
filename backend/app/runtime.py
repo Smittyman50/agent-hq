@@ -2291,8 +2291,9 @@ class Runtime:
         Every run is written to the usage ledger. Sub-agents run under their caps: a limit
         on model requests and a time limit.
         """
-        recalled = await self._recall(agent, prompt, deps)
-        excerpts = await self._knowledge_recall(agent, prompt, deps)
+        asked = huddles.own_message(prompt)
+        recalled = await self._recall(agent, asked, deps)
+        excerpts = await self._knowledge_recall(agent, asked, deps)
         try:
             skills_block = skills.listing(await skills.relevant(agent, prompt))
         except Exception as e:  # skills must never stop the agent from working

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from app import knowledge
+from app import db, knowledge
 from app import knowledge_shares as shares
 from app.models import KnowledgeSource
 
@@ -123,6 +123,13 @@ async def test_uploads_search_recall_and_tools(hq, embed_server):  # noqa: F811
     await hq.say(t["id"], "when do the backups run to the datastore")
     [reply] = await hq.wait_agent_replies(t["id"], 1)
     assert reply.startswith("found Proxmox backups / Proxmox backups") and reply.endswith("excerpts=True")
+
+    # Nothing comes up by itself for a question the library has nothing on.
+    from app.models import AgentDef
+    with db.session() as s:
+        duke = s.get(AgentDef, a["id"])
+    assert await knowledge.recall_for(duke, "what's the weather like on mars") == ""
+    assert "Proxmox backups" in await knowledge.recall_for(duke, "when do the backups run to the datastore")
 
     # Turning recall off still leaves the tools.
     await hq.http.put(f"/api/knowledge/collections/{col['id']}", json={**col, "auto_recall": False})

@@ -351,10 +351,15 @@ async def test_search(q: str, collection_id: str | None = None, agent_id: str | 
         cols = [c for c in cols if c.id == collection_id]
     hits = await knowledge.search(q, collection_ids=[c.id for c in cols], k=max(1, min(limit, 20)))
     cfg = knowledge.get_settings()
+    # What recall would actually bring up for this question (its own, stricter rules).
+    recall_ids = {c.id for c in knowledge.readable_collections(agent, recall_only=True)} & {c.id for c in cols}
+    recalled = {h.chunk.id for h in await knowledge.search(
+        q, collection_ids=list(recall_ids), k=int(cfg["recall_count"]) or 1,
+        min_score=float(cfg["min_score"]), strict=True)} if cfg["recall"] and recall_ids else set()
     return {"results": [{**h.out(600), "sim": None if h.sim is None else round(h.sim, 3),
-                         "keyword": round(h.keyword, 3), "would_recall": h.score >= cfg["min_score"]}
+                         "keyword": round(h.keyword, 3), "would_recall": h.chunk.id in recalled}
                         for h in hits],
-            "min_score": cfg["min_score"]}
+            "min_score": cfg["min_score"], "min_margin": cfg["min_margin"]}
 
 
 # --------------------------------------------------------------------------- runbook → skills

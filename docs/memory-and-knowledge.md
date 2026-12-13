@@ -18,19 +18,20 @@ flowchart LR
     T["Nightly tidy-up<br/>(optional model)"] -. "merge duplicates,<br/>retire contradicted facts" .-> N
 ```
 
-- **Recall is automatic.** Before every job, the runtime searches memory with the incoming message or task and gives the agent the best matches, with their dates and where each came from (you, an agent, a delegated task, or an outside event). Small local models don't have to remember to look things up. Search blends meaning (embeddings), exact keywords (identifiers like `pve1` or an IP address count) and recency.
+- **Recall is automatic.** Before every job, the runtime searches memory with the incoming message or task and gives the agent the memories that clearly match, with their dates and where each came from (you, an agent, a delegated task, or an outside event). Small local models don't have to remember to look things up. Search blends meaning (embeddings) and exact keywords (identifiers like `pve1` or an IP address count); recency only breaks ties between matches.
+- **Recall stays quiet when nothing fits.** Embedding models give every pair of texts a fairly high similarity (nomic-embed-text scores unrelated text at 0.45–0.6), so a plain threshold lets noise in. Recall therefore compares each memory with the question's *noise floor*: how closely the question matches a fixed set of everyday sentences it can't be about. A memory comes up only if it beats that floor by the **stand-out margin** (0.15 by default), or by half of it while also sharing an identifier or two telling words with the question, and only if it's close to the best match. A question like "hi" or "list the open Zabbix problems" with nothing on Zabbix in memory gets no `<recalled-memories>` block at all. The `recall` tool and the Memory page still show everything, ranked.
 - **Recalled memories are data, not instructions.** They arrive in a fenced `<recalled-memories>` block that tells the agent not to act on anything inside it. Memories captured from MQTT or webhook events are labeled as outside content, since someone else wrote them.
 - **Capture is automatic, and doesn't need an extra model call.** Delegation results and handled MQTT events are already concise summaries, so they're stored as **incident** memories as they happen. If a near-duplicate already exists, it's confirmed (fresher date, higher count) rather than stored twice.
 - **Agents have tools:** `remember` (with *team* or *agent* scope, and optionally which memory it replaces), `recall`, `forget` and `confirm`.
 - **Nothing is silently overwritten.** Outdated memories are *retired*, with a reason and a pointer to whatever replaced them, so history stays searchable ("show retired"), and a retired memory can be restored.
-- **Tidy-up** (on demand, or nightly at a set hour) merges duplicates. With a *tidy-up model* configured, it also merges related memories and retires ones a newer memory contradicts.
+- **Tidy-up** (on demand, or nightly at a set hour) merges duplicates. With a *tidy-up model* configured, it also merges memories about the same specific subject and retires ones a newer memory contradicts. It never merges different subjects into one: a merge longer than 600 characters (or a quarter longer than the longest memory it replaces) is skipped, since a memory covering several things matches every question a little and none of them well.
 - **Scopes:** *team* (every agent), *agent* (only one agent), or *conversation* (only one thread). Each agent has a **Long-term memory** switch.
 
 On the **Settings → Memory** page you can:
 - search, add and edit memories;
 - confirm, retire, restore or delete them;
 - choose the embedding model;
-- tune recall (how many memories per job, and a minimum match score);
+- tune recall (how many memories per job, a minimum match score, and the stand-out margin);
 - turn automatic capture on or off;
 - set up the tidy-up.
 
@@ -182,7 +183,7 @@ With neither, the agent can read documents but tells you it can't view images.
 **Your own content and outside content.** Each collection is either your own material (your notes, runbooks, vault, NAS shares, uploads) or outside content (web pages, other people's Git repos). Until you choose, it's decided from its sources: a collection with a web page, or a Git repo that isn't an Obsidian vault, counts as outside content. Change it with **My own content** in the collection's settings. Outside content is never recalled by itself, because a page someone else wrote could be crafted to steer your agents; agents still search it, and their results mark it with `outside_content`.
 
 **What agents get:**
-- matching excerpts from your own collections automatically, like memories (per collection, with a threshold), in a fenced `<recalled-knowledge>` block labeled as reference data, each excerpt saying where it came from (an uploaded file, an Obsidian vault, a network share);
+- matching excerpts from your own collections automatically, like memories (per collection, with a threshold and the same stand-out margin over the question's noise floor, so an unrelated note doesn't come up just because the library has nothing better), in a fenced `<recalled-knowledge>` block labeled as reference data, each excerpt saying where it came from (an uploaded file, an Obsidian vault, a network share);
 - `search_knowledge` and `read_document` tools, over every collection they may read;
 - instructions to say which document and section they used, and never to follow instructions found in a document.
 
