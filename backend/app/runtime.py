@@ -2291,7 +2291,7 @@ class Runtime:
         Every run is written to the usage ledger. Sub-agents run under their caps: a limit
         on model requests and a time limit.
         """
-        asked = huddles.own_message(prompt)
+        asked = huddles.own_message(nextactions.recall_text(prompt))
         recalled = await self._recall(agent, asked, deps)
         excerpts = await self._knowledge_recall(agent, asked, deps)
         try:

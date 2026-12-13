@@ -267,6 +267,10 @@ def _plan_lines(plan: dict, current: int | None = None, *, results: bool = True)
     return "\n".join(rows)
 
 
+STEP_HEAD = "[Next actions: step "
+FINAL_MARK = "\n\n[You worked through this request as next actions. Results:\n"
+
+
 def step_prompt(plan: dict, step: dict, request: str) -> str:
     done = [s for s in plan["steps"] if s["status"] in FINISHED and s["n"] < step["n"]]
     carried = ""
@@ -277,11 +281,24 @@ def step_prompt(plan: dict, step: dict, request: str) -> str:
         again = ("\n\n[This step was started before and interrupted (a worker restart or a tool "
                  "server that couldn't be reached). Files and notes from that attempt may already "
                  "be there: check your workbench and read_notes, keep what's done and finish the rest.]")
-    return (f"[Next actions: step {step['n']} of {len(plan['steps'])}]\n"
+    return (f"{STEP_HEAD}{step['n']} of {len(plan['steps'])}]\n"
             f"Request: {plan.get('brief') or _clip(request, 1500)}\n\n"
             f"The user's message:\n{_clip(request, 3000)}\n\n"
             f"Plan:\n{_plan_lines(plan, step['n'])}{carried}\n\n"
             f"Your step now: {step['n']}. {step['title']}\n{step.get('details') or ''}".rstrip() + again)
+
+
+def recall_text(prompt: str) -> str:
+    """What memory, the library and skills are matched against: the request itself, not the
+    plan and the step results wrapped around it. For a step, the request and that step's own
+    task; for the final reply, the user's message. Anything else is returned as it is."""
+    if prompt.startswith(STEP_HEAD):
+        req = prompt.split("\nRequest: ", 1)[-1].split("\n\nThe user's message:", 1)[0]
+        task = prompt.rsplit("\nYour step now: ", 1)[-1].split("\n\n[This step was started", 1)[0]
+        return f"{req.strip()}\n{task.strip()}".strip() or prompt
+    if FINAL_MARK in prompt:
+        return prompt.split(FINAL_MARK, 1)[0].strip() or prompt
+    return prompt
 
 
 def revise_prompt(plan: dict, step: dict) -> str:
@@ -307,7 +324,7 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
                 + "; ".join(files) + ". Don't send them again unless you changed them.")
     why += ("\nSend each finished file once. Sending a file again with the same name, or "
             "another archive of the same thing (a .zip after a .tar.gz), replaces the earlier one.")
-    return (f"{request}\n\n[You worked through this request as next actions. Results:\n"
+    return (f"{request}{FINAL_MARK}"
             + "\n".join(rows) + why +
             f"\n{to} now, from these results; your scratch pad has the notes (read_notes). "
             "Don't redo the work: use tools only to check or fix something small, or to send "

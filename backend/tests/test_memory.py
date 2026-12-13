@@ -476,3 +476,15 @@ def test_overlap_goes_by_the_margin_when_there_is_one():
     assert subagents.overlaps({"score": 0.62, "margin": 0.20})
     assert not subagents.overlaps({"score": 0.65, "margin": 0.12})  # high raw score, but noise
     assert subagents.overlaps({"score": 0.61, "margin": None}) and not subagents.overlaps({"score": 0.5, "margin": None})
+
+
+def test_word_fragments_and_plain_numbers_are_not_matches():
+    t = memory.tokens
+    # Contractions leave s and t behind; they matched a journal entry to a market question.
+    assert not memory.strong_match(t("Here's what I couldn't verify in my notes"), t("I couldn't sleep; it's in my notes"))
+    assert not memory.strong_match(t("the 2026 market"), t("in 2026 I set up TrueNAS"))
+    assert memory.strong_match(t("check 10.0.0.5"), t("10.0.0.5 is the NAS"))
+    # A long question needs a fifth of its telling words in common, not just two.
+    long_q = t("synopsis stock market week investments impacted nvidia chips datacenter financing rates fed notes file")
+    assert not memory.strong_match(long_q, t("notes file from my journal"))
+    assert memory.strong_match(long_q, t("nvidia datacenter financing pause hit chip stocks"))

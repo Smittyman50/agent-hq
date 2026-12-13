@@ -169,23 +169,42 @@ def cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
+_CONTRACTION = re.compile(r"n['\u2019]t\b|['\u2019](?:s|re|ve|ll|d|m)\b")
+
+
 def tokens(text: str) -> set[str]:
-    words = re.findall(r"[a-z0-9][a-z0-9_.:/-]*[a-z0-9]|[a-z0-9]", text.lower())
+    # couldn't -> could, here's -> here: no stray couldn, s or t to match on.
+    text = _CONTRACTION.sub("", text.lower())
+    words = re.findall(r"[a-z0-9][a-z0-9_.:/-]*[a-z0-9]|[a-z0-9]", text)
     return {w for w in words if w not in STOP}
 
 
 # Words so common in requests that sharing them says nothing about a memory being relevant.
 GENERIC = set("""list show run check get tell give find last hour hours minute minutes day days week
 today now open new please thanks thank help need want make see look know also just like use using
-set up out one two about after before again still yet some more most other into over ok okay
+set up out one two here there about after before again still yet some more most other into over ok okay
 hi hello hey yes yeah sure""".split())
 
 
+def is_identifier(w: str) -> bool:
+    """A host, address, version or path (pve1, 10.0.0.5, zfs/tank, market-notes.md), not a
+    plain number such as a year or a price."""
+    if len(w) < 3:
+        return False
+    if re.fullmatch(r"\d+(?:\.\d+){2,}", w):  # 10.0.0.5, 1.2.3
+        return True
+    return bool(re.search(r"[a-z]", w)) and bool(re.search(r"[0-9._:/-]", w))
+
+
 def strong_match(query_tokens: set[str], text_tokens: set[str]) -> bool:
-    """Whether the words alone show a match: two telling words in common, or one identifier
-    (a host, address, version or path, such as pve1, 10.0.0.5 or zfs/tank)."""
-    shared = (query_tokens & text_tokens) - GENERIC
-    return len(shared) >= 2 or any(len(w) >= 3 and re.search(r"[0-9._:/-]", w) for w in shared)
+    """Whether the words alone show a match: one identifier in common, or enough telling
+    words: two, and a fifth of the question's for a long one. Words of one or two letters
+    (the s and t of contractions) and plain numbers don't count."""
+    telling = {w for w in query_tokens - GENERIC if len(w) >= 3 and not w.isdigit()}
+    shared = telling & text_tokens
+    if any(is_identifier(w) for w in shared):
+        return True
+    return len(shared) >= max(2, math.ceil(0.2 * len(telling)))
 
 
 # Sentences on everyday subjects that nothing an agent is asked should really be about. How

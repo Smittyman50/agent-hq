@@ -530,3 +530,23 @@ def test_harder_retry_level():
     assert nextactions.harder_retry_level(A(thinking="low", plan_thinking="medium")) == "medium"
     assert nextactions.harder_retry_level(A(thinking="", plan_thinking=None)) is None  # model default: unknown
     assert nextactions.harder_retry_level(A(thinking="on", plan_thinking=None)) is None
+
+
+def test_recall_matches_the_request_not_the_plan_and_results_around_it():
+    """Memory, the library and skills are matched against what was asked. Matched against the
+    step results in a final prompt (notes, files, scratch pad), a vault of journal entries about
+    note-taking came up for a stock-market question."""
+    request = "Give me a synopsis of the stock market last week and how AI investments moved it."
+    plan = {"brief": "A synopsis of last week's stock market and AI's part in it.", "stopped_because": "",
+            "steps": [{"n": 1, "title": "Index recap", "details": "Weekly moves of the S&P 500 and Nasdaq.",
+                       "status": "done", "summary": "Notes 2-8 on the scratch pad; file market-notes.md",
+                       "started_at": None, "finished_at": None},
+                      {"n": 2, "title": "AI catalysts", "details": "AI news that moved chip stocks.",
+                       "status": "pending", "summary": "", "started_at": None, "finished_at": None}]}
+    final = nextactions.final_prompt(request, plan, worker=False, files=["market-notes.md (att_x, 9 KB)"])
+    assert nextactions.recall_text(final) == request
+    step = nextactions.step_prompt(plan, plan["steps"][1], request)
+    assert nextactions.recall_text(step) == (
+        "A synopsis of last week's stock market and AI's part in it.\n2. AI catalysts\nAI news that moved chip stocks.")
+    assert "scratch pad" not in nextactions.recall_text(step)
+    assert nextactions.recall_text("is pve1 down?") == "is pve1 down?"
