@@ -81,7 +81,9 @@ Decide whether the request needs several separate steps.
 {direct_rule}
 Otherwise break it into next actions: 2 to {max_steps} concrete steps, in order, each one
 something {name} can finish in one focused run with its tools, and each producing something
-the next can build on (a file, a finding, a decision). Name the files and outputs. Don't add
+the next can build on (a file, a finding, a decision). Name the outputs. Ask for a file only
+from whoever can make one (an agent with a workbench, as the description below says); from
+anyone else ask for the findings in the step's result. Don't add
 steps for reading the request, planning, or reporting back: the reply is written after the
 last step automatically.{parallel_rule}
 
@@ -101,8 +103,9 @@ DIRECT_AUTO = """\
 Answer DIRECT (that one word) when one focused run handles it: a question, a quick lookup,
 a short answer or message, one small change, chit-chat, or a follow-up to the last reply.
 The same check over a list of items (open these pages, look these up, test these hosts) is
-one run however many items there are: don't make a step per item. Plan steps only when a
-later step needs what an earlier one finds or makes."""
+one run however many items there are: don't make a step per item. Following one item through
+(a page, then the PDF or page it links to) is part of checking that item, not a step of its
+own. Plan steps only when a later step needs what an earlier one finds or makes."""
 
 # For a task delegated from inside another agent's next action: it's already one step of a
 # plan, and planning it again stacks a plan inside a plan (seen 2026-12-13: a supervisor's
@@ -113,7 +116,9 @@ This request is already one step of a larger plan: whoever delegated it broke th
 into next actions and handed this one over. Answer DIRECT (that one word) unless it has
 stages where later work depends on what earlier work finds (find the sources, then read
 them, then reconcile them). Checking, opening or looking up a list of items the same way is
-one run however many items there are, and so is anything one focused run can finish."""
+one run however many items there are, and so is anything one focused run can finish.
+Following one item through (a page, then the PDF or page it links to) is part of checking
+that item, not a stage: plan only when one item needs what another item turned up."""
 
 DIRECT_ALWAYS = """\
 Answer DIRECT (that one word) only for chit-chat or a one-line answer; plan everything else."""

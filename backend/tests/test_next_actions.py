@@ -812,3 +812,31 @@ def test_width_is_the_models_slots(hq, monkeypatch):
     assert (w("inkling"), w("gemma"), w("qwen4"), w("other")) == (4, 2, 1, 4)
     monkeypatch.setattr(rt_mod, "desktop_servers", lambda agent: ["desktop-1"])
     assert w("inkling") == 1  # steps share one browser
+
+
+# --------------------------------------------------------------------------- files and the gate
+
+def test_following_one_item_through_is_one_run():
+    for rule in (nextactions.DIRECT_AUTO, nextactions.DIRECT_NESTED):
+        assert "Following one item through" in " ".join(rule.split())
+    assert "Ask for a file only from whoever can make one" in " ".join(nextactions.PLAN_RULES.split())
+
+
+def test_planners_and_delegators_know_who_can_make_files(hq, monkeypatch):
+    from app import runtime as rt_mod
+    bench = SimpleNamespace(resource_id="res1", desktop=False)
+    desk = SimpleNamespace(resource_id="res2", desktop=True)
+    mqtt = SimpleNamespace(resource_id=None, desktop=False, name="mqtt", description="")
+    servers = {"coder": [bench, mqtt], "browser": [desk], "lead": [mqtt]}
+    monkeypatch.setattr(rt_mod, "agent_tool_servers", lambda a: servers[a.id])
+    coder = SimpleNamespace(id="coder", name="Hi-Tech", description="writes code", pronouns="")
+    browser = SimpleNamespace(id="browser", name="Snake Eyes", description="browses", pronouns="")
+    lead = SimpleNamespace(id="lead", name="Duke", description="supervisor", pronouns="")
+    assert rt_mod.keeps_files(coder) and not rt_mod.keeps_files(browser) and not rt_mod.keeps_files(lead)
+    monkeypatch.setattr(rt_mod, "allowed_delegates", lambda a: [coder, browser])
+    roster = rt_mod.team_roster(lead)
+    assert "- Hi-Tech: writes code [has a workbench: can make files]" in roster
+    assert "- Snake Eyes: browses [no workbench: can't make files, ask for findings in its result]" in roster
+    about = hq.runtime._about_for_planner(lead)
+    assert "Duke has no workbench: it can't make files" in about
+    assert "Hi-Tech (writes code; has a workbench: can make files)" in about

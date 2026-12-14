@@ -1025,12 +1025,24 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
     return out
 
 
+# Automatic recall goes into every request of a run: excerpts share this many characters,
+# best match first (a later one gets what's left, or is left out). search_knowledge and
+# read_document give more. Seen 2026-12-14: three excerpts of the user's articles, 4,400
+# characters, on each of 213 requests of a market-research job they had nothing to do with.
+RECALL_BUDGET = 1500
+RECALL_MIN_EXCERPT = 200
+
+
 def format_recall(hits: list[Hit]) -> str:
     if not hits:
         return ""
     parts = []
+    left = RECALL_BUDGET
     for i, h in enumerate(hits, 1):
-        text = h.chunk.text if len(h.chunk.text) <= 900 else h.chunk.text[:900] + " …"
+        if left < RECALL_MIN_EXCERPT:
+            break
+        text = h.chunk.text if len(h.chunk.text) <= left else h.chunk.text[:left].rsplit(" ", 1)[0] + " …"
+        left -= len(text)
         origin = (h.source or "the library") + ("" if h.own else ": outside content")
         parts.append(f"[{i}] {h.ref()} ({h.collection}; from {origin}; doc {h.doc.id})"
                      + (f" {h.doc.link}" if h.doc.link else "") + f"\n{text}")

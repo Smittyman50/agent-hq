@@ -221,7 +221,9 @@ async def test_delegation_results_are_captured_once(hq):
     mems = (await hq.http.get("/api/memory")).json()
     captured = [m for m in mems if m["source"] == "auto:delegation"]
     assert len(captured) == 1 and captured[0]["times_seen"] == 2  # second time confirmed, not duplicated
-    assert captured[0]["text"].startswith("Scout was asked: Please handle: check the RSS feeds")
+    text = captured[0]["text"]
+    assert text.startswith("Scout did a delegated task: Please handle: check the RSS feeds")
+    assert "Outcome (done): Worker finished" in text and "\n" not in text and len(text) < 420
 
 
 async def test_failed_delegations_are_not_captured(hq):
@@ -488,3 +490,27 @@ def test_word_fragments_and_plain_numbers_are_not_matches():
     long_q = t("synopsis stock market week investments impacted nvidia chips datacenter financing rates fed notes file")
     assert not memory.strong_match(long_q, t("notes file from my journal"))
     assert memory.strong_match(long_q, t("nvidia datacenter financing pause hit chip stocks"))
+
+
+def test_automatic_recall_stays_short():
+    from datetime import datetime, timezone
+    from app import knowledge, memory
+    from app.models import KnowledgeChunk, KnowledgeDoc, Memory
+    now = datetime.now(timezone.utc)
+    long_m = Memory(id="m1", text="Snake Eyes was asked: " + "verify this page " * 200, source="auto:delegation",
+                    last_confirmed=now)
+    short_m = Memory(id="m2", text="The NAS is called rewind.", source="chat", last_confirmed=now)
+    block = memory.format_recall([memory.Hit(long_m, 0.9), memory.Hit(short_m, 0.8)])
+    assert "[shortened: recall it for the rest]" in block and "The NAS is called rewind." in block
+    assert len(block) < 1600
+
+    def hit(i, n):
+        return knowledge.Hit(KnowledgeChunk(text=f"excerpt{i} " + "word " * n, heading="", doc_id=f"d{i}",
+                                            collection_id="c1"),
+                             KnowledgeDoc(id=f"d{i}", title=f"Doc {i}", source_id="s1", collection_id="c1",
+                                          path=f"d{i}.md"),
+                             "Notes", 0.9, 0.9, 0.5, "the vault", True)
+    block = knowledge.format_recall([hit(1, 200), hit(2, 200), hit(3, 200)])
+    assert "excerpt1" in block and "excerpt2" in block and "excerpt3" not in block  # out of room
+    body = block.split("for more, read_document for a whole document.", 1)[-1]
+    assert sum(len(x) for x in body.split("\n") if x.startswith(("excerpt", "word"))) <= knowledge.RECALL_BUDGET + 10

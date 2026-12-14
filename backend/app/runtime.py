@@ -193,6 +193,15 @@ class RunDeps:
     in_step: bool = False
 
 
+def _first_sentence(text: str, n: int) -> str:
+    """The first sentence of `text` on one line, at most about n characters, for a memory.
+    Markdown emphasis and headings are dropped: they're noise in a one-line note."""
+    flat = " ".join(re.sub(r"[#*`>]+", " ", text or "").split())
+    m = re.match(r"(.+?[.!?])(\s|$)", flat)
+    out = m.group(1) if m and len(m.group(1)) <= n else flat
+    return out if len(out) <= n else out[:n].rsplit(" ", 1)[0] + " …"
+
+
 def _brief(value: Any, n: int = 300) -> str:
     try:
         text = value if isinstance(value, str) else json.dumps(value, default=str)
@@ -1188,12 +1197,27 @@ def attributed(name: str, result: dict, pronouns: str = "", *, posted: bool = Fa
                     f"you that you delegated this to {name} and what {name} reported.{refer}"}
 
 
+def keeps_files(agent: AgentDef) -> bool:
+    """Whether the agent has a workbench (a resource's server that isn't a desktop), so it
+    can make and keep files. A desktop alone only downloads; agents without either can't."""
+    return any(srv.resource_id and not srv.desktop for srv in agent_tool_servers(agent))
+
+
+def files_note(agent: AgentDef) -> str:
+    """What a delegator or planner needs to know about an agent and files. Seen 2026-12-14: a
+    supervisor's plan asked a researcher with no workbench to compile two .md files in its
+    workbench; it couldn't, so both steps came back partial though the research was done."""
+    return ("has a workbench: can make files" if keeps_files(agent)
+            else "no workbench: can't make files, ask for findings in its result")
+
+
 def team_roster(agent: AgentDef) -> str:
     team = allowed_delegates(agent)
     if not team:
         return ""
     lines = [f"- {t.name}: {t.description or '(no description)'}"
-             + (f" (pronouns: {t.pronouns.strip()})" if t.pronouns.strip() else "") for t in team]
+             + (f" (pronouns: {t.pronouns.strip()})" if t.pronouns.strip() else "")
+             + f" [{files_note(t)}]" for t in team]
     return GENERIC_RULES + "\nTeam members you can delegate to:\n" + "\n".join(lines)
 
 
@@ -2894,7 +2918,10 @@ class Runtime:
                                    job_id=deps.job_id, thread_id=deps.thread_id)
 
     def _about_for_planner(self, agent: AgentDef) -> str:
-        lines = [f"About {agent.name}: {agent.description or '(no description)'}"]
+        lines = [f"About {agent.name}: {agent.description or '(no description)'}",
+                 f"{agent.name} " + ("has a workbench and can make files." if keeps_files(agent)
+                                     else "has no workbench: it can't make files, so its steps "
+                                          "hand on findings in their results and notes.")]
         servers = agent_tool_servers(agent)
         if servers:
             lines.append("Its tools: " + "; ".join(
@@ -2903,7 +2930,8 @@ class Runtime:
         team = allowed_delegates(agent)
         if team:
             lines.append("Team members it can delegate to: " + "; ".join(
-                f"{t.name} ({_brief(t.description or 'no description', 140)})" for t in team))
+                f"{t.name} ({_brief(t.description or 'no description', 140)}; {files_note(t)})"
+                for t in team))
         return "\n".join(lines)
 
     async def _draft_plan(self, agent: AgentDef, prompt: str, history: list | None,
@@ -3104,10 +3132,11 @@ class Runtime:
         # browse" when a tool server was missing); remembering them teaches agents to give up.
         if result.status != "done":
             return
-        text = (f"{assignee.name} was asked: {job.task[:400]}\n"
-                f"Outcome ({result.status}): {result.summary[:800]}")
-        if result.details:
-            text += f"\nDetails: {result.details[:600]}"
+        # One line: who did what and how it went. The full result stays with the job and in
+        # the conversation; as a memory it was task output, not something to know next time,
+        # and long research briefs got recalled into unrelated tasks (seen 2026-12-14).
+        text = (f"{assignee.name} did a delegated task: {_first_sentence(job.task, 160)} "
+                f"Outcome ({result.status}): {_first_sentence(result.summary, 200)}")
         try:
             await memory.capture(text, kind="incident", scope="team", thread_id=job.origin_thread_id,
                                  source="auto:delegation", source_job_id=job.id,
