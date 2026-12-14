@@ -48,7 +48,10 @@ DEFAULTS: dict[str, Any] = {
     # unrelated text (see noise_floor). Embedding models score everything well above zero
     # (nomic-embed-text gives 0.45 to 0.6 for unrelated text), so a plain threshold lets noise in.
     "min_margin": 0.15,
-    "capture_delegations": True,
+    # Off by default: a delegation's result is task output, already kept with the job and in
+    # the conversation, and the lessons from it are saved by reflection. Captured, it only
+    # piled up for someone to curate by hand (2026-12-14).
+    "capture_delegations": False,
     "capture_events": True,
     "duplicate_threshold": 0.93,   # similarity above which two memories are the same thing
     "related_threshold": 0.75,     # similarity above which the tidy-up model reviews them together
