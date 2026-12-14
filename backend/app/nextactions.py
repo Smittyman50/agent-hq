@@ -31,10 +31,14 @@ way of working to ordinary requests, without the board or your approval:
 Each agent has a mode (AgentDef.next_actions): auto (default), always, off. AHQ_NEXT_ACTIONS=0
 turns planning off everywhere.
 
-Plans live in Valkey only, like scratch pads, and show live in the chat's Next actions panel:
+Plans live in Valkey while they're worked, like scratch pads, and show live in the chat's
+Next actions panel:
   ahq:plan:<job_id>         JSON: the plan (see new_plan)
   ahq:plans:<thread_id>     sorted set: job IDs with a plan in this conversation, by start
-Kept while the job runs and AHQ_PAD_TTL_HOURS after it finishes, then they expire.
+Kept while the job runs and AHQ_PAD_TTL_HOURS after it finishes, then they expire. A plan
+that finishes (done, partial, failed or stopped; not interrupted, which waits to resume) is
+also written to its job row (Job.plan, see keep), so the panel still shows how an old
+request was broken up after Valkey's copy is gone (for_thread reads both).
 """
 
 from __future__ import annotations
@@ -422,8 +426,36 @@ async def load(r, job_id: str) -> dict | None:
     return json.loads(raw) if raw else None
 
 
-async def for_thread(r, thread_id: str, limit: int = 20) -> list[dict]:
-    """The conversation's plans still kept, oldest first."""
+def keep(plan: dict) -> None:
+    """Write a finished plan to its job row for good (Job.plan)."""
+    from . import db
+    from .models import Job
+
+    with db.session() as s:
+        job = s.get(Job, plan["job_id"])
+        if job is None:
+            return
+        job.plan = dict(plan)  # reassign so the JSON column is saved
+        s.add(job)
+        s.commit()
+
+
+def kept_for_thread(thread_id: str, limit: int = 50) -> list[dict]:
+    """The conversation's finished plans from the database, the newest `limit`."""
+    from sqlmodel import col, select
+
+    from . import db
+    from .models import Job
+
+    with db.session() as s:
+        rows = s.exec(select(Job.plan).where(Job.origin_thread_id == thread_id,
+                                             col(Job.plan).is_not(None))
+                      .order_by(col(Job.created_at).desc()).limit(limit)).all()
+    return [p for p in rows if isinstance(p, dict) and p.get("job_id")]
+
+
+async def live_for_thread(r, thread_id: str, limit: int = 20) -> list[dict]:
+    """The conversation's plans still in Valkey, oldest first."""
     ids = await r.zrange(_index(thread_id), -limit, -1)
     out, gone = [], []
     for jid in ids:
@@ -432,6 +464,20 @@ async def for_thread(r, thread_id: str, limit: int = 20) -> list[dict]:
     if gone:
         await r.zrem(_index(thread_id), *gone)
     return out
+
+
+async def for_thread(r, thread_id: str, limit: int = 50) -> list[dict]:
+    """The conversation's plans, oldest first: the ones in Valkey (live, or finished
+    lately) over the finished ones kept in the database. Valkey's copy wins for a job in
+    both."""
+    plans = {p["job_id"]: p for p in kept_for_thread(thread_id, limit)}
+    try:
+        for p in await live_for_thread(r, thread_id):
+            plans[p["job_id"]] = p
+    except Exception as e:  # Valkey down: the kept plans still show
+        log.warning("next actions: couldn't read live plans of %s: %s", thread_id, e)
+    out = sorted(plans.values(), key=lambda p: p.get("created_at") or "")
+    return out[-limit:]
 
 
 def finished_ttl() -> int:

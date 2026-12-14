@@ -831,6 +831,9 @@ class Job(SQLModel, table=True):
     worker: str | None = None
     result: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     error: str | None = Field(default=None, sa_column=Column(Text))
+    # The finished plan of a request worked as next actions (app/nextactions.py), kept for
+    # good once Valkey's copy expires. SQL NULL for jobs that didn't plan.
+    plan: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     created_at: datetime = Field(default_factory=_now)
     started_at: datetime | None = None
     finished_at: datetime | None = None

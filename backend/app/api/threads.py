@@ -206,8 +206,8 @@ async def thread_events(ws: WebSocket, thread_id: str, after: str | None = None)
 
 @router.get("/api/threads/{thread_id}/plans")
 async def thread_plans(thread_id: str, request: Request, s: Session = Depends(get_session)):
-    """The next actions of this conversation's recent requests, while they're kept
-    (app/nextactions.py), oldest first."""
+    """The next actions of this conversation's requests (app/nextactions.py), oldest
+    first: live ones from Valkey and finished ones kept in the database."""
     if not s.get(Thread, thread_id):
         raise HTTPException(404)
     return await nextactions.for_thread(request.app.state.runtime.broker.r, thread_id)

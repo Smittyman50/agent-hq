@@ -2639,6 +2639,12 @@ class Runtime:
             ttl = None if plan["status"] == "interrupted" else nextactions.finished_ttl()
             with contextlib.suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(self._save_plan(plan, ttl=ttl))
+            if plan["status"] != "interrupted":  # finished: keep it after Valkey's copy expires
+                try:
+                    nextactions.keep(plan)
+                except Exception as e:
+                    log.warning("next actions: couldn't keep the plan of job %s: %s",
+                                plan.get("job_id"), e)
 
     async def _resumable_plan(self, job: Job | None, agent: AgentDef, deps: RunDeps) -> dict | None:
         """This job's plan, if an earlier attempt at it left one unfinished."""

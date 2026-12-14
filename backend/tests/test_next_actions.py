@@ -195,6 +195,13 @@ async def test_a_request_is_worked_as_next_actions(hq, planning_on):
     # The panel's endpoint and the note in the chat.
     got = (await hq.http.get(f"/api/threads/{t['id']}/plans")).json()
     assert [p["job_id"] for p in got] == [job.id]
+    # Kept on the job row too, so the panel still has it once Valkey's copy expires.
+    kept = hq.jobs()[-1].plan
+    assert kept["status"] == "done" and [s["title"] for s in kept["steps"]] == [
+        s["title"] for s in plan["steps"]]
+    await r.delete(f"ahq:plan:{job.id}", f"ahq:plans:{t['id']}")
+    got = (await hq.http.get(f"/api/threads/{t['id']}/plans")).json()
+    assert [(p["job_id"], p["status"]) for p in got] == [(job.id, "done")]
     assert any(m.role == Role.event and (m.meta or {}).get("kind") == "next_actions"
                and "3 next actions" in m.content for m in hq.messages(t["id"]))
 
@@ -319,6 +326,7 @@ async def test_a_restarted_worker_resumes_the_plan_instead_of_starting_over(hq, 
     assert plan["status"] == "interrupted"
     assert [s["status"] for s in plan["steps"]] == ["done", "pending", "pending"]
     assert await r.ttl(f"ahq:plan:{job.id}") > settings.pad_ttl_hours * 3600  # not the finished expiry
+    assert hq.jobs()[-1].plan is None  # not kept until it finishes
 
     await hq.start_worker(name="B", claim_idle_ms=300)
     assert await hq.wait_agent_replies(t["id"], 1, timeout=20) == ["Your game is ready."]
@@ -331,6 +339,7 @@ async def test_a_restarted_worker_resumes_the_plan_instead_of_starting_over(hq, 
     assert any((m.meta or {}).get("kind") == "next_actions_resumed" and "at step 2 of 3" in m.content
                for m in hq.messages(t["id"]))
     assert hq.jobs()[-1].attempts == 2
+    assert hq.jobs()[-1].plan["status"] == "done" and hq.jobs()[-1].plan["resumed"] == 1
 
 
 async def test_stop_ends_the_plan(hq, planning_on):
@@ -354,6 +363,11 @@ async def test_stop_ends_the_plan(hq, planning_on):
     plan = await nextactions.load(r, job.id)
     assert [s["status"] for s in plan["steps"]] == ["done", "stopped", "stopped"]
     assert 0 < await r.ttl(f"ahq:plan:{job.id}") <= settings.pad_ttl_hours * 3600
+
+    async def kept():
+        p = next(j for j in hq.jobs() if j.id == job.id).plan
+        return p and p["status"] == "stopped"
+    await _wait_for(kept)
 
 
 async def test_a_step_retries_when_its_tool_server_is_being_recreated(hq, planning_on, monkeypatch):

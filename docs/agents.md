@@ -50,9 +50,9 @@ A local model given a big request in one run ("build me a Zork-style text advent
 
 **Cost:** one extra short model request per message that's long enough to plan, plus one per replan. Planning requests count on the Activity page and in the usage ledger like any other.
 
-**Plans live in Valkey only,** like scratch pads: kept while the job runs and `AHQ_PAD_TTL_HOURS` (24) hours after it finishes.
+**Plans live in Valkey while they're worked,** like scratch pads: kept there while the job runs and `AHQ_PAD_TTL_HOURS` (24) hours after it finishes. A plan that finishes (done, partial, failed or stopped) is also written to its job row (`job.plan`), so the Next actions panel still shows how an old request was broken up, and what each step did, long after Valkey's copy expires. An interrupted plan isn't written until it finishes.
 
-**API:** `GET /api/threads/{id}/plans` returns the conversation's plans still kept, oldest first. Live updates come as `plan` events (the whole plan) on the conversation's WebSocket, along with `planning` and `plan_revised`.
+**API:** `GET /api/threads/{id}/plans` returns the conversation's plans, oldest first: live ones from Valkey, and finished ones from the database (the newest 50). Live updates come as `plan` events (the whole plan) on the conversation's WebSocket, along with `planning` and `plan_revised`.
 
 ## Scheduled tasks
 
