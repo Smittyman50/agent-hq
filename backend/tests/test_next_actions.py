@@ -4,6 +4,7 @@ plan in Valkey and shown live (app/nextactions.py, Runtime.run_with_plan)."""
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ from pydantic_ai import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models.function import AgentInfo
 
-from app import nextactions
+from app import db, nextactions
 from app.config import reload_settings, settings
 from app.models import Role
 
@@ -39,12 +40,21 @@ def _first_prompt(messages: list[ModelMessage]) -> str:
     return ""
 
 
-def _result(info: AgentInfo, status: str, summary: str, details: str = "") -> ModelResponse:
-    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
-        "status": status, "summary": summary, "details": details})])
+def _result(info: AgentInfo, status: str, summary: str, details: str = "",
+            sources: list[dict] | None = None) -> ModelResponse:
+    args = {"status": status, "summary": summary, "details": details}
+    if sources is not None:
+        args["sources"] = sources
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
 
 
-def planner_script(fail_step: int | None = None, revise: str = "KEEP"):
+def _step_sources(n: int) -> list[dict]:
+    # Long enough that the old 900-character clip on step results would have cut it.
+    return [{"url": f"https://news.example/{n}/" + "a" * 1000, "title": f"Story {n}",
+             "date_shown": f"Dec {n}, 2026", "supports": f"fact {n}"}]
+
+
+def planner_script(fail_step: int | None = None, revise: str = "KEEP", sources: bool = False):
     """Plans three steps; each step makes three requests (two notes, then its result), so a
     run limited to five requests could never do all three in one go."""
     def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -55,6 +65,7 @@ def planner_script(fail_step: int | None = None, revise: str = "KEEP"):
             prompt = first  # a budget note near the request limit comes in as a later prompt
         if rules.startswith("You plan next actions for"):
             SEEN.setdefault("planned", []).append(prompt)
+            SEEN.setdefault("plan_rules", []).append(rules)
             return ModelResponse(parts=[TextPart(PLAN)])
         if rules.startswith("You keep the plan of next actions"):
             SEEN.setdefault("revised", []).append(prompt)
@@ -69,7 +80,8 @@ def planner_script(fail_step: int | None = None, revise: str = "KEEP"):
                 return ModelResponse(parts=[ToolCallPart("note", {"text": f"step {n} note {len(notes) + 1}"})])
             if n == fail_step:
                 return _result(info, "failed", f"Step {n} could not finish")
-            return _result(info, "done", f"Did step {n}", f"left by step {n}")
+            return _result(info, "done", f"Did step {n}", f"left by step {n}",
+                           _step_sources(n) if sources else None)
         if "[You worked through this request as next actions" in prompt:
             SEEN.setdefault("final", []).append(prompt)
             if info.output_tools:
@@ -83,10 +95,69 @@ def planner_script(fail_step: int | None = None, revise: str = "KEEP"):
     return fn
 
 
+def delegating_planner(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Plans three steps and, in step 1, delegates a list of page checks to its team."""
+    rules = _instructions(messages)
+    first = _first_prompt(messages)
+    if rules.startswith("You plan next actions for"):
+        SEEN.setdefault("plan_rules", []).append(rules)
+        return ModelResponse(parts=[TextPart(PLAN)])
+    returns = [p for m in messages if isinstance(m, ModelRequest) for p in m.parts
+               if p.part_kind == "tool-return"]
+    if first.startswith("[Next actions: step 1 ") and not returns:
+        team = re.findall(r"^- ([^:]+):", rules.partition("Team members you can delegate to:")[2], re.M)
+        return ModelResponse(parts=[ToolCallPart("delegate", {
+            "agent_name": team[0], "task": "Open these three pages and report the date each shows: a, b, c"})])
+    if first.startswith("[Next actions: step"):
+        return _result(info, "done", "Did a step")
+    if info.output_tools:
+        return _result(info, "done", "All checked")
+    return ModelResponse(parts=[TextPart("All checked.")])
+
+
+delegating_planner.plans = True
+
+
+PARALLEL_PLAN = """BRIEF: Check three hosts.
+1. Check alpha | ping alpha and note the time | after: none
+2. Check beta | ping beta and note the time | after: none
+3. Check gamma | ping gamma and note the time | after: none
+4. Compare | compare the three times | after: 1, 2, 3"""
+
+
+async def parallel_planner(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Plans three independent checks and a comparison that needs them; each check takes a
+    moment, so checks that run side by side overlap."""
+    rules = _instructions(messages)
+    first = _first_prompt(messages)
+    if rules.startswith("You plan next actions for"):
+        SEEN.setdefault("plan_rules", []).append(rules)
+        return ModelResponse(parts=[TextPart(PARALLEL_PLAN)])
+    if first.startswith("[Next actions: step"):
+        n = int(first.split("step ", 1)[1].split(" ", 1)[0])
+        SEEN.setdefault("step_texts", {})[n] = first
+        SEEN["running"] = SEEN.get("running", 0) + 1
+        SEEN["max_running"] = max(SEEN.get("max_running", 0), SEEN["running"])
+        await asyncio.sleep(0.3)
+        SEEN["running"] -= 1
+        SEEN.setdefault("order", []).append(n)
+        return _result(info, "done", f"Checked {n}", f"time {n}")
+    if info.output_tools:
+        return _result(info, "done", "Compared")
+    return ModelResponse(parts=[TextPart("Compared.")])
+
+
+parallel_planner.plans = True
+
+
 SCRIPTS.update({
+    "planner-parallel": parallel_planner,
+    "planner-delegator": delegating_planner,
     "planner": planner_script(),
     "planner-fails": planner_script(fail_step=2, revise="1. Fix the parser | rewrite parser.py\n2. Test the game | run it"),
     "planner-stops": planner_script(fail_step=1, revise="STOP the map is needed for everything else"),
+    # Steps report sources; the final result drops them all (the backstop puts them back).
+    "planner-sources": planner_script(sources=True),
 })
 
 
@@ -262,6 +333,9 @@ async def test_a_delegated_task_plans_and_hands_back_a_result(hq, planning_on):
     plan = await nextactions.load(hq.runtime.broker.r, task.id)
     assert plan["kind"] == "task" and plan["depth"] == 1 and plan["status"] == "done"
     assert plan["parent_job_id"] == task.parent_job_id
+    # Delegated from a plain turn, not from a next action: the usual gate.
+    assert "from_step" not in task.meta
+    assert nextactions.DIRECT_AUTO in SEEN["plan_rules"][-1]
 
 
 async def test_a_planner_that_fails_falls_back_to_one_run(hq, planning_on, monkeypatch):
@@ -564,3 +638,177 @@ def test_recall_matches_the_request_not_the_plan_and_results_around_it():
         "A synopsis of last week's stock market and AI's part in it.\n2. AI catalysts\nAI news that moved chip stocks.")
     assert "scratch pad" not in nextactions.recall_text(step)
     assert nextactions.recall_text("is pve1 down?") == "is pve1 down?"
+
+
+# --------------------------------------------------------------------------- sources
+
+def test_sources_merge_one_per_url_and_fill_gaps():
+    into = [{"url": "https://a.example/x", "title": "", "date_shown": "", "supports": "claim"}]
+    nextactions.merge_sources(into, [
+        {"url": "https://A.example/x/", "title": "A story", "date_shown": "Dec 13, 2026"},
+        {"url": "https://b.example/y", "title": "B"},
+        {"url": "", "title": "no url, dropped"},
+    ])
+    assert [x["url"] for x in into] == ["https://a.example/x", "https://b.example/y"]
+    assert into[0] == {"url": "https://a.example/x", "title": "A story",
+                       "date_shown": "Dec 13, 2026", "supports": "claim"}
+
+
+def test_the_reply_gets_every_source_in_full():
+    long = "https://news.example/" + "a" * 1500
+    plan = {"steps": [
+        {"n": 1, "title": "Find", "status": "done", "summary": "found", "details": "x" * 3000,
+         "sources": [{"url": long, "title": "Story", "date_shown": "Dec 13, 2026", "supports": "the fact"}]},
+        {"n": 2, "title": "Check", "status": "done", "summary": "checked", "details": "",
+         "sources": [{"url": long, "title": ""}]}],
+        "stopped_because": ""}
+    worker = nextactions.final_prompt("research it", plan, worker=True)
+    assert f"- {long} \u2014 Story (shows: Dec 13, 2026): the fact" in worker
+    assert worker.count(long) == 1  # the same page from two steps is listed once
+    assert "put the ones your result rests on in its sources" in worker
+    assert "link the ones your reply rests on" in nextactions.final_prompt("research it", plan, worker=False)
+    assert "sources:" in nextactions.STEP_RULES
+
+
+def test_the_reply_lists_a_bounded_number_of_sources():
+    many = [{"url": f"https://s.example/{i}"} for i in range(nextactions.MAX_SOURCES + 5)]
+    plan = {"steps": [{"n": 1, "title": "Find", "status": "done", "summary": "", "details": "",
+                       "sources": many}], "stopped_because": ""}
+    text = nextactions.final_prompt("research it", plan, worker=True)
+    assert f"https://s.example/{nextactions.MAX_SOURCES - 1}\n" in text
+    assert f"https://s.example/{nextactions.MAX_SOURCES}\n" not in text
+    assert "and 5 more, kept with the plan" in text
+
+
+def test_a_result_without_sources_still_reads():
+    from app.runtime import WorkResult, sources_text
+    old = WorkResult.model_validate({"status": "done", "summary": "x", "details": ""})
+    assert old.sources == [] and sources_text(old) == ""
+    new = WorkResult.model_validate({"status": "done", "summary": "x", "sources": [
+        {"url": "https://a.example", "title": "A", "date_shown": "5 December 2026"}]})
+    assert sources_text(new) == "Sources:\n- https://a.example \u2014 A (shows: 5 December 2026)"
+
+
+async def test_a_delegated_result_keeps_the_sources_its_steps_found(hq, planning_on):
+    await hq.start_worker(concurrency=4)
+    worker = await hq.agent(name="Scout", model="fake:planner-sources", description="researcher")
+    boss = await hq.agent(name="Duke", model="fake:boss", delegates=[worker["id"]])
+    t = await hq.thread(boss["id"])
+    await hq.say(t["id"], "get the team to research the shipping news")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["Report: Game built"]
+    task = next(j for j in hq.jobs() if j.kind.value == "task")
+    # The final run returned no sources; all three steps' sources came back whole.
+    assert [x["url"] for x in task.result["sources"]] == [_step_sources(n)[0]["url"] for n in (1, 2, 3)]
+    assert task.result["sources"][1]["date_shown"] == "Dec 2, 2026"
+    plan = await nextactions.load(hq.runtime.broker.r, task.id)
+    assert plan["steps"][0]["sources"] == _step_sources(1)
+    final = SEEN["final"][-1]
+    assert _step_sources(3)[0]["url"] in final
+
+
+# --------------------------------------------------------------------------- the gate
+
+def test_a_list_of_the_same_check_is_one_run():
+    auto, nested = (" ".join(r.split()) for r in (nextactions.DIRECT_AUTO, nextactions.DIRECT_NESTED))
+    for rule in (auto, nested):
+        assert "list" in rule and "one run however many items" in rule
+    assert "a later step needs what an earlier one finds" in auto
+    assert "already one step of a larger plan" in nested
+
+
+async def test_work_delegated_from_a_step_gets_the_stricter_gate(hq, planning_on):
+    await hq.start_worker(concurrency=4)
+    scout = await hq.agent(name="Scout", model="fake:planner", description="opens pages")
+    lead = await hq.agent(name="Lead", model="fake:planner-delegator", delegates=[scout["id"]])
+    t = await hq.thread(lead["id"])
+    await hq.say(t["id"], "check the dates on the three pages for me")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["All checked."]
+    task = next(j for j in hq.jobs() if j.kind.value == "task")
+    assert task.meta.get("from_step") is True
+    lead_rules, scout_rules = SEEN["plan_rules"][0], SEEN["plan_rules"][1]
+    assert nextactions.DIRECT_AUTO in lead_rules and nextactions.DIRECT_NESTED not in lead_rules
+    assert nextactions.DIRECT_NESTED in scout_rules
+
+
+async def test_always_still_plans_work_delegated_from_a_step(hq, planning_on):
+    await hq.start_worker(concurrency=4)
+    scout = await hq.agent(name="Planner", model="fake:planner", description="plans everything",
+                           next_actions="always")
+    lead = await hq.agent(name="Lead2", model="fake:planner-delegator", delegates=[scout["id"]])
+    t = await hq.thread(lead["id"])
+    await hq.say(t["id"], "check the dates on the three pages for me")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["All checked."]
+    assert nextactions.DIRECT_ALWAYS in SEEN["plan_rules"][1]
+
+
+# --------------------------------------------------------------------------- side by side
+
+def test_steps_say_which_earlier_steps_they_need():
+    steps = nextactions.parse(PARALLEL_PLAN.replace("| after: 1, 2, 3", "| After: 1, 3, 9."))["steps"]
+    assert [s.get("after") for s in steps] == [[], [], [], [1, 3]]
+    assert steps[0]["details"] == "ping alpha and note the time"
+    plain = nextactions.parse(PLAN)["steps"]
+    assert all("after" not in s for s in plain)  # no ending: each waits for the one before
+
+
+def test_ready_steps_follow_what_each_step_needs():
+    plan = {"steps": [{"n": 1, "title": "One", "status": "pending"},
+                      {"n": 2, "title": "Two", "status": "pending", "after": []},
+                      {"n": 3, "title": "Three", "status": "pending"},
+                      {"n": 4, "title": "Four", "status": "pending", "after": [2]}]}
+    assert [s["n"] for s in nextactions.ready_steps(plan, 4)] == [1, 2]
+    assert [s["n"] for s in nextactions.ready_steps(plan, 1)] == [1]
+    plan["steps"][0]["status"] = plan["steps"][1]["status"] = "done"
+    assert [s["n"] for s in nextactions.ready_steps(plan, 4)] == [3, 4]
+    plan["steps"][1]["details"] = "beta was slow"
+    text = nextactions.step_prompt({"brief": "b", **plan}, plan["steps"][3], "r")
+    assert "What step 2 left for the next steps:\nbeta was slow" in text
+
+
+async def test_independent_steps_run_side_by_side(hq, planning_on):
+    await hq.start_worker()
+    a = await hq.agent(name="Pinger", model="fake:planner-parallel")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "check the three hosts and compare them")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["Compared."]
+    assert SEEN["max_running"] == 3 and SEEN["order"][-1] == 4
+    assert nextactions.PARALLEL_RULE.strip() in SEEN["plan_rules"][0]
+    assert "What step 1 left" in SEEN["step_texts"][4] and "What step 3 left" in SEEN["step_texts"][4]
+    task = next(j for j in hq.jobs() if j.kind.value == "turn")
+    assert [s["status"] for s in task.plan["steps"]] == ["done"] * 4
+
+
+async def test_one_slot_runs_them_in_turn(hq, planning_on, monkeypatch):
+    monkeypatch.setenv("AHQ_PLAN_MAX_PARALLEL", "1")
+    reload_settings()
+    try:
+        await hq.start_worker()
+        a = await hq.agent(name="Pinger1", model="fake:planner-parallel")
+        t = await hq.thread(a["id"])
+        await hq.say(t["id"], "check the three hosts and compare them")
+        assert await hq.wait_agent_replies(t["id"], 1) == ["Compared."]
+        assert SEEN["max_running"] == 1 and SEEN["order"] == [1, 2, 3, 4]
+        assert "after: none" not in SEEN["plan_rules"][0]  # the planner isn't told about it
+    finally:
+        monkeypatch.delenv("AHQ_PLAN_MAX_PARALLEL")
+        reload_settings()
+
+
+def test_width_is_the_models_slots(hq, monkeypatch):
+    from app import runtime as rt_mod
+    from app.models import ModelProvider, ProviderKind
+    monkeypatch.delenv("AHQ_PLAN_MAX_PARALLEL", raising=False)
+    reload_settings()
+    with db.session() as s:
+        p = ModelProvider(name="basalt-test", kind=ProviderKind.openai_compatible,
+                          base_url="http://basalt:8000/v1", max_concurrent=0,
+                          model_max_concurrent={"inkling": 4, "qwen4": 1, "gemma": 2})
+        s.add(p)
+        s.commit()
+        pid = p.id
+    monkeypatch.setattr(rt_mod, "desktop_servers", lambda agent: [])
+    deps = rt_mod.RunDeps(thread_id="t", agent_id="a")
+    w = lambda model: hq.runtime._step_width(SimpleNamespace(name="x", provider_id=pid, model=model), deps)
+    assert (w("inkling"), w("gemma"), w("qwen4"), w("other")) == (4, 2, 1, 4)
+    monkeypatch.setattr(rt_mod, "desktop_servers", lambda agent: ["desktop-1"])
+    assert w("inkling") == 1  # steps share one browser

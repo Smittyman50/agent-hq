@@ -35,6 +35,18 @@ const STEP_MARK: Record<PlanStep['status'], string> = {
 /** The @huddle entry in the mention list: every member at once (app/huddles.py). */
 const EVERYONE = '__huddle__';
 
+/** A WorkResult's sources (url, title, date_shown, supports) as a Markdown list, or ''. */
+function sourcesMd(list: unknown): string {
+  if (!Array.isArray(list) || !list.length) return '';
+  const rows = list.filter(x => x && x.url).map(x => {
+    let row = `- [${(x.title || x.url).replace(/[[\]]/g, '')}](${x.url})`;
+    if (x.date_shown) row += ` (shows: ${x.date_shown})`;
+    if (x.supports) row += `: ${x.supports}`;
+    return row;
+  });
+  return rows.length ? `**Sources**\n\n${rows.join('\n')}` : '';
+}
+
 @Component({
   selector: 'hq-chat',
   imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, Markdown, Files, FileView, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, RouterLink],
@@ -174,6 +186,7 @@ const EVERYONE = '__huddle__';
                           {{ x.assignee }} <span class="muted">→ {{ x.requester }}</span></div>
                         <div class="body rich"><hq-md [text]="x.summary" /></div>
                         @if (x.details) { <div class="body rich details"><hq-md [text]="x.details" /></div> }
+                        @if (x.sources) { <div class="body rich details sources"><hq-md [text]="x.sources" /></div> }
                         @if (x.files.length) {
                           @let xf = split(x.files);
                           @if (xf.images.length) { <hq-files [files]="xf.images" /> }
@@ -647,6 +660,8 @@ export class ChatPage implements OnInit, OnDestroy {
       finished: !!meta['result'] || !meta['status'],
       summary: (result.summary ?? m.content) as string,
       details: (result.details ?? '') as string,
+      // The pages and files the delegate opened (WorkResult.sources), as a Markdown list.
+      sources: sourcesMd(result.sources),
       given: (meta['given'] ?? []) as Attachment[],
       files: (meta['attachments'] ?? []) as Attachment[],
       background: !!meta['background'],

@@ -63,6 +63,10 @@ PLAN_THINKING = "high"  # the planning level when the agent doesn't set one
 # default) and "on" (the provider's default) aren't on the scale.
 ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 CLIP_RESULT = 1500     # characters of a step's details kept on the plan
+# Sources a step or result rests on (a WorkResult's `sources`) are never clipped: a URL or a
+# displayed date cut short is useless to whoever has to check it. This many, at most, are
+# listed for the final reply; past that the plan keeps them all and the backstop adds them.
+MAX_SOURCES = 40
 FINISHED = ("done", "partial", "failed", "skipped", "stopped")
 # Plans a job picked up again after a worker restart carries on with (see resume).
 UNFINISHED = ("working", "writing", "interrupted")
@@ -79,16 +83,37 @@ Otherwise break it into next actions: 2 to {max_steps} concrete steps, in order,
 something {name} can finish in one focused run with its tools, and each producing something
 the next can build on (a file, a finding, a decision). Name the files and outputs. Don't add
 steps for reading the request, planning, or reporting back: the reply is written after the
-last step automatically.
+last step automatically.{parallel_rule}
 
 Reply in exactly this format and nothing else:
 BRIEF: <the request in one or two sentences that stand on their own, with anything from the conversation it depends on>
 1. <short step title> | <what to do, and what done looks like>
 2. <short step title> | <what to do, and what done looks like>"""
 
+# Added to PLAN_RULES when the agent's model can run steps side by side (see width_for).
+PARALLEL_RULE = """
+Steps run in order, each after the one before it. A step that needs nothing an earlier step
+finds or makes can run alongside the others: end its line with | after: none. One that
+needs only particular earlier steps: end it with | after: 1, 3 (their numbers). Steps that
+change the same files must not run alongside each other."""
+
 DIRECT_AUTO = """\
 Answer DIRECT (that one word) when one focused run handles it: a question, a quick lookup,
-a short answer or message, one small change, chit-chat, or a follow-up to the last reply."""
+a short answer or message, one small change, chit-chat, or a follow-up to the last reply.
+The same check over a list of items (open these pages, look these up, test these hosts) is
+one run however many items there are: don't make a step per item. Plan steps only when a
+later step needs what an earlier one finds or makes."""
+
+# For a task delegated from inside another agent's next action: it's already one step of a
+# plan, and planning it again stacks a plan inside a plan (seen 2026-12-13: a supervisor's
+# step delegated research, whose steps delegated page checks, each planned again, one step
+# per page: 26 steps averaging under a minute, each a fresh run re-reading everything).
+DIRECT_NESTED = """\
+This request is already one step of a larger plan: whoever delegated it broke their own work
+into next actions and handed this one over. Answer DIRECT (that one word) unless it has
+stages where later work depends on what earlier work finds (find the sources, then read
+them, then reconcile them). Checking, opening or looking up a list of items the same way is
+one run however many items there are, and so is anything one focused run can finish."""
 
 DIRECT_ALWAYS = """\
 Answer DIRECT (that one word) only for chit-chat or a one-line answer; plan everything else."""
@@ -116,7 +141,9 @@ on your scratch pad anything a later step will need. Don't send files to the use
 work files where they are and name them in your result. The reply after the last step sends
 the finished files, once. Then return a WorkResult: status done,
 partial or failed; summary: what you did and what it produced, in a few sentences with file
-names; details: anything the next steps need. If what you learned changes the plan (a later
+names; details: anything the next steps need; sources: every page, document or file this
+step's findings rest on that you actually opened (exact URL or path, its title, the date it
+shows, and what it supports), so nobody has to look them up again. If what you learned changes the plan (a later
 step isn't needed, or a new one is), start a line of the summary with "PLAN:" and say how."""
 
 
@@ -171,6 +198,23 @@ def _clean(text: str) -> str:
     return text.replace("**", "").replace("`", "")
 
 
+_AFTER = re.compile(r"(?:^|\|)\s*after\s*:\s*([\w ,]*?)\s*\.?\s*$", re.I)
+
+
+def _after(details: str, n: int) -> tuple[str, list[int] | None]:
+    """A step's `| after: ...` ending: the earlier steps it needs ([] = none), or None when
+    it doesn't say (it waits for the step before it)."""
+    m = _AFTER.search(details)
+    if not m:
+        return details, None
+    rest = details[:m.start()].rstrip(" |")
+    val = m.group(1).strip().lower()
+    if val in ("", "none", "nothing", "-"):
+        return rest, []
+    nums = sorted({int(x) for x in re.findall(r"\d+", val) if 0 < int(x) < n})
+    return rest, nums
+
+
 def _steps(text: str, max_steps: int) -> list[dict]:
     out: list[dict] = []
     for line in text.splitlines():
@@ -191,7 +235,11 @@ def _steps(text: str, max_steps: int) -> list[dict]:
             details = (title + " " + details).strip()
             title = title[:87].rsplit(" ", 1)[0] + "…"
         if title:
-            out.append({"title": title, "details": details.strip()})
+            details, after = _after(details.strip(), len(out) + 1)
+            step = {"title": title, "details": details.strip()}
+            if after is not None:
+                step["after"] = after
+            out.append(step)
     return out[:max_steps]
 
 
@@ -276,10 +324,10 @@ FINAL_MARK = "\n\n[You worked through this request as next actions. Results:\n"
 
 
 def step_prompt(plan: dict, step: dict, request: str) -> str:
-    done = [s for s in plan["steps"] if s["status"] in FINISHED and s["n"] < step["n"]]
-    carried = ""
-    if done and done[-1].get("details"):
-        carried = f"\n\nWhat step {done[-1]['n']} left for the next steps:\n{_clip(done[-1]['details'], CLIP_RESULT)}"
+    wanted = set(needs(step))
+    done = [s for s in plan["steps"] if s["status"] in FINISHED and s["n"] in wanted and s.get("details")]
+    carried = "".join(f"\n\nWhat step {s['n']} left for the next steps:\n{_clip(s['details'], CLIP_RESULT)}"
+                      for s in done)
     again = ""
     if step.get("restarts"):
         again = ("\n\n[This step was started before and interrupted (a worker restart or a tool "
@@ -311,6 +359,54 @@ def revise_prompt(plan: dict, step: dict) -> str:
             f"{_clip(step.get('summary') or '', 800)}\n{_clip(step.get('details') or '', 800)}").strip()
 
 
+def _source_key(src: dict) -> str:
+    return (src.get("url") or "").strip().rstrip("/").lower()
+
+
+def merge_sources(into: list[dict], new) -> list[dict]:
+    """Add `new` sources (dicts or Source models) to `into`, one per URL: a source already
+    there keeps its fields and gets any it was missing. Returns `into`."""
+    seen = {_source_key(x): x for x in into}
+    for src in new or []:
+        src = src.model_dump() if hasattr(src, "model_dump") else dict(src)
+        key = _source_key(src)
+        if not key:
+            continue
+        if key in seen:
+            for k, v in src.items():
+                if v and not seen[key].get(k):
+                    seen[key][k] = v
+            continue
+        into.append(src)
+        seen[key] = src
+    return into
+
+
+def plan_sources(plan: dict) -> list[dict]:
+    """Every source the plan's steps reported, in step order, one per URL."""
+    out: list[dict] = []
+    for s in plan.get("steps", []):
+        merge_sources(out, s.get("sources"))
+    return out
+
+
+def source_lines(sources: list[dict], limit: int | None = None) -> str:
+    """Sources as a Markdown list, in full: URL, title, displayed date, what it supports."""
+    rows = []
+    for src in sources[:limit] if limit else sources:
+        row = f"- {src.get('url', '').strip()}"
+        if src.get("title"):
+            row += f" — {src['title'].strip()}"
+        if src.get("date_shown"):
+            row += f" (shows: {src['date_shown'].strip()})"
+        if src.get("supports"):
+            row += f": {src['supports'].strip()}"
+        rows.append(row)
+    if limit and len(sources) > limit:
+        rows.append(f"- …and {len(sources) - limit} more, kept with the plan")
+    return "\n".join(rows)
+
+
 def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | None = None) -> str:
     rows = []
     for s in plan["steps"]:
@@ -321,6 +417,12 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
             row += f"\n   {_clip(s['details'], 900)}"
         rows.append(row)
     why = f"\nThe plan stopped early: {plan['stopped_because']}" if plan.get("stopped_because") else ""
+    sources = plan_sources(plan)
+    if sources:
+        why += ("\nSources the steps opened (in full; use these instead of looking them up "
+                "again" + (", and put the ones your result rests on in its sources" if worker
+                           else ", and link the ones your reply rests on") + "):\n"
+                + source_lines(sources, MAX_SOURCES))
     to = ("Return your WorkResult to whoever delegated this" if worker
           else "Write your reply to the user")
     if files:
@@ -347,7 +449,8 @@ def new_plan(*, job, agent, draft: dict, depth: int) -> dict:
         "brief": draft.get("brief") or "", "status": "working", "revisions": 0,
         "stopped_because": "", "created_at": now, "updated_at": now,
         "steps": [{"n": i, "title": s["title"], "details": s.get("details", ""),
-                   "status": "pending", "summary": "", "started_at": None, "finished_at": None}
+                   "status": "pending", "summary": "", "started_at": None, "finished_at": None,
+                   **({"after": s["after"]} if s.get("after") is not None else {})}
                   for i, s in enumerate(draft["steps"], 1)],
     }
 
@@ -379,6 +482,28 @@ def resume(plan: dict) -> None:
 
 def next_step(plan: dict) -> dict | None:
     return next((s for s in plan["steps"] if s["status"] == "pending"), None)
+
+
+def needs(step: dict) -> list[int]:
+    """The earlier steps this one waits for: those its `after` names, else the one before."""
+    after = step.get("after")
+    return [step["n"] - 1] if after is None else list(after)
+
+
+def ready_steps(plan: dict, width: int) -> list[dict]:
+    """Pending steps whose earlier steps have finished, in order, at most `width`. The
+    first pending step is always ready (it can only wait for finished ones), so a plan
+    never stalls; with width 1 this is the next step, as when steps all ran in turn."""
+    by_n = {s["n"]: s for s in plan["steps"]}
+    out: list[dict] = []
+    for s in plan["steps"]:
+        if s["status"] != "pending":
+            continue
+        if all(by_n[k]["status"] in FINISHED for k in needs(s) if k in by_n and k < s["n"]):
+            out.append(s)
+            if len(out) >= max(1, width):
+                break
+    return out
 
 
 def replace_remaining(plan: dict, steps: list[dict]) -> None:

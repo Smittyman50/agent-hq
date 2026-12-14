@@ -50,7 +50,7 @@ from pydantic_ai import (
     ModelRetry,
     capture_run_messages,
 )
-from pydantic_ai.capabilities import ProcessHistory
+from pydantic_ai.capabilities import PrepareTools, ProcessHistory
 from pydantic_ai.exceptions import (IncompleteToolCall, ModelConnectionError, ModelHTTPError, ModelRequestTimeout,
                                     ModelTimeoutError, OutputTokenLimitExceeded, UsageLimitExceeded)
 from pydantic_ai.mcp import MCPToolset
@@ -64,7 +64,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, huddles, nextactions, notifications, redact, resources, scratchpad, speed, workitems
+from . import budgets, huddles, nextactions, notifications, redact, resources, scratchpad, speed, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model
@@ -135,6 +135,17 @@ async def released_slot():
 MAX_FILES_PER_JOB = 20  # files one agent run may attach
 
 
+class Source(BaseModel):
+    """A page, document or file a result rests on, as the agent found it, so whoever reads
+    the result can check it without looking it up again."""
+
+    url: str = Field(description="The exact URL (or file path) you opened")
+    title: str = Field(default="", description="Its headline or title, as shown")
+    date_shown: str = Field(default="", description="The publication or update date the page "
+                            "itself shows, verbatim; empty if it shows none")
+    supports: str = Field(default="", description="The claim or fact in your result it supports")
+
+
 class WorkResult(BaseModel):
     """What every delegated agent hands back to whoever delegated to it."""
 
@@ -142,6 +153,17 @@ class WorkResult(BaseModel):
         description="done = task complete; partial = some progress; failed = could not do it")
     summary: str = Field(description="A few sentences the delegator can relay to the user")
     details: str = Field(default="", description="Supporting findings, data, links or logs")
+    sources: list[Source] = Field(
+        default_factory=list,
+        description="Every page, document or file your findings rest on that you actually "
+                    "opened, one entry each. Empty when the work used no outside sources.")
+
+
+def sources_text(result: "WorkResult") -> str:
+    """A result's sources as a Markdown block, or "" when it has none."""
+    if not result.sources:
+        return ""
+    return "Sources:\n" + nextactions.source_lines([x.model_dump() for x in result.sources])
 
 
 @dataclass
@@ -162,6 +184,13 @@ class RunDeps:
     cautious: bool = False
     # Scratch-pad notes of a run with no job (a test run): kept here, not in Valkey.
     pad: list[str] = field(default_factory=list)
+    # Tools on demand (app/tool_offer.py): the ones this job loaded, kept for all its steps,
+    # and the ones not offered on the last request.
+    loaded_tools: set[str] = field(default_factory=set)
+    hidden_tools: set[str] = field(default_factory=set)
+    # Working one next action of a plan right now: work it delegates is marked from_step,
+    # so the delegate's planner knows it's already a step of a plan (app/nextactions.py).
+    in_step: bool = False
 
 
 def _brief(value: Any, n: int = 300) -> str:
@@ -222,6 +251,10 @@ Operating rules:
   results than were asked for, say how many and stop there.
 - If a team member fails at the same task twice, don't keep re-delegating it: report what
   happened and what you'd suggest instead.
+- A result's `sources` are the pages and files the team member actually opened, with the
+  dates they show: check claims against those instead of asking for the research again.
+  If a source you need is missing or incomplete, delegate only that gap (name the claim
+  and what's missing); don't send the whole task back to be redone or audited.
 - Keep the user's actual question in the task. If it's about what something looks like (a
   picture, a chart, a screen), ask for the image itself to be examined, not only the text.
 """
@@ -1975,7 +2008,9 @@ class Runtime:
             # A goal team member: its result goes on its action (app/workitems.py) first,
             # since the job already shows as finished and the goal runner must not see a
             # finished team job whose action is still being worked.
-            workitems.team_result(job, result.status, result.summary, result.details)
+            workitems.team_result(job, result.status, result.summary,
+                                  "\n\n".join(x for x in (result.details.strip(),
+                                                            sources_text(result)) if x))
         skills.finish_job(job.id, result.status)
         learning.job_finished(job.id, result.status)
         await self._pad_done(job.id)  # after team_result: nothing may await before it
@@ -2047,6 +2082,8 @@ class Runtime:
         body = result.summary.strip()
         if result.details.strip():
             body += "\n\n" + result.details.strip()
+        if result.sources:
+            body += "\n\n" + sources_text(result)
         if result.status == "failed":
             body = "I couldn't finish this. " + body
         elif result.status == "partial":
@@ -2107,7 +2144,10 @@ class Runtime:
             instructions.append(
                 "You are working on a task delegated by another agent. Do the work, then "
                 "return a WorkResult. If you cannot finish, return status 'failed' or "
-                "'partial' and explain why in the summary.")
+                "'partial' and explain why in the summary. List in sources every page, "
+                "document or file your findings rest on that you actually opened (exact URL, "
+                "title, the date it shows, what it supports), so the delegator can check "
+                "them without sending you back to find them.")
         toolsets = build_tool_toolsets(agent, wrap=self._with_approvals, chat=thread_id)
         mcp_count = len(toolsets)  # the first ones are your tool servers; the rest are Agent HQ's
         if toolsets:
@@ -2188,6 +2228,12 @@ class Runtime:
             toolsets.append((budgets.toolset(), None))
         if agent.is_subagent:
             instructions.append(SUBAGENT_SELF_RULES)
+        # Tools on demand (app/tool_offer.py): rarely used tools are listed in load_tools
+        # instead of being sent whole on every request.
+        offer = tool_offer.Offer(recent=tool_offer.recent_tools(agent.id),
+                                 named=tool_offer.named_in("\n\n".join(instructions)),
+                                 working=as_worker or step)
+        toolsets.append((tool_offer.toolset(), None))
         instructions.append(clock.instructions())  # last: it changes every minute (caching)
         model = (build_model_for(agent.fallback_provider_id, agent.fallback_model,
                                  f"{agent.name} (fallback)")
@@ -2239,7 +2285,7 @@ class Runtime:
             # their answer as text; accept that too rather than throwing the work away.
             output_type=[WorkResult, str] if as_worker or step else str,
             retries=3,  # a malformed tool call or result gets a few tries, not one
-            capabilities=[ProcessHistory(process_history)],
+            capabilities=[ProcessHistory(process_history), PrepareTools(tool_offer.prepare(offer))],
             # The agent's thinking level, translated for its model (app/thinking.py).
             model_settings=model_settings,
             toolsets=observed,
@@ -2591,7 +2637,8 @@ class Runtime:
             if not nextactions.wants_plan(agent, job, prompt, replay=deps.replay):
                 return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker)
             try:
-                draft = await self._draft_plan(agent, prompt, history, deps)
+                draft = await self._draft_plan(agent, prompt, history, deps,
+                                               nested=bool(job and (job.meta or {}).get("from_step")))
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # planning is an optimisation: never fail the request over it
@@ -2614,6 +2661,8 @@ class Runtime:
             out = await self.run_agent(agent, nextactions.final_prompt(prompt, plan, worker=as_worker,
                                                                        files=sent),
                                        deps, history=history, as_worker=as_worker)
+            if as_worker:
+                out = self._with_plan_sources(out, plan)
             plan["status"] = nextactions.outcome(plan)
             return out
         except asyncio.CancelledError:
@@ -2659,46 +2708,90 @@ class Runtime:
             return plan
         return None
 
+    def _step_width(self, agent: AgentDef, deps: RunDeps) -> int:
+        """How many of a request's next actions may run at once: the agent's model's own slot
+        limit on its provider (Basalt: Inkling 4, Qwen4 1), else AHQ_PLAN_MAX_PARALLEL, and
+        never more than that. One at a time for an agent with a desktop (its steps share
+        one browser and the job's desktop lease) and in test runs."""
+        cap = max(1, settings.plan_max_parallel)
+        if deps.replay is not None or cap == 1 or desktop_servers(agent):
+            return 1
+        try:
+            with db.session() as s:
+                provider = s.get(ModelProvider, agent.provider_id) if agent.provider_id else None
+            limit = slots.limit_for(provider, agent.model or "") if provider else 0
+        except Exception as e:  # no harm done: one at a time, as before
+            log.warning("next actions: couldn't read %s's model slots: %s", agent.name, e)
+            return 1
+        return max(1, min(cap, limit or cap))
+
     async def _work_plan(self, agent: AgentDef, plan: dict, prompt: str, deps: RunDeps,
                          as_worker: bool) -> None:
-        """Run each pending step in turn, replanning when one doesn't go to plan."""
+        """Work the plan's steps, replanning when one doesn't go to plan. Steps that don't
+        wait on each other run side by side, up to the model's slots (_step_width), in
+        waves: every ready step starts, then their results are taken in step order."""
+        width = self._step_width(agent, deps)
         runs = 0
-        while (step := nextactions.next_step(plan)) is not None:
-            runs += 1
+        while batch := nextactions.ready_steps(plan, width):
+            runs += len(batch)
             if runs > settings.plan_max_steps * 2:  # replanning in circles: stop here
                 plan["stopped_because"] = "too many steps for one request"
                 nextactions.skip_remaining(plan)
                 break
-            step["status"], step["started_at"] = "running", nextactions._now()
+            for step in batch:
+                step["status"], step["started_at"] = "running", nextactions._now()
             await self._save_plan(plan)
-            sp = nextactions.step_prompt(plan, step, prompt)
-            with step_span(plan, step, sp) as span:
-                ctx = span.get_span_context()
-                if ctx.is_valid:  # tracing on: where to find this step in Phoenix
-                    step["trace_id"] = format(ctx.trace_id, "032x")
-                res = await self._run_step(agent, plan, step, sp, deps, as_worker)
-                # A step that didn't finish gets one more try with more room to reason (the
-                # planning level) before the plan is changed around it: most steps are
-                # routine and run lighter, a hard one gets the reasoning it needs.
-                harder = nextactions.harder_retry_level(agent)
-                if res.status in ("failed", "partial") and harder and not step.get("harder"):
-                    step["harder"] = harder
-                    await self.save_message(
-                        deps.thread_id, Role.event,
-                        f"{agent.name}'s step {step['n']} ended {res.status}; trying it once more "
-                        f"with {harder} reasoning.", agent_id=agent.id, kind="step_harder",
-                        step=step["n"], level=harder)
-                    await self._save_plan(plan)
-                    res = await self._run_step(
-                        agent, plan, step, sp + nextactions.HARDER_NOTE.format(
-                            status=res.status, summary=_brief(res.summary.strip() or "(no summary)", 400)),
-                        deps, as_worker, think=harder)
-                finish_step_span(span, res.status, res.summary)
-            step["status"] = res.status
-            step["summary"] = res.summary.strip()
-            step["details"] = nextactions._clip(res.details, nextactions.CLIP_RESULT)
-            step["finished_at"] = nextactions._now()
+            if len(batch) == 1:
+                results = [await self._work_step(agent, plan, batch[0], prompt, deps, as_worker)]
+            else:  # a TaskGroup: an error in one step stops the others, as Stop does
+                async with asyncio.TaskGroup() as tg:
+                    tasks = [tg.create_task(self._work_step(agent, plan, step, prompt, deps, as_worker))
+                             for step in batch]
+                results = [t.result() for t in tasks]
+            for step, res in zip(batch, results):
+                step["status"] = res.status
+                step["summary"] = res.summary.strip()
+                step["details"] = nextactions._clip(res.details, nextactions.CLIP_RESULT)
+                # Never clipped: the final reply and the delegator need them whole.
+                step["sources"] = nextactions.merge_sources(list(step.get("sources") or []),
+                                                            res.sources)
+                step["finished_at"] = nextactions._now()
             await self._save_plan(plan)
+            if not await self._after_wave(agent, plan, batch, results, deps):
+                break
+
+    async def _work_step(self, agent: AgentDef, plan: dict, step: dict, prompt: str,
+                         deps: RunDeps, as_worker: bool) -> WorkResult:
+        """One next action, with one harder try when it doesn't finish."""
+        sp = nextactions.step_prompt(plan, step, prompt)
+        with step_span(plan, step, sp) as span:
+            ctx = span.get_span_context()
+            if ctx.is_valid:  # tracing on: where to find this step in Phoenix
+                step["trace_id"] = format(ctx.trace_id, "032x")
+            res = await self._run_step(agent, plan, step, sp, deps, as_worker)
+            # A step that didn't finish gets one more try with more room to reason (the
+            # planning level) before the plan is changed around it: most steps are
+            # routine and run lighter, a hard one gets the reasoning it needs.
+            harder = nextactions.harder_retry_level(agent)
+            if res.status in ("failed", "partial") and harder and not step.get("harder"):
+                step["harder"] = harder
+                await self.save_message(
+                    deps.thread_id, Role.event,
+                    f"{agent.name}'s step {step['n']} ended {res.status}; trying it once more "
+                    f"with {harder} reasoning.", agent_id=agent.id, kind="step_harder",
+                    step=step["n"], level=harder)
+                await self._save_plan(plan)
+                res = await self._run_step(
+                    agent, plan, step, sp + nextactions.HARDER_NOTE.format(
+                        status=res.status, summary=_brief(res.summary.strip() or "(no summary)", 400)),
+                    deps, as_worker, think=harder)
+            finish_step_span(span, res.status, res.summary)
+        return res
+
+    async def _after_wave(self, agent: AgentDef, plan: dict, batch: list[dict],
+                          results: list[WorkResult], deps: RunDeps) -> bool:
+        """Replan around the wave's results, in step order. False: the plan stops here."""
+        for step, res in zip(batch, results):
             wants_change = "PLAN:" in f"{res.summary}\n{res.details}"
             if res.status == "done" and not wants_change:
                 continue
@@ -2707,20 +2800,37 @@ class Runtime:
                     plan["stopped_because"] = (f"step {step['n']} failed and the plan was already "
                                                f"revised {plan['revisions']} times")
                     nextactions.skip_remaining(plan)
-                    break
+                    return False
                 continue
             change = await self._revise_plan(agent, plan, step, deps)
             if "stop" in change:
                 plan["stopped_because"] = change["stop"]
                 plan["revisions"] += 1
                 nextactions.skip_remaining(plan)
-                break
+                return False
             if "steps" in change:
                 nextactions.replace_remaining(plan, change["steps"])
                 await self._save_plan(plan)
                 await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
                                           agent=agent.name, agent_id=agent.id, depth=deps.depth,
                                           steps=len(plan["steps"]))
+        return True
+
+    @staticmethod
+    def _with_plan_sources(out, plan: dict):
+        """A delegated task's final WorkResult with every source its steps reported. The
+        final run is asked to carry them, but a model writing a long result drops some (seen
+        2026-12-13: a delegate's brief came back without the URLs its steps had opened, and
+        its delegator sent the whole job back to be audited). The ones it gave come first."""
+        found = nextactions.plan_sources(plan)
+        if not found:
+            return out
+        output, rest = out
+        result = as_work_result(output)
+        merged = nextactions.merge_sources([x.model_dump() for x in result.sources], found)
+        result.sources = [Source(**{k: v for k, v in x.items() if k in Source.model_fields})
+                          for x in merged]
+        return result, rest
 
     async def _run_step(self, agent: AgentDef, plan: dict, step: dict, text: str, deps: RunDeps,
                         as_worker: bool, think: str | None = None) -> WorkResult:
@@ -2729,8 +2839,10 @@ class Runtime:
         tries = 0
         while True:
             try:
-                out, _ = await self.run_agent(agent, text, deps, history=None,
-                                              as_worker=as_worker, step=True, think=think)
+                # Its own RunDeps (the trace, notes and loaded tools still shared): steps
+                # may run side by side, and work they delegate is marked from_step.
+                out, _ = await self.run_agent(agent, text, dataclasses.replace(deps, in_step=True),
+                                              history=None, as_worker=as_worker, step=True, think=think)
                 return as_work_result(out)
             except asyncio.CancelledError:
                 raise  # Stop or shutdown: run_with_plan decides what that means for the plan
@@ -2795,11 +2907,16 @@ class Runtime:
         return "\n".join(lines)
 
     async def _draft_plan(self, agent: AgentDef, prompt: str, history: list | None,
-                          deps: RunDeps) -> dict | None:
+                          deps: RunDeps, *, nested: bool = False) -> dict | None:
+        """`nested`: a task delegated from inside another agent's next action, already one
+        step of a plan: it plans only when it has dependent stages (DIRECT_NESTED). An agent
+        set to Always still plans as it's set to."""
         mode = nextactions.mode_of(agent)
+        direct = (nextactions.DIRECT_ALWAYS if mode == "always"
+                  else nextactions.DIRECT_NESTED if nested else nextactions.DIRECT_AUTO)
         rules = nextactions.PLAN_RULES.format(
-            name=agent.name, max_steps=settings.plan_max_steps,
-            direct_rule=nextactions.DIRECT_ALWAYS if mode == "always" else nextactions.DIRECT_AUTO)
+            name=agent.name, max_steps=settings.plan_max_steps, direct_rule=direct,
+            parallel_rule=nextactions.PARALLEL_RULE if self._step_width(agent, deps) > 1 else "")
         text = nextactions.planner_prompt(prompt, about=self._about_for_planner(agent),
                                           recent=nextactions.conversation_brief(history))
         await self.broker.publish(deps.thread_id, "planning", agent=agent.name, agent_id=agent.id,
@@ -3656,7 +3773,8 @@ class Runtime:
                 chain=[*ctx.deps.chain, target.id], pool=target.pool,
                 meta={**({"attachments": [a.id for a in given]} if given else {}),
                       **({"cautious": True} if ctx.deps.cautious else {}),
-                      **({"huddle": True} if in_huddle else {})})
+                      **({"huddle": True} if in_huddle else {}),
+                      **({"from_step": True} if ctx.deps.in_step else {})})
             # Show the exchange in the conversation right away; it's updated in place as the
             # task starts and finishes. Created before queueing, so a fast worker can't win.
             msg = await rt.save_message(

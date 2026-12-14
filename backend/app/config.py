@@ -123,8 +123,14 @@ class Settings:
     # Off everywhere with AHQ_NEXT_ACTIONS=0 (each agent also has its own mode); the most
     # steps one plan may have, and how many times one request may be replanned.
     next_actions_enabled: bool = field(default_factory=lambda: _env("NEXT_ACTIONS", "1").lower() not in ("0", "false", "no"))
+    # Offer each model call only the tools the agent is likely to use; the rest load on demand
+    # (app/tool_offer.py). 0 offers every tool on every call, as before.
+    tools_on_demand: bool = field(default_factory=lambda: _env("TOOLS_ON_DEMAND", "1").lower() not in ("0", "false", "no"))
     plan_max_steps: int = field(default_factory=lambda: int(_env("PLAN_MAX_STEPS", "8")))
     plan_max_revisions: int = field(default_factory=lambda: int(_env("PLAN_MAX_REVISIONS", "3")))
+    # Most next actions of one request run side by side, when they don't depend on each other
+    # and the agent's model has that many slots (its own limit on the provider, else this).
+    plan_max_parallel: int = field(default_factory=lambda: int(_env("PLAN_MAX_PARALLEL", "4")))
     # Largest avatar upload accepted, in bytes.
     avatar_max_bytes: int = field(default_factory=lambda: int(_env("AVATAR_MAX_BYTES", str(3 * 1024 * 1024))))
     # Chat attachments: largest file, and most files on one message.

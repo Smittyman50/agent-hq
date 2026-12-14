@@ -133,6 +133,13 @@ Two tool-server settings help with any MCP server, yours or someone else's (Sett
 - **Shown** per tool: untick tools agents never need. Hidden tools aren't listed to the model at all, which matters for small local models; a *blocked* tool is still listed, it just can't run.
 - **Only reads**: every tool of the server counts as read-only, as if it carried `readOnlyHint`, so webhook-started work doesn't ask before using it. Only tick it for servers you know can't change anything, e.g. `gitea-mcp -r`.
 
+**Tools on demand.** On top of **Shown**, which is yours to set, each model request is offered only the tools the agent is likely to use, so a small local model doesn't re-read dozens of tool definitions it never calls. That applies to every agent and every tool, Agent HQ's own included:
+- **Offered up front:** the tools the agent called in its last 40 jobs (over the last 30 days), plus any tool its instructions name in backticks, since the rules tell it to call them (`delegate`, `look`, `ask_user_to_take_over`...). An agent with fewer than 5 jobs that used tools gets every tool, as before, until it has a history.
+- **On demand:** the rest are named in a `load_tools` tool, by exact name. A tool the agent loads stays offered for the rest of the job, every next action included, and counts as used from then on. An agent that calls a tool that isn't loaded gets it loaded for its next try.
+- **Housekeeping** (`propose_goal`, `propose_skill`, `suggest_knowledge`, `knowledge_targets`, `send_alert`, `remember`, `forget`, `confirm`) is on demand in next actions and delegated tasks unless the agent has used it before. In a chat turn it's always offered.
+
+Test runs (evals) offer everything. `AHQ_TOOLS_ON_DEMAND=0` offers every tool on every request, as before. It's measured: a browsing agent was sent 64 tool definitions (about 7,600 tokens) on each of 315 requests in one job, and called 20 of them.
+
 **Same tool name on two servers.** With **Prefix tool names** off, two of an agent's servers can serve a tool of the same name: every lab tools instance has `capabilities`, for one. The server listed first on the agent keeps the name, and the later one's copy is renamed `<server>_<tool>` (`lab_monitoring_capabilities`), with *(From lab-monitoring.)* at the start of its description. Calls still reach the server under its own name, so its approval rules apply as set.
 
 ## Tool approvals
