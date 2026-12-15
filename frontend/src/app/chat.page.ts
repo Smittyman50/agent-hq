@@ -499,7 +499,10 @@ function sourcesMd(list: unknown): string {
             </div>
           }
         }
-        <iframe [src]="desktopUrl()" title="Agent desktop"></iframe>
+        <!-- The viewer is on another port, so another site: it has to be given the clipboard and
+             fullscreen. The * is only ever that port, the one place the page's policy lets a frame go. -->
+        <iframe [src]="desktopUrl()" title="Agent desktop"
+          allow="clipboard-read *; clipboard-write *; fullscreen *; autoplay *"></iframe>
       </section>
     }
   </div>

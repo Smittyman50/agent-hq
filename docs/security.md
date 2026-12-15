@@ -74,6 +74,7 @@ What Agent HQ does with it:
 | Agents can't skip approvals by calling a tool server directly | the `tools` network, plus each server's bearer token ([Tool server tokens](tools.md#tool-server-tokens)) | `docker-compose.yml`, each server's `BearerToken` |
 | Desktop and workbench tool servers answer only Agent HQ | a bearer token per container, made by Agent HQ ([Their tool servers' token](desktops-and-workbenches.md#their-tool-servers-token)) | `workbench/workbench_mcp.py`, `desktop/tool_token.py`, `desktop/playwright_proxy.py` |
 | Desktop viewers open only through your sign-in | a password per desktop, which Caddy adds once Agent HQ has checked your session ([The viewer's password](desktops-and-workbenches.md#the-viewers-password)) | `backend/app/api/auth.py` (`verify`), `deploy/caddy/Caddyfile` |
+| A page from a desktop can't act in Agent HQ as you | viewers are served on a port of their own (`AHQ_VIEWER_PORT`, 8443), which makes them another site to your browser; Agent HQ refuses writes and WebSockets from any other origin | `deploy/caddy/Caddyfile`, `backend/app/auth.py` (`same_origin`) |
 | Your session cookie doesn't reach the desktops | Caddy takes it out of requests to a viewer | `deploy/caddy/Caddyfile` |
 | Package servers answer only Agent HQ | their own bearer token, checked by `mcp-proxy` | `mcp-runner/run.sh` |
 | Workbench and package server network access | the egress proxy's rules | `deploy/egress` |
@@ -86,9 +87,10 @@ Approvals are a client-side control: Agent HQ applies them, the tool servers don
 
 ## Known gaps
 
-- **A desktop's viewer page shares Agent HQ's address.** An agent controls what runs on its desktop, the viewer included. If something on a desktop replaced the viewer's page, its script would run as part of the Agent HQ site in your browser when you opened it, and could act as you while you're signed in. Your session cookie itself isn't passed to the desktop. Serving the viewers from an address of their own would close this. Until then, don't open the viewer of a desktop you think has been tampered with: **Recreate** it first, and remember that its data volume is kept.
+None known at the moment.
 
 ## Accepted trade-offs
 
 - **Recalled material sits in the agents' instructions,** fenced and labeled. Your own collections and memories are recalled there on purpose (it keeps them out of the saved conversation), so mark a collection as outside content if you don't fully trust what's in it.
 - **An agent can find its own workbench's or desktop's token.** It runs code in that container, and the token is one of the container's settings. The token opens only that same container, which the agent already controls.
+- **Desktop viewers share one address with each other.** They're kept apart from Agent HQ, on a port of their own, but not from one another. If something on a desktop replaced its viewer's page, that page could reach your other desktops' viewers while you had it open. It can't read Agent HQ or approve anything. It could still show you a fake sign-in form, so never type your Agent HQ password on the viewers' port: a viewer doesn't ask for it.

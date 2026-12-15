@@ -94,7 +94,7 @@ async def test_web_app_never_serves_files_outside_its_folder(tmp_path):
 async def test_security_headers_on_the_web_app_and_api(tmp_path, hq):
     """FS2: a Content-Security-Policy (no inline or outside script, no framing by other
     sites) on every response, as a backstop to the markdown sanitizer."""
-    from app.security_headers import CSP
+    from app.security_headers import CSP, policy
 
     static = tmp_path / "static"
     static.mkdir()
@@ -102,11 +102,16 @@ async def test_security_headers_on_the_web_app_and_api(tmp_path, hq):
     app = create_app(lifespan_=None, static_dir=static)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
         for r in (await c.get("/"), await c.get("/chat/x"), await c.get("/api/agents")):  # page, route, 401
-            assert r.headers["content-security-policy"] == CSP
+            assert r.headers["content-security-policy"] == policy("test")
             assert r.headers["x-frame-options"] == "SAMEORIGIN"
             assert r.headers["x-content-type-options"] == "nosniff"
     assert "script-src 'self';" in CSP and "frame-ancestors 'self'" in CSP and "unsafe-eval" not in CSP
-    assert (await hq.http.get("/api/agents")).headers["content-security-policy"] == CSP
+    assert (await hq.http.get("/api/agents")).headers["content-security-policy"] == policy("test")
+    # The one other thing a page may frame: this host's desktop viewers, on their own port.
+    for host in ("agent-hq.home.arpa", "agent-hq.home.arpa:443"):
+        assert "; frame-src 'self' https://agent-hq.home.arpa:8443; " in policy(host)
+    for odd in ("", "a b", "x; script-src *", "evil.example/"):
+        assert policy(odd) == CSP
 
 
 def test_the_web_app_build_has_no_inline_script():
@@ -274,9 +279,36 @@ async def test_verify_signs_you_in_to_a_desktops_viewer(hq, docker):
 
 def test_caddy_passes_the_viewers_sign_in_on_and_keeps_your_session():
     text = (Path(__file__).resolve().parents[2] / "deploy" / "caddy" / "Caddyfile").read_text()
-    block = text[text.index("handle @desktop"):text.index("# Everything else")]
+    ui, viewers = text.split("{$AHQ_SITE}:{$AHQ_VIEWER_PORT:8443} {")
+    block = viewers[viewers.index("handle @desktop"):viewers.index("# Nothing else")]
     assert "copy_headers X-Ahq-User Authorization" in block
     assert f"{auth.COOKIE}=" in block and "header_up Cookie" in block
+    # The chat page can show it in a frame; no other site can.
+    assert 'header_down Content-Security-Policy "frame-ancestors https://{$AHQ_SITE}"' in block
+    # Never served on the UI's own address, where a page from a desktop could act as you.
+    assert ":3000" not in ui and "redir @desktop https://{$AHQ_SITE}:{$AHQ_VIEWER_PORT:8443}{uri}" in ui
+
+
+def test_the_viewer_port_is_the_same_everywhere():
+    import yaml
+
+    caddy = yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text())["services"]["caddy"]
+    assert "${AHQ_VIEWER_PORT:-8443}:${AHQ_VIEWER_PORT:-8443}" in caddy["ports"]
+    assert caddy["environment"]["AHQ_VIEWER_PORT"] == "${AHQ_VIEWER_PORT:-8443}"
+
+
+async def test_a_page_on_the_viewer_port_cant_act_as_you(hq):
+    """It sends your cookie (cookies ignore ports), but it's another origin: writes and live
+    updates are refused, and nothing lets it read a reply. Opening a viewer there is fine."""
+    viewer = {"Origin": "https://hq.test:8443"}
+    async with _client(hq) as c:
+        await c.post("/api/auth/login", json={"username": "tester", "password": PW})
+        at_ui = {**viewer, "X-Forwarded-Host": "hq.test"}
+        assert (await c.post("/api/agents", json={}, headers=at_ui)).status_code == 403
+        r = await c.get("/api/agents", headers=at_ui)
+        assert "access-control-allow-origin" not in r.headers
+        at_viewer = {**viewer, "X-Forwarded-Host": "hq.test:8443"}
+        assert (await c.get("/api/auth/verify", headers=at_viewer)).status_code == 200
 
 
 async def test_websocket_needs_sign_in(hq):

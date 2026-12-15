@@ -115,9 +115,11 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
-    ports: ["80:80", "443:443"]
+    # 8443: the desktop viewers, apart from the UI (deploy/caddy/Caddyfile says why).
+    ports: ["80:80", "443:443", "${AHQ_VIEWER_PORT:-8443}:${AHQ_VIEWER_PORT:-8443}"]
     environment:
       AHQ_SITE: ${AHQ_SITE:-}
+      AHQ_VIEWER_PORT: ${AHQ_VIEWER_PORT:-8443}
       ACME_CA: ${ACME_CA:-}
       ACME_EMAIL: ${ACME_EMAIL:-admin@home.arpa}   # any address; step-ca sends no mail
     volumes:

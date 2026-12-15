@@ -85,7 +85,7 @@ Desktops and workbenches are **resources**: one container each, plus the tool se
 1. picks the next free name (`desktop-2`, `workbench-3`…);
 2. creates and starts the container through the Docker API (a desktop with 1 GB of shared memory; a workbench read-only, without capabilities, on the internal network behind the egress proxy, capped at 2 CPUs, 2 GB and 512 processes) with a named volume `ahq-<name>` for its data;
 3. registers its tool servers: a desktop's screen (`:8765`) and browser (`:8931`, Playwright, unprefixed), or a workbench's `:8770`;
-4. ticks them on the agents you chose, and sets a desktop's **Desktop viewer URL** to `/desktops/<name>/` (Caddy routes any `desktop-<number>`).
+4. ticks them on the agents you chose, and sets a desktop's **Desktop viewer URL** to `/desktops/<name>/` (Caddy routes any `desktop-<number>`, on [a port of its own](deployment.md)).
 
 **Dedicated or shared.**
 - **Dedicated:** one agent's own. Agent HQ refuses to give it to another agent, whether from the Resources page or by ticking it on the agent's page.
@@ -109,7 +109,7 @@ Each desktop and workbench has a bearer token of its own. Agent HQ makes it, giv
 A desktop's viewer (ports 3000 and 3001 in its container) asks for a password too, so another container can't watch or drive the desktop by connecting to it directly. You never type it: when you open a viewer, Caddy asks Agent HQ whether you're signed in, gets that desktop's password with the answer, and adds it to the request. Agent HQ makes the password from the desktop's token and sets it as `CUSTOM_USER` and `PASSWORD` when it creates the container.
 
 - **Updating:** Caddy has to reload its configuration before you recreate a desktop, or the viewer asks you for a password. [Auto-deploy](auto-deploy.md) reloads it for you. By hand: `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`.
-- **If you use a proxy of your own,** pass on the `Authorization` header from the answer of `/api/auth/verify`, and send the original path to it as `X-Forwarded-Uri`.
+- **If you use a proxy of your own,** serve the viewers on another port or name than Agent HQ, pass on the `Authorization` header from the answer of `/api/auth/verify`, and send the original path to it as `X-Forwarded-Uri`.
 
 ### Automatic recreate after a rebuild
 

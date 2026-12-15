@@ -163,6 +163,8 @@ class Settings:
     # been rebuilt (a deploy does that), as soon as none of their agents has work under way.
     # Kinds: a comma-separated list of workbench, package, lab, desktop (desktops are off by
     # default: recreating one closes its browser, and you may be in it).
+    # The port Caddy serves desktop viewers on (docker-compose.yml, deploy/caddy/Caddyfile).
+    viewer_port: int = field(default_factory=lambda: int(_env("VIEWER_PORT", "") or 8443))
     auto_recreate: bool = field(default_factory=lambda: _env("AUTO_RECREATE", "1").lower() not in ("0", "false", "no"))
     auto_recreate_kinds: str = field(default_factory=lambda: _env("AUTO_RECREATE_KINDS", "workbench,package,lab"))
     auto_recreate_interval: float = field(default_factory=lambda: float(_env("AUTO_RECREATE_INTERVAL", "60")))

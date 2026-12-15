@@ -7,7 +7,7 @@
 # Caddy gets the certificate, renews it before it expires (step-ca's default lifetime is
 # 24 hours), and redirects http:// to https://.
 
-{$AHQ_SITE} {
+(certificate) {
 	# Name the issuer here, on the site. Caddy treats internal names such as *.home.arpa
 	# as not eligible for public certificates and quietly uses its own built-in CA for
 	# them, ignoring a global acme_ca; an explicit issuer on the site overrides that.
@@ -18,12 +18,38 @@
 			email {$ACME_EMAIL}
 		}
 	}
+}
+
+{$AHQ_SITE} {
+	import certificate
 
 	encode zstd gzip
 
 	# Browsers that have been here once use HTTPS only, for a year (no includeSubDomains:
 	# other hosts under the same name may be plain HTTP). The app sets its own
 	# Content-Security-Policy and framing headers (backend/app/security_headers.py).
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Agent desktops have a port of their own (below), so old links and the UI's go there.
+	@desktop path_regexp ^/desktops/desktop-[0-9]+(/|$)
+	redir @desktop https://{$AHQ_SITE}:{$AHQ_VIEWER_PORT:8443}{uri} 307
+
+	# Everything else: the Agent HQ UI, API and live-update WebSockets.
+	handle {
+		reverse_proxy hq:8000 {
+			flush_interval -1
+		}
+	}
+}
+
+# The agent desktops' viewers. An agent controls what its desktop serves, so the viewers are
+# kept off the UI's own address: on another port they are another site to your browser, and a
+# page from a desktop can't read Agent HQ or act in it as you. Same name, so the same
+# certificate and sign-in, and no DNS entry to add. AHQ_VIEWER_PORT in .env changes the port.
+{$AHQ_SITE}:{$AHQ_VIEWER_PORT:8443} {
+	import certificate
+
+	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000"
 
 	# Agent desktops: /desktops/desktop-1/ -> the desktop-1 container, only for someone
@@ -46,13 +72,14 @@
 			flush_interval -1
 			# Your Agent HQ session stays here: an agent controls what runs on the desktop.
 			header_up Cookie "(^|;\s*)ahq_session=[^;]*" ""
+			# Only Agent HQ's own pages may show a viewer in a frame (the chat page does). The
+			# viewer itself says "only my own address", which would leave the chat's panel empty.
+			header_down Content-Security-Policy "frame-ancestors https://{$AHQ_SITE}"
 		}
 	}
 
-	# Everything else: the Agent HQ UI, API and live-update WebSockets.
+	# Nothing else lives here.
 	handle {
-		reverse_proxy hq:8000 {
-			flush_interval -1
-		}
+		redir https://{$AHQ_SITE}/ 307
 	}
 }

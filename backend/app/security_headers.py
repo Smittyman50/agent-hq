@@ -12,7 +12,8 @@ site, or framing the app:
 - styles from this site plus inline styles, which Angular's component styles and the
   sign-in QR code use
 - images from this site, data: and blob: URLs; fetches and WebSockets to this site only
-- frames: only this site (the agent desktop viewer is /desktops/…, served through Caddy)
+- frames: only this site, and the agent desktops' viewers, which Caddy serves on a port of
+  their own (AHQ_VIEWER_PORT): /desktops/… here redirects there
 - nobody else may frame the app (frame-ancestors, plus X-Frame-Options for old browsers)
 
 A response that sets its own policy keeps it: attachment downloads are sandboxed more
@@ -21,6 +22,10 @@ containers and never pass through here. HSTS is set by Caddy, since only it serv
 """
 
 from __future__ import annotations
+
+import re
+
+from .config import settings
 
 CSP = "; ".join((
     "default-src 'self'",
@@ -35,8 +40,18 @@ CSP = "; ".join((
     "form-action 'self'",
 ))
 
+_HOST = re.compile(r"^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:\d+)?$")
+
+
+def policy(host: str) -> str:
+    """The policy for a page on this host: its desktop viewers may be framed too."""
+    m = _HOST.match(host)
+    if m is None:  # never put an odd Host header into the policy
+        return CSP
+    return CSP.replace("frame-src 'self'", f"frame-src 'self' https://{m.group(1)}:{settings.viewer_port}")
+
+
 HEADERS: tuple[tuple[bytes, bytes], ...] = (
-    (b"content-security-policy", CSP.encode()),
     (b"x-frame-options", b"SAMEORIGIN"),
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"same-origin"),
@@ -44,7 +59,7 @@ HEADERS: tuple[tuple[bytes, bytes], ...] = (
 
 
 class SecurityHeaders:
-    """Pure ASGI: adds HEADERS to every HTTP response that doesn't already set them."""
+    """Pure ASGI: adds the policy and HEADERS to every HTTP response that doesn't already set them."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -56,7 +71,9 @@ class SecurityHeaders:
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 have = {k.lower() for k, _ in message.get("headers", [])}
-                extra = [(k, v) for k, v in HEADERS if k not in have]
+                host = next((v for k, v in scope.get("headers") or () if k == b"host"), b"").decode("latin-1")
+                extra = [(k, v) for k, v in ((b"content-security-policy", policy(host).encode()), *HEADERS)
+                         if k not in have]
                 if extra:
                     message = {**message, "headers": [*message.get("headers", []), *extra]}
             await send(message)
