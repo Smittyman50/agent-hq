@@ -138,6 +138,36 @@ async def test_go_and_rust_caches_are_shared_by_every_chat(wb, monkeypatch):
         assert r["stdout"].split() == [*want, str(wb.WORK / "chats" / chat)]
 
 
+async def test_go_builds_its_temporary_programs_where_they_can_run(wb, monkeypatch):
+    # 2026-12-15: /tmp is noexec on a workbench, so go test failed with "fork/exec
+    # /tmp/go-build.../galactica.test: permission denied" until the agent worked around it.
+    monkeypatch.setattr(wb, "_chat", lambda: "c1")
+    r = await wb.run_shell("echo $GOTMPDIR; test -d $GOTMPDIR && echo made")
+    assert r["stdout"].split() == [str(wb.WORK / ".cache" / "go-tmp"), "made"]
+
+
+def test_the_venv_starts_with_pytest_from_the_image(wb, monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(wb.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    monkeypatch.setattr(wb, "WHEELS", tmp_path / "none")
+    wb.ensure_venv()
+    assert not ran  # not the workbench image: nothing to install from
+    monkeypatch.setattr(wb, "WHEELS", tmp_path)
+    wb.ensure_venv()
+    assert len(ran) == 1 and "--no-index" in ran[0] and ran[0][-1] == "pytest"
+
+    def fails(argv, **kw):
+        raise wb.subprocess.CalledProcessError(1, argv)
+    monkeypatch.setattr(wb.subprocess, "run", fails)
+    wb.ensure_venv()  # the workbench still starts
+    there = wb.VENV / "bin" / "pytest"
+    there.touch()
+    try:
+        wb.ensure_venv()  # already there (the agent's own): left alone, so nothing fails
+    finally:
+        there.unlink()
+
+
 async def test_add_dependency_checks_its_arguments(wb, monkeypatch):
     monkeypatch.setattr(wb, "_chat", lambda: "deps")
     with pytest.raises(ValueError, match="rust or go"):

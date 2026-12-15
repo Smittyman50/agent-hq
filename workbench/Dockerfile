@@ -16,14 +16,19 @@ FROM python:3.13-slim
 # them to render with, and command-line tools (rsvg-convert for SVG to PDF/PNG, the
 # poppler utilities to inspect, split and rasterise PDFs). The Python packages themselves
 # are installed by the agent with pip_install, into /work/.venv.
+# Everyday tools agents reach for: zip and unzip to package files, file to identify them,
+# ps and pkill (procps) to find and stop the servers they start.
+# Tk for tkinter, and a virtual display (xvfb-run) to open and test desktop windows in.
 # build-essential also gives Rust its linker (cc) and Go its C compiler for cgo.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential git curl jq ca-certificates nodejs \
       libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgdk-pixbuf-2.0-0 \
       shared-mime-info fontconfig fonts-dejavu-core fonts-liberation \
       librsvg2-bin poppler-utils chromium-headless-shell \
+      zip unzip file procps libtk8.6 xvfb xauth \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "fastmcp>=2" \
+ && pip download --no-cache-dir -d /opt/workbench/wheels pytest \
  && useradd --create-home --uid 1000 agent \
  && mkdir -p /work && chown agent:agent /work
 

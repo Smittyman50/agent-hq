@@ -22,7 +22,9 @@ import json
 import keyword
 import os
 import re
+import shutil
 import signal
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -32,7 +34,9 @@ from fastmcp import FastMCP
 WORK = Path(os.environ.get("WORKBENCH_DIR", "/work")).resolve()
 VENV = WORK / ".venv"
 SCRIPTS = WORK / "scripts"
+WHEELS = Path(os.environ.get("WORKBENCH_WHEELS", "/opt/workbench/wheels"))  # packages every venv starts with
 CACHE = WORK / ".cache"   # Cargo's crates and Go's modules and build cache, shared by every chat
+GO_TMP = CACHE / "go-tmp"
 MAX_OUTPUT = int(os.environ.get("WORKBENCH_MAX_OUTPUT", "20000"))
 DEFAULT_TIMEOUT = int(os.environ.get("WORKBENCH_TIMEOUT", "120"))
 MAX_TIMEOUT = int(os.environ.get("WORKBENCH_MAX_TIMEOUT", "1800"))
@@ -56,8 +60,13 @@ mcp = FastMCP("workbench", instructions=(
     "same place in every tool, so a project made elsewhere under /work (as in an older chat) is "
     "still reachable by its absolute path. "
     "Write code to files, run it, and read the output. The venv is on PATH, so python, pip, "
-    "pytest and anything you pip_install run by name. Packages you install "
-    "with pip_install stay installed. Save scripts you'll want again with save_script. "
+    "pytest (already installed) and anything you pip_install run by name. Packages you install "
+    "with pip_install stay installed. zip, unzip, file, jq, ps and pkill are installed "
+    "(pkill -f also matches the shell it runs in, which stops your own command: give it a "
+    "run_shell call of its own and write the pattern like pkill -f '[u]vicorn'). Programs can't "
+    "be run from /tmp: keep anything you execute in your workspace. Tkinter works; there is no "
+    "screen, so run a desktop program with xvfb-run -a python app.py to test it. Save scripts "
+    "you'll want again with save_script. "
     "node is installed to check JavaScript (node --check file.js) and run it; there is no npm "
     "registry access. The workspace isn't a git repository: run git init and commit a baseline "
     "first if you want git diff. Each response you send costs a model request, so make "
@@ -142,7 +151,12 @@ def _env() -> dict[str, str]:
     # download every crate and module again in each one. Like the venv, the caches are
     # shared across chats, under /work (the image's root filesystem is read-only).
     env.update(CARGO_HOME=str(CACHE / "cargo"), GOPATH=str(CACHE / "go"),
-               GOMODCACHE=str(CACHE / "go" / "pkg" / "mod"), GOCACHE=str(CACHE / "go-build"))
+               GOMODCACHE=str(CACHE / "go" / "pkg" / "mod"), GOCACHE=str(CACHE / "go-build"),
+               GOTMPDIR=str(GO_TMP))
+    # go test and go run build a program and run it from there. By default that's /tmp, which
+    # is mounted noexec ("fork/exec /tmp/go-build…: permission denied", seen 2026-12-15).
+    # Go doesn't make the folder itself.
+    GO_TMP.mkdir(parents=True, exist_ok=True)
     return env
 
 
@@ -954,9 +968,19 @@ def ensure_venv() -> None:
         import venv
 
         venv.EnvBuilder(with_pip=True, system_site_packages=False).create(VENV)
+    # pytest comes with the image, as wheels, so a new or older venv gets it without the
+    # network. Never upgrades one the agent installed, and never stops the workbench.
+    if WHEELS.is_dir() and not (VENV / "bin" / "pytest").exists():
+        try:
+            subprocess.run([str(VENV / "bin" / "python"), "-m", "pip", "install", "--no-index", "--no-cache-dir", "--quiet",
+                            "--disable-pip-version-check", "--find-links", str(WHEELS), "pytest"],
+                           check=True, timeout=120)
+        except (subprocess.SubprocessError, OSError) as e:
+            print(f"couldn't install pytest into the venv: {e}", flush=True)
 
 
 if __name__ == "__main__":
     WORK.mkdir(parents=True, exist_ok=True)
     ensure_venv()
+    shutil.rmtree(GO_TMP, ignore_errors=True)  # what builds killed by a timeout left behind
     mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("WORKBENCH_PORT", "8770")))
