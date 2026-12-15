@@ -80,6 +80,8 @@ async def lifespan(app: FastAPI):
         from . import webhooks as webhooks_mod
 
         webhooks_mod.seal_existing()
+        # Desktops and workbenches made before their tool servers had tokens get one.
+        _resources.sync_tokens()
         background.append(asyncio.create_task(webhooks_api.cleanup_loop()))
         # Jobs whose queue entry was lost (a crash mid-enqueue, Valkey losing writes) go back
         # on the queue, so a schedule or goal isn't stuck behind them for ever.

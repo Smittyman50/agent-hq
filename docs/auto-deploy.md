@@ -26,7 +26,8 @@ server that hosts Agent HQ and redeploys it with `deploy/autodeploy/deploy.sh`:
    `pg_dump` first, into `~/agent-hq-backups` (the newest 10 are kept). SQLite databases are
    backed up by Agent HQ itself before it migrates.
 4. **Start.** `docker compose up -d`. Agent HQ migrates the schema on startup, as usual.
-5. **Check.** Waits for `/api/health`, then checks that no service exited. If something
+5. **Check.** Waits for `/api/health`, reloads Caddy if `deploy/caddy/Caddyfile` changed, then
+   checks that no service exited. If something
    fails after the start, the log says how to go back to the previous commit.
 6. **Embedder.** If the [local embedder](memory-and-knowledge.md#local-embeddings) is
    deployed, checks that it still embeds properly (`AHQ_DEPLOY_EMBEDDER_WAIT`, 300 seconds by

@@ -148,7 +148,7 @@ frontend/src/app/    app shell (sidebar of conversations), chat, and the Setting
                      evals, profile, tools, events, notifications, system, security), the Requests inbox (tool
                      approvals, goals, skill proposals, profile updates, sub-agent requests), the
                      Board and the Scheduler; icons from Lucide (ISC)
-desktop/             webtop image: Chromium + Playwright MCP (:8931) + desktop MCP (:8765)
+desktop/             webtop image: Chromium + Playwright MCP (behind a token check on :8931) + desktop MCP (:8765)
 webreader/           text-only web tools as an MCP server (:8800): feeds, readable pages, SearXNG search
 labtools/            lab tools image: integrations composed per instance (:8820; docs/labtools.md)
 docs/                security.md (networks and trust boundaries), labtools.md, lab-alerts.md (senders -> webhooks), schema-migrations.md, auto-deploy.md,

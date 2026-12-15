@@ -242,6 +242,10 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         </div>
 
         <fieldset><legend>Container</legend>
+          @if (r.managed && r.token_current === false) {
+            <p class="error">Its container was made before it checked who is calling, so other containers that can
+              reach it could use its tools{{ r.kind === 'desktop' ? ' and its viewer' : '' }}. <b>Recreate</b> it (below) to fix that; its files are kept.</p>
+          }
           <p class="hint inline-hint">
             @if (r.managed) { Agent HQ runs <code>{{ r.container || 'no container yet' }}</code>. <b>Recreate</b> makes a new
               container from the current image (after <code>docker compose --profile images build</code>)@if (r.kind === 'lab') {;

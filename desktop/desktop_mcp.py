@@ -31,6 +31,8 @@ from fastmcp import FastMCP
 from fastmcp.utilities.types import Image
 from PIL import ImageGrab
 
+from tool_token import take_token, token_middleware
+
 DISPLAY = os.environ.get("DISPLAY", ":1")
 MAX_WIDTH = int(os.environ.get("SCREENSHOT_MAX_WIDTH", "1280"))
 
@@ -185,4 +187,5 @@ def ahq_list_files(folder: str = "", limit: int = 30) -> str:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("DESKTOP_MCP_PORT", "8765")))
+    mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("DESKTOP_MCP_PORT", "8765")),
+            middleware=token_middleware(take_token()))

@@ -28,6 +28,8 @@
 
 	# Agent desktops: /desktops/desktop-1/ -> the desktop-1 container, only for someone
 	# signed in to Agent HQ. Each desktop sets SUBFOLDER=/desktops/<its name>/ to match.
+	# The viewer has a password of its own, so other containers can't open it directly; Agent HQ
+	# answers the sign-in check with it (Authorization) and it's passed on here.
 	@desktop_bare path_regexp ^/desktops/desktop-[0-9]+$
 	redir @desktop_bare {path}/ 308
 
@@ -35,13 +37,15 @@
 	handle @desktop {
 		forward_auth hq:8000 {
 			uri /api/auth/verify
-			copy_headers X-Ahq-User
+			copy_headers X-Ahq-User Authorization
 			# Ask about the sign-in only; never pass the desktop's WebSocket upgrade along.
 			header_up -Upgrade
 			header_up -Connection
 		}
 		reverse_proxy {re.desktop.1}:3000 {
 			flush_interval -1
+			# Your Agent HQ session stays here: an agent controls what runs on the desktop.
+			header_up Cookie "(^|;\s*)ahq_session=[^;]*" ""
 		}
 	}
 

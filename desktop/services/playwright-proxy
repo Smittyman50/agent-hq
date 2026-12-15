@@ -1,0 +1,4 @@
+#!/usr/bin/with-contenv bash
+# s6 service: the token check on :8931, in front of Playwright MCP on 127.0.0.1:8932.
+export HOME=/config
+exec s6-setuidgid abc /opt/desktop/venv/bin/python /opt/desktop/playwright_proxy.py

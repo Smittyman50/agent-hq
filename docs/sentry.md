@@ -170,7 +170,8 @@ environment:
   SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
 ```
 
-Package servers (`mcp-runner`) check their token in mcp-proxy and don't report refused calls.
+Package servers (`mcp-runner`) check their token in mcp-proxy and don't report refused calls. Desktops and
+workbenches log them in the container instead ([why](desktops-and-workbenches.md#their-tool-servers-token)).
 
 **When Agent HQ's database account can't create roles** (a managed Postgres, say), Start says
 so. Run `deploy/sentry/roles.sql` once as the database's owner with a password of your choice:

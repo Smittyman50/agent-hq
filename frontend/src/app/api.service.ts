@@ -320,6 +320,7 @@ export interface Resource {
   in_use_by: { agent: string; thread_id: string } | null;  // shared desktop's lease
   egress_rules: string[];      // workbench: what it may reach besides the defaults
   proxy_current: boolean | null;  // workbench: its container signs in to the egress proxy
+  token_current: boolean | null;  // desktop, workbench: its tool servers check Agent HQ's token
   package: PackageInfo | null;    // package server: what it runs
   lab: LabInfo | null;            // lab tools instance: what it serves, with what
 }

@@ -91,11 +91,12 @@ async def _view(s: Session, res: Resource, request: Request | None = None) -> di
             lease = None
     from .. import lab
 
-    return {**res.model_dump(exclude={"egress_token", "package", "lab"}),
+    return {**res.model_dump(exclude={"egress_token", "mcp_token", "package", "lab"}),
             "package": package_view(res),
             "lab": lab.view(res),
             "egress_rules": list(res.egress_rules or []),
             "proxy_current": rs.proxy_current(res),
+            "token_current": rs.token_current(res),
             "viewer_url": rs.viewer_url(res),
             "servers": [{"id": t.id, "name": t.name, "url": t.url, "desktop": t.desktop}
                         for t in rs.servers_of(s, res.id)],
@@ -167,6 +168,7 @@ async def create_resource(body: ResourceIn, request: Request, s: Session = Depen
     s.add(res)
     s.flush()
     rs.make_servers(s, res)
+    rs.sync_token(s, res)
     rs.assign(s, res, body.agent_ids)
     if d.enabled:
         try:
@@ -247,6 +249,8 @@ async def _container_action(res_id: str, action: str, request: Request, s: Sessi
                 from .. import lab
 
                 lab.prepare_take_over(s, res)  # a token of its own, in its tool server's header
+            elif rs.sync_token(s, res, taking_over=True):
+                s.commit()
             await rs.take_over(res, d)
         else:
             if action != "recreate" and not res.container:
@@ -261,6 +265,8 @@ async def _container_action(res_id: str, action: str, request: Request, s: Sessi
             elif action == "restart":
                 await d.restart(res.container)
             elif action == "recreate":
+                if rs.sync_token(s, res):
+                    s.commit()
                 await rs.recreate(res, d)
         await rs.refresh(res, d)
     except rs.DockerError as e:

@@ -1,5 +1,5 @@
 """Text-only web browsing: an agent drives a real Chromium through Playwright MCP attached
-over CDP (as in the desktop container), reading the page as an accessibility snapshot.
+over CDP, behind the token check (both as in the desktop container), reading the page as an accessibility snapshot.
 Skipped when Chrome/Chromium or npx is not available."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -19,6 +20,9 @@ from pydantic_ai import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo
 
 from .conftest import SCRIPTS, _last_prompt, _tool_returns
+
+DESK_DIR = Path(__file__).resolve().parents[2] / "desktop"
+TOKEN = "browser-test-token"
 
 PAGE = """<html><head><title>Zabbix (stand-in)</title></head><body>
 <h1>Problems</h1><table><tr><th>Host</th><th>Problem</th></tr>
@@ -54,7 +58,7 @@ def browser_mcp():
         pytest.skip("Chrome/Chromium or npx not installed")
     tmp = Path(tempfile.mkdtemp(prefix="ahq-web-"))
     (tmp / "index.html").write_text(PAGE)
-    web_port, cdp_port, mcp_port = _port(), _port(), _port()
+    web_port, cdp_port, mcp_port, proxy_port = _port(), _port(), _port(), _port()
     procs = [
         subprocess.Popen(["python3", "-m", "http.server", str(web_port)], cwd=tmp,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
@@ -73,7 +77,11 @@ def browser_mcp():
         for p in procs:
             p.terminate()
         pytest.skip("Playwright MCP did not start (offline?)")
-    yield {"mcp": f"http://127.0.0.1:{mcp_port}/mcp", "site": f"http://127.0.0.1:{web_port}/"}
+    procs.append(subprocess.Popen([sys.executable, str(DESK_DIR / "playwright_proxy.py")], env={
+        **os.environ, "PLAYWRIGHT_UPSTREAM": f"http://127.0.0.1:{mcp_port}", "AGENT_HQ_TOOL_TOKEN": TOKEN,
+        "PLAYWRIGHT_PROXY_PORT": str(proxy_port)}))
+    assert _wait(f"http://127.0.0.1:{proxy_port}/mcp", 20)
+    yield {"mcp": f"http://127.0.0.1:{proxy_port}/mcp", "site": f"http://127.0.0.1:{web_port}/"}
     for p in procs:
         p.terminate()
     shutil.rmtree(tmp, ignore_errors=True)
@@ -106,7 +114,7 @@ async def test_text_only_browsing_through_playwright_mcp(hq, browser_mcp):
     await hq.start_worker()
     srv = (await hq.http.post("/api/tool-servers", json={
         "name": "browser", "transport": "http", "url": browser_mcp["mcp"],
-        "prefix_tools": False, "desktop": True})).json()
+        "prefix_tools": False, "desktop": True, "headers": {"Authorization": f"Bearer {TOKEN}"}})).json()
     probe = (await hq.http.get(f"/api/tool-servers/{srv['id']}/tools")).json()
     assert {"browser_navigate", "browser_snapshot", "browser_click"} <= {t["name"] for t in probe}
     a = await hq.agent(name="Web", model="fake:web-user", tool_server_ids=[srv["id"]])

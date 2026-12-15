@@ -56,7 +56,7 @@ class FakeDocker:
             net = body["HostConfig"]["NetworkMode"]
             self.containers[name] = {"Id": name, "Image": self.ids.get(body["Image"]),
                                      "Names": ["/" + name], "State": {"Status": "created"},
-                                     "Config": {"Image": body["Image"]}, "body": body,
+                                     "Config": {"Image": body["Image"], "Env": list(body["Env"])}, "body": body,
                                      "Labels": body["Labels"], "NetworkSettings": {"Networks": {net: {}}},
                                      "Mounts": [{"Type": x["Type"], "Name": x["Source"] if x["Type"] == "volume" else None,
                                                  "Source": x["Source"], "Destination": x["Target"], "RW": True}

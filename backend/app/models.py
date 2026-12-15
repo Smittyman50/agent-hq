@@ -288,6 +288,9 @@ class Resource(SQLModel, table=True):
     # and the token it signs in to the proxy with.
     egress_rules: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     egress_token: str = ""
+    # Desktop and workbench: the bearer token its tool servers ask for, so only Agent HQ can
+    # call them (app/resources.py, sync_token). Encrypted at rest.
+    mcp_token: str | None = Field(default=None, sa_column=Column(SealedStr))
     # Package server only (from the MCP server catalog): what it runs and with what.
     # {"registry": "npm"|"pypi", "identifier", "version", "args": [...], "env": {name: value
     # (encrypted)}, "token": bearer token (encrypted), "catalog_name", "catalog_version"}

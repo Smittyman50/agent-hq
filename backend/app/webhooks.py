@@ -151,7 +151,7 @@ def _seal_columns(s) -> int:
     from sqlalchemy import JSON, String, select as sa_select, type_coerce
     from sqlalchemy.orm.attributes import flag_modified
 
-    from .models import KnowledgeSource, ModelProvider
+    from .models import KnowledgeSource, ModelProvider, Resource
     from .sealing import is_sealed_json
 
     def raw(col, kind):  # the value as stored, without unsealing it
@@ -177,6 +177,13 @@ def _seal_columns(s) -> int:
             src = s.get(KnowledgeSource, sid)
             flag_modified(src, "token")
             s.add(src)
+            n += 1
+    t = Resource.__table__
+    for rid, tok in s.connection().execute(sa_select(t.c.id, raw(t.c.mcp_token, String()))).all():
+        if tok and not tok.startswith(SEALED):
+            res = s.get(Resource, rid)
+            flag_modified(res, "mcp_token")
+            s.add(res)
             n += 1
     return n
 

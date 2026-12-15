@@ -9,6 +9,10 @@ npm or PyPI package. It runs in a container of its own (mcp-runner/), locked dow
 networked like a workbench, and serves the package over HTTP with a bearer token of its
 own, so nothing else on the workbench network can call it.
 
+The tool servers on a desktop or workbench ask for a bearer token of their own too (TOKEN_ENV,
+see sync_token), so another desktop, workbench or package server that can reach the container
+can't call them and get around your approvals.
+
 A resource is one container (an agent desktop, or a workbench) plus the tool servers it
 serves. Agent HQ creates the container through the Docker API (the docker-proxy service
 in docker-compose.yml), registers its tool servers, and ticks them on the agents you give
@@ -29,7 +33,9 @@ existing tool servers, and compose keeps running the container until you take it
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -62,6 +68,10 @@ DESKTOP_MCP_PORT = 8765
 BROWSER_MCP_PORT = 8931
 WORKBENCH_MCP_PORT = 8770
 PACKAGE_MCP_PORT = 8790
+# Where a desktop or workbench container finds the token its tool servers ask for.
+TOKEN_ENV = "AGENT_HQ_TOOL_TOKEN"
+VIEWER_USER = "agent-hq"  # a desktop viewer's sign-in, filled in by Caddy
+VIEWER_RE = re.compile(r"^/desktops/(desktop-\d+)/")
 # What a package server may reach besides the defaults (PyPI), to download itself.
 PACKAGE_EGRESS = {"npm": ["registry.npmjs.org:443"], "pypi": []}
 
@@ -323,7 +333,7 @@ def spec(res: Resource, image: str, mounts: list[dict] | None = None) -> dict:
         return {
             "Image": image,
             "Env": ["PUID=1000", "PGID=1000", f"TZ={settings.timezone}",
-                    f"SUBFOLDER=/desktops/{res.name}/"],
+                    f"SUBFOLDER=/desktops/{res.name}/", *token_env(res)],
             "Labels": _labels(res),
             "HostConfig": {"ShmSize": 1 << 30, "RestartPolicy": restart, "Mounts": mounts,
                            "NetworkMode": net},
@@ -350,7 +360,35 @@ def spec(res: Resource, image: str, mounts: list[dict] | None = None) -> dict:
                         f"MCP_RUNNER_TOKEN={unseal(pkg.get('token') or '')}", *package_env(pkg)]
         body["Cmd"] = package_command(pkg)
         body["HostConfig"].update({"NanoCpus": 1_000_000_000, "Memory": 1024 ** 3, "PidsLimit": 256})
+    body["Env"] += token_env(res)
     return body
+
+
+def token_env(res: Resource) -> list[str]:
+    """The settings that give a desktop's or workbench's tool servers their token, and a
+    desktop's viewer its password (webtop asks for it on ports 3000 and 3001 when it's set)."""
+    if res.kind not in KINDS or not res.mcp_token:
+        return []
+    out = [f"{TOKEN_ENV}={res.mcp_token}"]
+    if res.kind == "desktop":
+        out += [f"CUSTOM_USER={VIEWER_USER}", f"PASSWORD={viewer_password(res)}"]
+    return out
+
+
+def viewer_password(res: Resource) -> str:
+    """A desktop viewer's password: made from its token, but not the token itself."""
+    return hmac.new((res.mcp_token or "").encode(), b"desktop viewer", hashlib.sha256).hexdigest()
+
+
+def viewer_authorization(s: Session, uri: str) -> str | None:
+    """The Authorization header that opens the desktop viewer at this address, for Caddy to
+    add once you're signed in (api/auth.py, verify). None for anything else, and for a desktop
+    you run yourself."""
+    m = VIEWER_RE.match(uri or "")
+    res = s.exec(select(Resource).where(Resource.name == m.group(1))).first() if m else None
+    if res is None or res.kind != "desktop" or not res.managed or not res.mcp_token:
+        return None
+    return "Basic " + base64.b64encode(f"{VIEWER_USER}:{viewer_password(res)}".encode()).decode()
 
 
 def proxy_url(res: Resource) -> str:
@@ -367,6 +405,20 @@ _proxy_current: dict[str, bool] = {}
 
 def proxy_current(res: Resource) -> bool | None:
     return _proxy_current.get(res.id) if res.kind in EGRESS_KINDS else None
+
+
+# Whether each desktop's and workbench's container has its current tool server token (and a
+# desktop's, its viewer password). One made before them checks nothing, until it is recreated.
+_token_current: dict[str, bool] = {}
+
+
+def token_current(res: Resource) -> bool | None:
+    return _token_current.get(res.id) if res.kind in KINDS else None
+
+
+def _has_token(res: Resource, info: dict) -> bool:
+    env = (info.get("Config") or {}).get("Env") or []
+    return bool(res.mcp_token) and set(token_env(res)) <= set(env)
 
 
 def _mounts_from(info: dict) -> list[dict]:
@@ -410,6 +462,8 @@ async def refresh(res: Resource, d: Docker | None = None) -> Resource:
         if info is not None and res.kind in EGRESS_KINDS:
             env = (info.get("Config") or {}).get("Env") or []
             _proxy_current[res.id] = bool(res.egress_token) and f"HTTPS_PROXY={proxy_url(res)}" in env
+        if info is not None and res.kind in KINDS:
+            _token_current[res.id] = _has_token(res, info)
         if res.status != "error":
             res.error = None
     except DockerError as e:
@@ -437,6 +491,7 @@ async def provision(res: Resource, d: Docker | None = None, *, mounts: list[dict
     await d.start(name)
     res.status, res.error = "running", None
     _proxy_current[res.id] = True
+    _token_current[res.id] = bool(res.mcp_token)
     return res
 
 
@@ -454,8 +509,8 @@ async def recreate(res: Resource, d: Docker | None = None) -> Resource:
 #
 # A deploy rebuilds the workbench (desktop, package server) images, but a running container
 # keeps the image it was made from. Agent HQ checks every minute (AHQ_AUTO_RECREATE_INTERVAL)
-# for managed, running resources whose container is older than their image, and recreates
-# each one when none of its agents has a job queued or running: the same as the Recreate
+# for managed, running resources whose container is older than their image (or lacks its tool
+# server token), and recreates each one when none of its agents has a job queued or running: the same as the Recreate
 # button, so files and installed packages are kept. A run that starts meanwhile waits for it
 # (wait_while_updating) instead of failing to connect.
 
@@ -478,11 +533,14 @@ def auto_kinds() -> set[str]:
 
 
 async def outdated(res: Resource, d: Docker) -> bool:
-    """True when the resource's container runs an older image than its image tag has now."""
+    """True when the resource's container runs an older image than its image tag has now, or
+    doesn't have the token its tool servers should ask for."""
     if not res.container:
         return False
     info = await d.inspect(res.container)
     current = await d.image_id(_image_for(res))
+    if info and current and res.kind in KINDS and res.mcp_token and not _has_token(res, info):
+        return True
     return bool(info and current and info.get("Image") and info["Image"] != current)
 
 
@@ -646,6 +704,46 @@ def make_servers(s: Session, res: Resource) -> list[ToolServer]:
             raise HTTPException(409, f"a tool server named {t.name} already exists")
         s.add(t)
     return rows
+
+
+def sync_token(s: Session, res: Resource, *, taking_over: bool = False) -> bool:
+    """Make sure a desktop or workbench Agent HQ runs has a tool server token, and that its tool
+    servers send it. True when something changed. Save it before making the container: the
+    container gets the token as it is created (token_env), and checks every call from then on.
+    A container made before this ignores the header, so it is safe to send early."""
+    from .webhooks import SecretUnavailable, seal, unseal
+
+    if res.kind not in KINDS or not (res.managed or taking_over):
+        return False
+    changed = False
+    if not res.mcp_token:
+        res.mcp_token = secrets.token_urlsafe(32)
+        s.add(res)
+        changed = True
+    want = f"Bearer {res.mcp_token}"
+    for srv in servers_of(s, res.id):
+        mine = {k: v for k, v in (srv.headers or {}).items() if k.lower() == "authorization"}
+        try:
+            ok = [unseal(v) for v in mine.values()] == [want]
+        except SecretUnavailable:  # sealed with another AHQ_SECRET_KEY
+            ok = False
+        if not ok:
+            srv.headers = {**{k: v for k, v in (srv.headers or {}).items() if k not in mine},
+                           "Authorization": seal(want)}
+            s.add(srv)
+            changed = True
+    return changed
+
+
+def sync_tokens() -> int:
+    """At startup: give every desktop and workbench made before tokens one."""
+    from . import db
+
+    with db.session() as s:
+        n = sum(sync_token(s, res) for res in s.exec(select(Resource)).all())
+        if n:
+            s.commit()
+    return n
 
 
 def _host(srv: ToolServer) -> str:

@@ -17,7 +17,8 @@
 #   3. asks the new image which schema revisions are pending; if there are any and the
 #      database is Postgres, takes a pg_dump first (SQLite is backed up by Agent HQ itself)
 #   4. starts the new version (docker compose up -d); Agent HQ migrates on startup
-#   5. waits for /api/health and checks that no service exited
+#   5. waits for /api/health, reloads Caddy if its Caddyfile changed, and checks that no
+#      service exited
 #   6. if the local embedder is deployed (Settings -> Memory), checks that it still embeds
 #
 # Settings (environment variables; all optional when run from the checkout):
@@ -225,6 +226,15 @@ until curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; do
   sleep 3
 done
 echo "healthy"
+
+# Caddy reads its Caddyfile only when it starts or is told to, and `up -d` leaves it running.
+if [ "$FORCE" = 1 ] || ! git diff --quiet "$before" "$after" -- deploy/caddy/Caddyfile; then
+  if [ -n "$(docker compose ps -q --status running caddy 2>/dev/null)" ]; then
+    log "Reloading Caddy with its new configuration"
+    docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile \
+      || die "Agent HQ is up, but Caddy refused its new configuration (above) and kept the old one. Desktop viewers may not open until it's fixed."
+  fi
+fi
 
 # Workers and tool servers start alongside; give them a moment, then look for any that
 # stopped (an older worker refusing a newer schema exits, for example).

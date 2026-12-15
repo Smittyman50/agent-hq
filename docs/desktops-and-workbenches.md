@@ -95,9 +95,25 @@ On an agent's page, **Workspaces** lists its possible desktops and workbenches, 
 
 **Running them.** The resource's page has **Start**, **Stop**, **Restart**, **Recreate** (a new container from the current image, same data, e.g. after `docker compose --profile images build`) and **Delete**. Delete takes it from its agents and removes its tool servers and container. Its data volume goes only if you say so. Otherwise a new desktop with the same name picks it up again.
 
+### Their tool servers' token
+
+Each desktop and workbench has a bearer token of its own. Agent HQ makes it, gives it to the container when it creates it (`AGENT_HQ_TOOL_TOKEN`), and sends it with every call; there's nothing to set. The tool servers refuse any call without it (401), so code in one container can't call another's tools and get around your approvals. On a desktop that covers the screen server (`:8765`) and the browser (`:8931`): Playwright MCP has no token check, so it listens only inside the desktop, behind a small proxy that does (`desktop/playwright_proxy.py`).
+
+- **Desktops and workbenches made before this** check nothing until they're recreated on the new image. Workbenches move by themselves once idle (see below). **Recreate each desktop yourself**; until you do, its page says so. Data is kept either way.
+- **The token stays the same** when a container is recreated, is stored encrypted, and can't be lost by editing the tool server.
+- **Containers you run yourself** in docker compose check nothing unless you set `AGENT_HQ_TOOL_TOKEN` on them and add the matching `Authorization: Bearer <token>` header to their tool servers. **Take over** does it for you.
+- **Refused calls** are in the container's log (`docker logs ahq-desktop-1`). They aren't reported to the [sentry](sentry.md): its report folder is shared, and an agent's own container shouldn't be able to write there.
+
+### The viewer's password
+
+A desktop's viewer (ports 3000 and 3001 in its container) asks for a password too, so another container can't watch or drive the desktop by connecting to it directly. You never type it: when you open a viewer, Caddy asks Agent HQ whether you're signed in, gets that desktop's password with the answer, and adds it to the request. Agent HQ makes the password from the desktop's token and sets it as `CUSTOM_USER` and `PASSWORD` when it creates the container.
+
+- **Updating:** Caddy has to reload its configuration before you recreate a desktop, or the viewer asks you for a password. [Auto-deploy](auto-deploy.md) reloads it for you. By hand: `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+- **If you use a proxy of your own,** pass on the `Authorization` header from the answer of `/api/auth/verify`, and send the original path to it as `X-Forwarded-Uri`.
+
 ### Automatic recreate after a rebuild
 
-A running container keeps the image it was made from, so rebuilding the images (`docker compose --profile images build`, which [auto-deploy](auto-deploy.md) runs when `workbench/`, `desktop/`, `mcp-runner/` or `labtools/` change) doesn't change what's running by itself. Agent HQ closes that gap: every minute it compares each running workbench, package server and lab tools instance with its image, and recreates the ones on an older image, the same as the **Recreate** button, so files, installed packages and saved scripts stay.
+A running container keeps the image it was made from, so rebuilding the images (`docker compose --profile images build`, which [auto-deploy](auto-deploy.md) runs when `workbench/`, `desktop/`, `mcp-runner/` or `labtools/` change) doesn't change what's running by itself. Agent HQ closes that gap: every minute it compares each running workbench, package server and lab tools instance with its image, and recreates the ones on an older image (or without their tool server token), the same as the **Recreate** button, so files, installed packages and saved scripts stay.
 - **Only when idle.** It waits until no agent that has the resource (sub-agents included) has a job queued or running. A turn waiting on your approval is still running, so it waits for that too.
 - **No half-made connections.** While a container is being replaced, it's flagged in Valkey, and a turn that starts then waits for the new container instead of failing to connect.
 - **Left alone:** stopped containers (you stopped them), ones docker compose runs (take them over first), and desktops, because recreating a desktop closes its browser and you may be using it. Add them with `AHQ_AUTO_RECREATE_KINDS=workbench,package,desktop`.

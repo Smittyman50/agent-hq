@@ -13,6 +13,8 @@ from app.api.auth import PUBLIC
 from app.main import create_app
 from app.models import ApiToken, AuthEvent, AuthSession, User
 
+from .test_resources import docker  # noqa: F401  (the fake Docker's fixture)
+
 PW = "correct horse battery"
 
 
@@ -240,6 +242,41 @@ async def test_verify_for_the_https_proxy(hq):
         assert (await c.get("/api/auth/verify")).status_code == 200
         # Another site opening your desktop (e.g. its WebSocket) with your cookie is refused.
         assert (await c.get("/api/auth/verify", headers={"Origin": "https://evil.example"})).status_code == 403
+
+
+async def test_verify_signs_you_in_to_a_desktops_viewer(hq, docker):
+    import base64
+
+    made = [(await hq.http.post("/api/resources", json={"kind": k})).json() for k in ("desktop", "desktop", "workbench")]
+    passwords = []
+    for res in made[:2]:
+        env = dict(e.split("=", 1) for e in docker.containers[f"ahq-{res['name']}"]["body"]["Env"])
+        want = "Basic " + base64.b64encode(f"{env['CUSTOM_USER']}:{env['PASSWORD']}".encode()).decode()
+        uri = {"X-Forwarded-Uri": f"/desktops/{res['name']}/api/ws?x=1"}
+        r = await hq.http.get("/api/auth/verify", headers=uri)
+        assert r.status_code == 200 and r.headers["authorization"] == want
+        # Only once you're signed in, and never to another site.
+        r = await hq.anon.get("/api/auth/verify", headers=uri)
+        assert r.status_code == 401 and "authorization" not in r.headers
+        async with _client(hq) as c:
+            await c.post("/api/auth/login", json={"username": "tester", "password": PW})
+            r = await c.get("/api/auth/verify", headers={**uri, "Origin": "https://evil.example"})
+            assert r.status_code == 403 and "authorization" not in r.headers
+        assert env["PASSWORD"] != env["AGENT_HQ_TOOL_TOKEN"]
+        passwords.append(env["PASSWORD"])
+    assert len(set(passwords)) == 2
+    env = docker.containers["ahq-workbench-1"]["body"]["Env"]
+    assert not any(e.startswith("PASSWORD=") for e in env)  # no viewer, no password
+    for uri in ("/", "/desktops/workbench-1/", "/desktops/desktop-9/", "/desktops/desktop-1", "/x/desktops/desktop-1/"):
+        r = await hq.http.get("/api/auth/verify", headers={"X-Forwarded-Uri": uri})
+        assert r.status_code == 200 and "authorization" not in r.headers, uri
+
+
+def test_caddy_passes_the_viewers_sign_in_on_and_keeps_your_session():
+    text = (Path(__file__).resolve().parents[2] / "deploy" / "caddy" / "Caddyfile").read_text()
+    block = text[text.index("handle @desktop"):text.index("# Everything else")]
+    assert "copy_headers X-Ahq-User Authorization" in block
+    assert f"{auth.COOKIE}=" in block and "header_up Cookie" in block
 
 
 async def test_websocket_needs_sign_in(hq):

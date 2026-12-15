@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlmodel import select
 
-from .. import audit, auth, db
+from .. import audit, auth, db, resources
 from ..config import settings
 from ..models import ApiToken, AuthEvent, AuthSession, User
 
@@ -209,14 +209,20 @@ def logout(request: Request, response: Response):
 
 @router.get("/verify")
 def verify(request: Request) -> Response:
-    """For the HTTPS proxy's forward_auth: 200 if signed in (the desktop viewers use this)."""
+    """For the HTTPS proxy's forward_auth: 200 if signed in (the desktop viewers use this).
+    For a desktop's viewer the answer carries the viewer's own sign-in, which Caddy adds to the
+    request, so the viewer can refuse everyone who doesn't come through here."""
     h = {k.lower(): v for k, v in request.headers.items()}
     who = identify(h)
     if who is None:
         return Response(status_code=401)
     if who[1] == "session" and not auth.same_origin(h, settings.cors_origins):
         return Response(status_code=403)  # another site trying to use your desktop session
-    return Response(status_code=200, headers={"X-Ahq-User": who[0].username})
+    headers = {"X-Ahq-User": who[0].username, "Cache-Control": "no-store"}
+    with db.session() as s:
+        if opens := resources.viewer_authorization(s, h.get("x-forwarded-uri", "")):
+            headers["Authorization"] = opens
+    return Response(status_code=200, headers=headers)
 
 
 # --------------------------------------------------------------------------- account

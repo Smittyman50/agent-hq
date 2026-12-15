@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import approvals
+from .. import approvals, resources
 from ..webhooks import seal
 from ..db import get_session
-from ..models import AgentDef, ToolServer, Transport
+from ..models import AgentDef, Resource, ToolServer, Transport
 from ..runtime import mcp_toolset
 
 router = APIRouter(prefix="/api/tool-servers", tags=["tools"])
@@ -120,6 +120,9 @@ def update_server(server_id: str, body: ToolServerIn, s: Session = Depends(get_s
     if body.shown_tools is not None:
         t.shown_tools = _shown(body.shown_tools)
     s.add(t)
+    if t.resource_id and (res := s.get(Resource, t.resource_id)):
+        s.flush()
+        resources.sync_token(s, res)  # a desktop's or workbench's token header stays as it is
     s.commit()
     s.refresh(t)
     _wake_tokens()

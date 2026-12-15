@@ -1,7 +1,7 @@
 #!/usr/bin/with-contenv bash
-# s6 service: Playwright MCP on :8931, attached to the desktop's Chromium over CDP.
+# s6 service: Playwright MCP on 127.0.0.1:8932, attached to the desktop's Chromium over CDP.
 # If Chromium is running but its debugging port never answers (it can hang while
-# starting), waiting forever would leave :8931 silently closed. After CDP_WAIT seconds,
+# starting), waiting forever would leave the browser's tools unavailable. After CDP_WAIT seconds,
 # say so, end the stuck Chromium (the agent-browser service starts a fresh one) and exit,
 # so s6 runs this script again.
 CDP_WAIT=${CDP_WAIT:-60}
@@ -23,7 +23,9 @@ mkdir -p /tmp/playwright-mcp /config/Uploads && chown abc:abc /tmp/playwright-mc
 # Started in /config, so browser_file_upload / browser_drop can use files under it (Playwright
 # MCP only reads files inside its working folder): Agent HQ puts attachments in /config/Uploads.
 cd /config
+# Inside this desktop only: it has no token check, so callers come through playwright-proxy.
+unset AGENT_HQ_TOOL_TOKEN
 exec s6-setuidgid abc playwright-mcp \
   --cdp-endpoint http://127.0.0.1:9222 \
-  --host 0.0.0.0 --port 8931 --allowed-hosts '*' \
+  --host 127.0.0.1 --port 8932 \
   --output-dir /tmp/playwright-mcp --codegen none

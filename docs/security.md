@@ -72,17 +72,23 @@ What Agent HQ does with it:
 | Sign-in for the UI and API | the auth middleware on `/api` and `/ws`, Caddy for desktop viewers | `backend/app/api/auth.py`, `deploy/caddy/Caddyfile` |
 | Tool approvals (Allow / Ask / Block) | Agent HQ, when the worker calls a tool | `backend/app/approvals.py` |
 | Agents can't skip approvals by calling a tool server directly | the `tools` network, plus each server's bearer token ([Tool server tokens](tools.md#tool-server-tokens)) | `docker-compose.yml`, each server's `BearerToken` |
+| Desktop and workbench tool servers answer only Agent HQ | a bearer token per container, made by Agent HQ ([Their tool servers' token](desktops-and-workbenches.md#their-tool-servers-token)) | `workbench/workbench_mcp.py`, `desktop/tool_token.py`, `desktop/playwright_proxy.py` |
+| Desktop viewers open only through your sign-in | a password per desktop, which Caddy adds once Agent HQ has checked your session ([The viewer's password](desktops-and-workbenches.md#the-viewers-password)) | `backend/app/api/auth.py` (`verify`), `deploy/caddy/Caddyfile` |
+| Your session cookie doesn't reach the desktops | Caddy takes it out of requests to a viewer | `deploy/caddy/Caddyfile` |
 | Package servers answer only Agent HQ | their own bearer token, checked by `mcp-proxy` | `mcp-runner/run.sh` |
 | Workbench and package server network access | the egress proxy's rules | `deploy/egress` |
 | Only `hq` can use Docker | the internal `docker-api` network | `docker-compose.yml` |
 | Agent replies can't run script in your session | the markdown sanitizer (DOMPurify), backed by a Content-Security-Policy on every response: no inline or outside script, no framing by other sites | `frontend/src/app/markdown.ts`, `backend/app/security_headers.py` |
 | Browsers only use HTTPS for the UI | HSTS from Caddy | `deploy/caddy/Caddyfile` |
-| Secrets at rest | `AHQ_SECRET_KEY` sealing (webhook secrets, channel tokens, tool server headers, provider API keys, plan sign-ins, knowledge source credentials) | `backend/app/webhooks.py`, `backend/app/sealing.py` |
+| Secrets at rest | `AHQ_SECRET_KEY` sealing (webhook secrets, channel tokens, tool server headers, desktop and workbench tokens, provider API keys, plan sign-ins, knowledge source credentials) | `backend/app/webhooks.py`, `backend/app/sealing.py` |
 
 Approvals are a client-side control: Agent HQ applies them, the tool servers don't. A path that lets an agent's own code reach a tool server directly gets around them, which is why the network and the tokens matter.
 
 ## Known gaps
 
-These are open, from the code audit of 2026-11-25:
-- **Desktop and workbench tool servers have no token.** A desktop's MCP server (port 8765) can be reached from `default`, so from other desktops and from workbenches with Internet and LAN access. A workbench's MCP server (port 8770) can be reached from the `workbench` network, so from other workbenches and package servers.
-- **Recalled material still sits in the agents' instructions,** fenced and labeled. Your own collections and memories are recalled there on purpose (it keeps them out of the saved conversation), so mark a collection as outside content if you don't fully trust what's in it.
+- **A desktop's viewer page shares Agent HQ's address.** An agent controls what runs on its desktop, the viewer included. If something on a desktop replaced the viewer's page, its script would run as part of the Agent HQ site in your browser when you opened it, and could act as you while you're signed in. Your session cookie itself isn't passed to the desktop. Serving the viewers from an address of their own would close this. Until then, don't open the viewer of a desktop you think has been tampered with: **Recreate** it first, and remember that its data volume is kept.
+
+## Accepted trade-offs
+
+- **Recalled material sits in the agents' instructions,** fenced and labeled. Your own collections and memories are recalled there on purpose (it keeps them out of the saved conversation), so mark a collection as outside content if you don't fully trust what's in it.
+- **An agent can find its own workbench's or desktop's token.** It runs code in that container, and the token is one of the container's settings. The token opens only that same container, which the agent already controls.
