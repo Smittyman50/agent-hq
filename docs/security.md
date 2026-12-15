@@ -84,13 +84,3 @@ What Agent HQ does with it:
 | Secrets at rest | `AHQ_SECRET_KEY` sealing (webhook secrets, channel tokens, tool server headers, desktop and workbench tokens, provider API keys, plan sign-ins, knowledge source credentials) | `backend/app/webhooks.py`, `backend/app/sealing.py` |
 
 Approvals are a client-side control: Agent HQ applies them, the tool servers don't. A path that lets an agent's own code reach a tool server directly gets around them, which is why the network and the tokens matter.
-
-## Known gaps
-
-None known at the moment.
-
-## Accepted trade-offs
-
-- **Recalled material sits in the agents' instructions,** fenced and labeled. Your own collections and memories are recalled there on purpose (it keeps them out of the saved conversation), so mark a collection as outside content if you don't fully trust what's in it.
-- **An agent can find its own workbench's or desktop's token.** It runs code in that container, and the token is one of the container's settings. The token opens only that same container, which the agent already controls.
-- **Desktop viewers share one address with each other.** They're kept apart from Agent HQ, on a port of their own, but not from one another. If something on a desktop replaced its viewer's page, that page could reach your other desktops' viewers while you had it open. It can't read Agent HQ or approve anything. It could still show you a fake sign-in form, so never type your Agent HQ password on the viewers' port: a viewer doesn't ask for it.
