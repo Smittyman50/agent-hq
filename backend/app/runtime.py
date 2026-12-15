@@ -381,6 +381,10 @@ def desktop_servers(agent: AgentDef) -> list[ToolServer]:
     return [srv for srv in agent_tool_servers(agent) if srv.desktop]
 
 
+def has_desktop(agent: AgentDef) -> bool:
+    return bool(desktop_servers(agent))
+
+
 class ToolServerUnreachable(RuntimeError):
     """An agent's tool server could not be reached when a run started."""
 
@@ -2094,7 +2098,8 @@ class Runtime:
             return
         try:
             try:
-                result, _ = await self.run_with_plan(assignee, job.task, deps, as_worker=True, job=job)
+                prompt = job.task + await self._earlier_pads(job, assignee)
+                result, _ = await self.run_with_plan(assignee, prompt, deps, as_worker=True, job=job)
             finally:
                 save_trace(job.id, deps.trace)
             result = as_work_result(result)
@@ -2769,13 +2774,17 @@ class Runtime:
                 f"{agent.name} picked up its next actions where it left off, {where}.",
                 agent_id=agent.id, kind="next_actions_resumed", job_id=job.id, depth=deps.depth)
         else:
-            if not nextactions.wants_plan(agent, job, prompt, replay=deps.replay):
+            nested = bool(job and (job.meta or {}).get("from_step"))
+            # Already a step of someone's plan, for an agent whose steps would share one browser
+            # and run in turn anyway: planning only adds requests. Seen 2026-12-15: a browsing
+            # agent still split "check these three pages" into a step per page.
+            one_run = nested and nextactions.mode_of(agent) != "always" and has_desktop(agent)
+            if one_run or not nextactions.wants_plan(agent, job, prompt, replay=deps.replay):
                 deps.heard.extend(taken)
                 return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker)
             try:
                 asked = f"{prompt}\n\n{steering.note(taken)}" if taken else prompt
-                draft = await self._draft_plan(agent, asked, history, deps,
-                                               nested=bool(job and (job.meta or {}).get("from_step")))
+                draft = await self._draft_plan(agent, asked, history, deps, nested=nested)
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # planning is an optimisation: never fail the request over it
@@ -3911,6 +3920,36 @@ class Runtime:
         return (f"{name} kept {info['count']} notes while working (sources included). Read them "
                 f"with read_notes(job_id=\"{job_id}\") if you need the evidence behind the "
                 f"result; they're kept about {hours:g} hours.")
+
+    async def _earlier_pads(self, job: Job, assignee: AgentDef, limit: int = 3) -> str:
+        """For a task: the assignee's earlier tasks in this conversation whose scratch pads
+        are still there, so "the source already in your notes" can be found. Every job has a
+        pad of its own, so a follow-up starts with an empty one; seen 2026-12-15, a follow-up
+        asked for a source from the agent's notes, it found its new pad empty and gave up."""
+        if (job.meta or {}).get("goal_action"):
+            return ""  # the goal's board carries what earlier actions found
+        since = _now() - timedelta(hours=settings.pad_ttl_hours)
+        try:
+            with db.session() as s:
+                earlier = s.exec(select(Job).where(
+                    Job.origin_thread_id == job.origin_thread_id, Job.assignee_agent_id == assignee.id,
+                    Job.kind == JobKind.task, Job.id != job.id, Job.created_at >= since)
+                    .order_by(Job.created_at.desc()).limit(limit * 3)).all()
+            rows = []
+            for e in earlier:
+                info = await scratchpad.info(self.broker.r, e.id)
+                if info and info.get("count"):
+                    rows.append(f"- read_notes(job_id=\"{e.id}\"): {info['count']} notes from "
+                                f"\"{_first_sentence(e.task, 120)}\"")
+                if len(rows) >= limit:
+                    break
+        except Exception as e:  # a pointer is a convenience: never fail the task over it
+            log.warning("earlier scratch pads for %s: %s", job.id, e)
+            return ""
+        if not rows:
+            return ""
+        return (nextactions.EARLIER_PADS_MARK + " are still on their scratch pads. When this "
+                "task refers to work you already did, read them first:\n" + "\n".join(rows) + "]")
 
     async def _pad_done(self, job_id: str) -> None:
         try:

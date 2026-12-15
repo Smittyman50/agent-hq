@@ -421,10 +421,17 @@ def step_prompt(plan: dict, step: dict, request: str) -> str:
             f"Your step now: {step['n']}. {step['title']}\n{step.get('details') or ''}".rstrip() + again)
 
 
+# Where a delegated task's pointer to its agent's earlier scratch pads starts (Runtime.
+# _earlier_pads): recall never matches on it, as talk of notes would match notes-themed memories.
+EARLIER_PADS_MARK = "\n\n[Your notes from earlier tasks in this conversation"
+
+
 def recall_text(prompt: str) -> str:
     """What memory, the library and skills are matched against: the request itself, not the
     plan and the step results wrapped around it. For a step, the request and that step's own
-    task; for the final reply, the user's message. Anything else is returned as it is."""
+    task; for the final reply, the user's message. Anything else is returned as it is, less
+    any pointer to earlier scratch pads (EARLIER_PADS_MARK)."""
+    prompt = prompt.split(EARLIER_PADS_MARK, 1)[0]
     if prompt.startswith(STEP_HEAD):
         req = prompt.split("\nRequest: ", 1)[-1].split("\n\nThe user's message:", 1)[0]
         task = prompt.rsplit("\nYour step now: ", 1)[-1].split("\n\n[This step was started", 1)[0]

@@ -99,6 +99,7 @@ Long research runs used to lose their early findings. As tool results piled up t
 - **`note(text)`** writes one finding as soon as the agent has it, with its source: title, date, link, or the command and host it came from. Agents are told to note anything they'll need later, because older tool results get shortened.
 - **`read_notes(offset)`** reads the pad back, numbered, a page at a time. When the agent has finished gathering, it reads its notes and writes its answer from them.
 - **Delegators can read a delegate's notes.** The delegate's result says how many notes it kept, and `read_notes(job_id="…")` gives the delegator the evidence behind a short summary. This also works when the result comes back later as a report. Any agent in the same conversation can read a pad, but not one from another conversation.
+- **A follow-up finds the earlier notes.** Every job starts with a pad of its own, so when an agent gets another task in the same conversation, the task tells it which of its earlier pads are still there (up to three, with `read_notes(job_id="…")` and the task each came from). A request for "the source already in your notes" then works. Recall never matches on this pointer.
 - **On the delegation card,** the pad fills live as the delegate works, and stays readable afterwards until it expires. **Keep as file** saves it as a Markdown file on the card.
 - **A cut-off reply no longer takes the work with it.** The notes stay on the pad, and the retry tells the agent to write its answer again from them.
 

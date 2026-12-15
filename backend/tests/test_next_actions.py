@@ -150,8 +150,24 @@ async def parallel_planner(messages: list[ModelMessage], info: AgentInfo) -> Mod
 parallel_planner.plans = True
 
 
+def note_taker(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """A delegate that keeps one note per task and records the task it was given."""
+    first = _first_prompt(messages)
+    if _instructions(messages).startswith("You plan next actions for"):
+        return ModelResponse(parts=[TextPart("DIRECT")])
+    returns = [p for m in messages if isinstance(m, ModelRequest) for p in m.parts if p.part_kind == "tool-return"]
+    if not returns:
+        SEEN.setdefault("tasks", []).append(first)
+        return ModelResponse(parts=[ToolCallPart("note", {"text": "Dragos, Dec 9 2026, https://example.com/dragos"})])
+    return _result(info, "done", "Noted it")
+
+
+note_taker.plans = True
+
+
 SCRIPTS.update({
     "planner-parallel": parallel_planner,
+    "note-taker": note_taker,
     "planner-delegator": delegating_planner,
     "planner": planner_script(),
     "planner-fails": planner_script(fail_step=2, revise="1. Fix the parser | rewrite parser.py\n2. Test the game | run it"),
@@ -898,3 +914,46 @@ def test_after_is_read_whatever_the_rest_of_the_line_looks_like():
     assert steps[0]["title"] == "Oil settlement search"
     assert steps[0]["details"] == "find Brent and WTI settlements. Output: readings and URLs."
     assert steps[2]["details"] == "compare the readings" and "n" not in steps[0]
+
+
+
+# --------------------------------------------------------------------------- earlier notes, desktops
+
+def test_recall_skips_the_pointer_to_earlier_notes():
+    task = "Find the Dragos source." + nextactions.EARLIER_PADS_MARK + " are still on their scratch pads.]"
+    assert nextactions.recall_text(task) == "Find the Dragos source."
+
+
+async def test_a_follow_up_task_is_told_where_its_earlier_notes_are(hq, planning_on):
+    await hq.start_worker(concurrency=4)
+    scout = await hq.agent(name="Noter", model="fake:note-taker", description="keeps notes")
+    boss = await hq.agent(name="Chief", model="fake:boss", delegates=[scout["id"]])
+    t = await hq.thread(boss["id"])
+    await hq.say(t["id"], "find the Dragos report")
+    await hq.wait_agent_replies(t["id"], 1)
+    first = next(j for j in hq.jobs() if j.kind.value == "task")
+    assert nextactions.EARLIER_PADS_MARK not in SEEN["tasks"][0]
+    await hq.say(t["id"], "now give me the source already in your notes")
+    await hq.wait_agent_replies(t["id"], 2)
+    follow_up = SEEN["tasks"][1]
+    assert nextactions.EARLIER_PADS_MARK in follow_up
+    assert f'read_notes(job_id="{first.id}"): 1 notes from' in follow_up
+    other = await hq.thread(boss["id"])  # another conversation: not its notes to point at
+    await hq.say(other["id"], "find the Dragos report")
+    await hq.wait_agent_replies(other["id"], 1)
+    assert nextactions.EARLIER_PADS_MARK not in SEEN["tasks"][2]
+
+
+async def test_a_desktop_agent_works_a_task_from_a_step_in_one_run(hq, planning_on, monkeypatch):
+    from app import runtime as rt_mod
+    monkeypatch.setattr(rt_mod, "has_desktop", lambda agent: agent.name == "Browser")
+    await hq.start_worker(concurrency=4)
+    browser = await hq.agent(name="Browser", model="fake:planner", description="browses")
+    lead = await hq.agent(name="Lead3", model="fake:planner-delegator", delegates=[browser["id"]])
+    t = await hq.thread(lead["id"])
+    await hq.say(t["id"], "check the dates on the three pages for me")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["All checked."]
+    task = next(j for j in hq.jobs() if j.kind.value == "task")
+    assert task.meta.get("from_step") is True
+    assert len(SEEN["plan_rules"]) == 1  # only the lead planned; the browser's task ran as one run
+    assert task.plan is None
