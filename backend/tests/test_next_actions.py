@@ -840,3 +840,19 @@ def test_planners_and_delegators_know_who_can_make_files(hq, monkeypatch):
     about = hq.runtime._about_for_planner(lead)
     assert "Duke has no workbench: it can't make files" in about
     assert "Hi-Tech (writes code; has a workbench: can make files)" in about
+
+
+def test_after_is_read_whatever_the_rest_of_the_line_looks_like():
+    # Seen 2026-12-15: a planner wrote a dash where the first pipe goes, and steps it marked
+    # independent ran in turn because their after: ending was taken for the details.
+    plan = nextactions.parse("""BRIEF: Research the economic impact.
+1. Oil settlement search — find Brent and WTI settlements. Output: readings and URLs. | after: none
+2. US retail gasoline — find the EIA and AAA readings. | after: none
+3. Compare | compare the readings
+   | after: 1, 2
+4. Write it up | the brief | after: 3""")
+    steps = plan["steps"]
+    assert [s.get("after") for s in steps] == [[], [], [1, 2], [3]]
+    assert steps[0]["title"] == "Oil settlement search"
+    assert steps[0]["details"] == "find Brent and WTI settlements. Output: readings and URLs."
+    assert steps[2]["details"] == "compare the readings" and "n" not in steps[0]

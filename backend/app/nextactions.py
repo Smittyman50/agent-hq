@@ -226,9 +226,16 @@ def _steps(text: str, max_steps: int) -> list[dict]:
         m = _STEP.match(line)
         if not m:
             if out and line.strip() and not line.strip().upper().startswith("BRIEF:"):
+                rest, after = _after(line.strip(), out[-1]["n"])
+                if after is not None and not rest:  # "| after: 1, 2" on a line of its own
+                    out[-1]["after"] = after
+                    continue
                 out[-1]["details"] = (out[-1]["details"] + " " + line.strip()).strip()
             continue
-        body = m.group(2).strip()
+        # The after: ending first, from the whole line: a planner that writes "Title — what to
+        # do | after: none" (one pipe, a dash for the first) would otherwise have it taken for
+        # the details and lost, and steps it marked independent ran in turn (2026-12-15).
+        body, after = _after(m.group(2).strip(), len(out) + 1)
         title, _, details = body.partition("|")
         if not details:
             for sep in (" — ", " -- ", ": "):
@@ -240,11 +247,12 @@ def _steps(text: str, max_steps: int) -> list[dict]:
             details = (title + " " + details).strip()
             title = title[:87].rsplit(" ", 1)[0] + "…"
         if title:
-            details, after = _after(details.strip(), len(out) + 1)
-            step = {"title": title, "details": details.strip()}
+            step = {"title": title, "details": details.strip(), "n": len(out) + 1}
             if after is not None:
                 step["after"] = after
             out.append(step)
+    for step in out:
+        step.pop("n", None)
     return out[:max_steps]
 
 
