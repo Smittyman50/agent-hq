@@ -185,6 +185,9 @@ class AgentDef(SQLModel, table=True):
     # Next actions (app/nextactions.py): auto (a big request is broken into steps worked
     # one at a time; quick ones run as before), always (plan all but chit-chat), off.
     next_actions: str = "auto"
+    # A task delegated from inside another agent's next action: decide (its planner decides,
+    # told the task is already a step of a plan) or one_run (always worked as one run).
+    from_plan: str = "decide"
     # Set on sub-agents themselves: temporary agents created by another agent for one task.
     # They are hidden from agent lists, can't delegate or spawn, and retire when done.
     is_subagent: bool = Field(default=False, index=True)

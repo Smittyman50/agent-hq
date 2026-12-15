@@ -381,10 +381,6 @@ def desktop_servers(agent: AgentDef) -> list[ToolServer]:
     return [srv for srv in agent_tool_servers(agent) if srv.desktop]
 
 
-def has_desktop(agent: AgentDef) -> bool:
-    return bool(desktop_servers(agent))
-
-
 class ToolServerUnreachable(RuntimeError):
     """An agent's tool server could not be reached when a run started."""
 
@@ -2775,10 +2771,12 @@ class Runtime:
                 agent_id=agent.id, kind="next_actions_resumed", job_id=job.id, depth=deps.depth)
         else:
             nested = bool(job and (job.meta or {}).get("from_step"))
-            # Already a step of someone's plan, for an agent whose steps would share one browser
-            # and run in turn anyway: planning only adds requests. Seen 2026-12-15: a browsing
-            # agent still split "check these three pages" into a step per page.
-            one_run = nested and nextactions.mode_of(agent) != "always" and has_desktop(agent)
+            # Already a step of someone's plan, for an agent you set to work those as one run
+            # (Settings → Agents): its planner isn't asked. Yours to set per agent, not
+            # assumed from its tools: seen 2026-12-15, a browsing agent still split "check
+            # these three pages" into a step per page, but another agent with a desktop may
+            # well need to plan what it's handed.
+            one_run = nested and getattr(agent, "from_plan", "decide") == "one_run"
             if one_run or not nextactions.wants_plan(agent, job, prompt, replay=deps.replay):
                 deps.heard.extend(taken)
                 return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker)

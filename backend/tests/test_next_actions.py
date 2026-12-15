@@ -944,11 +944,10 @@ async def test_a_follow_up_task_is_told_where_its_earlier_notes_are(hq, planning
     assert nextactions.EARLIER_PADS_MARK not in SEEN["tasks"][2]
 
 
-async def test_a_desktop_agent_works_a_task_from_a_step_in_one_run(hq, planning_on, monkeypatch):
-    from app import runtime as rt_mod
-    monkeypatch.setattr(rt_mod, "has_desktop", lambda agent: agent.name == "Browser")
+async def test_an_agent_set_to_one_run_works_a_task_from_a_plan_in_one_run(hq, planning_on):
     await hq.start_worker(concurrency=4)
-    browser = await hq.agent(name="Browser", model="fake:planner", description="browses")
+    browser = await hq.agent(name="Browser", model="fake:planner", description="browses",
+                             from_plan="one_run")
     lead = await hq.agent(name="Lead3", model="fake:planner-delegator", delegates=[browser["id"]])
     t = await hq.thread(lead["id"])
     await hq.say(t["id"], "check the dates on the three pages for me")
@@ -957,3 +956,12 @@ async def test_a_desktop_agent_works_a_task_from_a_step_in_one_run(hq, planning_
     assert task.meta.get("from_step") is True
     assert len(SEEN["plan_rules"]) == 1  # only the lead planned; the browser's task ran as one run
     assert task.plan is None
+    got = (await hq.http.get(f"/api/agents/{browser['id']}")).json()
+    assert got["from_plan"] == "one_run"
+
+
+async def test_from_plan_is_checked(hq):
+    r = await hq.http.post("/api/agents", json={"name": "Odd", "model": "fake:echo", "from_plan": "sometimes"})
+    assert r.status_code == 422 and "from_plan" in r.text
+    a = await hq.agent(name="Default", model="fake:echo")
+    assert a["from_plan"] == "decide"

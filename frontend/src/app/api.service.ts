@@ -48,11 +48,13 @@ export interface AgentDef {
   goal_wip?: number;       // standing goals it works on at once; 0 = it takes no goals
   goal_team_size?: number; // parallel next actions per goal: itself + its agents and sub-agents (needs delegates or sub-agents)
   next_actions?: NextActionsMode;  // break big requests into steps worked one at a time
+  from_plan?: FromPlanMode;        // a task from inside another agent's plan: decide, or always one run
   is_subagent?: boolean;
 }
 
 export type LearningMode = 'off' | 'propose' | 'auto';
 export type NextActionsMode = 'auto' | 'always' | 'off';
+export type FromPlanMode = 'decide' | 'one_run';
 /** One step of a request's next actions (app/nextactions.py). */
 export interface PlanStep {
   n: number; title: string; details: string;
@@ -614,7 +616,7 @@ export function blankAgent(): AgentDef {
     fallback_provider_id: null, fallback_model: '', thinking: '', memory_enabled: true, pool: 'default',
     tool_server_ids: [], delegates: [], desktop_url: null, is_default: false, enabled: true,
     subagent_mode: 'off', subagent_limits: defaultSubagentLimits(), learning_mode: 'propose', use_profile: true, goal_wip: 1,
-    goal_team_size: 1, next_actions: 'auto' };
+    goal_team_size: 1, next_actions: 'auto', from_plan: 'decide' };
 }
 
 export function blankSubscription(agent_id = ''): Subscription {

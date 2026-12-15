@@ -218,6 +218,14 @@ import { Avatar } from './avatar';
             }
           </div>
           <p class="hint inline-hint">{{ nextActionsHint(d.next_actions ?? 'auto') }}</p>
+          <div class="sub-setting">Tasks from another agent's plan</div>
+          <div class="seg">
+            @for (m of fromPlanModes; track m.value) {
+              <label class="seg-opt" [class.on]="(d.from_plan ?? 'decide') === m.value">
+                <input type="radio" name="fromplan" [value]="m.value" [(ngModel)]="d.from_plan"> {{ m.label }}</label>
+            }
+          </div>
+          <p class="hint inline-hint">{{ fromPlanHint(d.from_plan ?? 'decide') }}</p>
         </fieldset>
 
         <fieldset>
@@ -447,6 +455,10 @@ export class AgentsPage implements OnInit {
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
   ] as const;
+  fromPlanModes = [
+    { value: 'decide', label: 'Decide' },
+    { value: 'one_run', label: 'Always one run' },
+  ] as const;
   addProvider: string | null = null;
   addModel = '';
 
@@ -459,6 +471,13 @@ export class AgentsPage implements OnInit {
       'Local models keep track of big jobs much better this way. You see the steps in the chat\'s Next actions panel.';
     if (mode === 'always') return 'Anything more than chit-chat: ' + how;
     return 'A quick planning request first decides; questions and small changes run as one run as before. For anything bigger, ' + how;
+  }
+
+  fromPlanHint(mode: string) {
+    if (mode === 'one_run') return 'A task another agent hands over from one of its next actions is worked as one run, ' +
+      'never broken into steps of its own. Good for agents whose handed-over work is short, like opening a few pages.';
+    return 'A task another agent hands over from one of its next actions is already a step of a plan: its planner is told ' +
+      'so, and plans only when the task has stages that depend on each other.';
   }
 
   learningHint(mode: string) {
@@ -564,6 +583,7 @@ export class AgentsPage implements OnInit {
     d.use_profile ??= true;
     d.goal_wip ??= 1;
     d.next_actions ??= 'auto';
+    d.from_plan ??= 'decide';
     d.goal_team_size ??= 1;
     d.thinking ??= '';
     this.lastLevel = this.reasoningLevel(d);

@@ -58,6 +58,8 @@ from .config import settings
 log = logging.getLogger("agent_hq.nextactions")
 
 MODES = ("auto", "always", "off")
+# How an agent takes a task delegated from inside another agent's next action (AgentDef.from_plan).
+FROM_PLAN_MODES = ("decide", "one_run")
 RUNNING_TTL = 7 * 24 * 3600
 MIN_WORDS = 3          # auto: messages shorter than this never plan ("yes", "thanks!")
 PLAN_TIMEOUT = 300     # seconds for one planning or revise request (high reasoning takes longer)
