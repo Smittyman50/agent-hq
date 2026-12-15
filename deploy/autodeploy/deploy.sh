@@ -155,7 +155,7 @@ docker compose build
 # aren't part of the running stack, so a plain build skips them. Rebuild them when their
 # folders changed, or when one isn't on this host yet. Agent HQ moves idle workbenches,
 # package servers and lab tools instances to the new images by itself (AHQ_AUTO_RECREATE);
-# desktops keep the old image until you Recreate them.
+# desktops too, once they've been idle for a while with nobody looking at them.
 images_changed=0
 missing_image=0
 for img in agent-hq/desktop agent-hq/workbench agent-hq/mcp-runner agent-hq/labtools; do
@@ -265,6 +265,6 @@ fi
 log "Deployed $(git rev-parse --short HEAD) in ${SECONDS}s"
 if [ "$images_changed" = 1 ]; then
   echo "The desktop/workbench images were rebuilt. Agent HQ moves each workbench and package server"
-  echo "to its new image by itself once its agents are idle (their files are kept). Desktops keep the"
-  echo "old image until you Recreate them (Settings -> Resources)."
+  echo "to its new image by itself once its agents are idle (their files are kept). Desktops"
+  echo "follow once they have been idle for a while (Settings -> Resources -> Recreate does it now)."
 fi

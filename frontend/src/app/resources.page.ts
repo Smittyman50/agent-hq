@@ -244,7 +244,9 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
         <fieldset><legend>Container</legend>
           @if (r.managed && r.token_current === false) {
             <p class="error">Its container was made before it checked who is calling, so other containers that can
-              reach it could use its tools{{ r.kind === 'desktop' ? ' and its viewer' : '' }}. <b>Recreate</b> it (below) to fix that; its files are kept.</p>
+              reach it could use its tools{{ r.kind === 'desktop' ? ' and its viewer' : '' }}. Agent HQ recreates it by itself once
+              it's idle{{ r.kind === 'desktop' ? ' for a while and nobody has its viewer open (that closes its browser)' : '' }};
+              its files are kept. <b>Recreate</b> (below) does it now.</p>
           }
           <p class="hint inline-hint">
             @if (r.managed) { Agent HQ runs <code>{{ r.container || 'no container yet' }}</code>. <b>Recreate</b> makes a new

@@ -7,10 +7,18 @@ if [ -z "$CHROME" ]; then
   echo "agent-browser: Chromium not found under $PLAYWRIGHT_BROWSERS_PATH" >&2
   exit 1
 fi
+# The profile is kept when the container is recreated, and so is the lock of the Chromium that
+# was using it. It names the old container (host-pid), so Chromium takes the profile to be open
+# on another computer and won't start. Nothing else can have it open: clear a lock like that.
+profile="${HOME:-/config}/agent-browser"
+lock=$(readlink "$profile/SingletonLock" 2>/dev/null)
+if [ -n "$lock" ] && [ "${lock%-*}" != "$(uname -n)" ]; then
+  rm -f "$profile"/Singleton*
+fi
 # Chromium's own sandbox usually needs privileges a container does not have.
 # Set AGENT_BROWSER_FLAGS="" if your container runtime allows the sandbox.
 exec "$CHROME" \
-  --user-data-dir="${HOME:-/config}/agent-browser" \
+  --user-data-dir="$profile" \
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
   --no-first-run --no-default-browser-check --start-maximized \
   ${AGENT_BROWSER_FLAGS---no-sandbox} \

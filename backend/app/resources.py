@@ -42,11 +42,13 @@ import logging
 import re
 import secrets
 import time
+from datetime import timedelta
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from .config import settings
@@ -510,9 +512,14 @@ async def recreate(res: Resource, d: Docker | None = None) -> Resource:
 # A deploy rebuilds the workbench (desktop, package server) images, but a running container
 # keeps the image it was made from. Agent HQ checks every minute (AHQ_AUTO_RECREATE_INTERVAL)
 # for managed, running resources whose container is older than their image (or lacks its tool
-# server token), and recreates each one when none of its agents has a job queued or running: the same as the Recreate
-# button, so files and installed packages are kept. A run that starts meanwhile waits for it
-# (wait_while_updating) instead of failing to connect.
+# server token), and recreates each one when none of its agents has a job queued or running:
+# the same as the Recreate button, so files and installed packages are kept. A run that starts
+# meanwhile waits for it (wait_while_updating) instead of failing to connect.
+#
+# Recreating a desktop closes its browser, and you may be the one using it, so a desktop also
+# waits until you don't have control, no agent is waiting for you to take it, nobody has its
+# viewer open, and all of that (and its agents' last job) is AHQ_AUTO_RECREATE_DESKTOP_IDLE
+# seconds ago: the page an agent left open is often what your next message is about.
 
 UPDATING_TTL = 300  # seconds: a recreate that died half way doesn't hold runs up for longer
 _redis = None
@@ -544,18 +551,88 @@ async def outdated(res: Resource, d: Docker) -> bool:
     return bool(info and current and info.get("Image") and info["Image"] != current)
 
 
-def busy_agents(s: Session, res: Resource) -> list[str]:
-    """Agents (sub-agents included) using this resource that have a job queued or running.
-    A job waiting on your approval is still running, and so still counts."""
+def busy_agents(s: Session, res: Resource, within: float = 0) -> list[str]:
+    """Agents (sub-agents included) using this resource that have a job queued or running, or
+    one that finished in the last `within` seconds. A job waiting on your approval is still
+    running, and so still counts."""
     from .models import Job, JobStatus
 
     ids = {t.id for t in servers_of(s, res.id)}
     agents = {a.id: a.name for a in s.exec(select(AgentDef)).all() if ids & set(a.tool_server_ids or [])}
     if not agents:
         return []
-    jobs = s.exec(select(Job).where(Job.assignee_agent_id.in_(list(agents)))
-                  .where(Job.status.in_([JobStatus.queued, JobStatus.running]))).all()
+    active = Job.status.in_([JobStatus.queued, JobStatus.running])
+    if within > 0:
+        active = or_(active, Job.finished_at >= _now() - timedelta(seconds=within))
+    jobs = s.exec(select(Job).where(Job.assignee_agent_id.in_(list(agents))).where(active)).all()
     return sorted({agents[j.assignee_agent_id] for j in jobs})
+
+
+def _desktop_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=5, trust_env=False)
+
+
+_cant_tell: set[str] = set()
+
+
+async def viewer_open(res: Resource) -> bool:
+    """Whether someone has this desktop's viewer open, as the viewer itself reports. When it
+    can't be told (no answer, or a viewer too old to say), True: better left alone."""
+    auth = (VIEWER_USER, viewer_password(res)) if res.mcp_token else None
+    try:
+        async with _desktop_client() as c:
+            r = await c.get(f"http://{res.name}:3000{viewer_url(res)}api/sessions", auth=auth)
+        sessions = r.json()["sessions"] if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        sessions = None
+    if not isinstance(sessions, list):
+        if res.id not in _cant_tell:  # looked at every minute: say it once
+            _cant_tell.add(res.id)
+            log.warning("can't tell whether the viewer of %s is open, so it isn't recreated by itself", res.name)
+        return True
+    _cant_tell.discard(res.id)
+    return bool(sessions)
+
+
+async def desktop_in_use(s: Session, res: Resource, r) -> bool:
+    """Whether you're using this desktop, or an agent is waiting for you to."""
+    for srv in servers_of(s, res.id):  # the keys of broker.desktop_state
+        if await r.exists(f"ahq:desktop:{srv.id}:control", f"ahq:desktop:{srv.id}:request"):
+            return True
+    return await viewer_open(res)
+
+
+_last_used: dict[str, float] = {}  # desktop resource id -> when it was last seen in use
+
+
+async def desktop_settled(s: Session, res: Resource, r) -> bool:
+    """Whether this desktop has been idle long enough to be recreated. Counted from when
+    Agent HQ started, or first looked, at the earliest."""
+    now = time.monotonic()
+    if busy_agents(s, res, within=settings.auto_recreate_desktop_idle) or await desktop_in_use(s, res, r):
+        _last_used[res.id] = now
+        return False
+    return now - _last_used.setdefault(res.id, now) >= settings.auto_recreate_desktop_idle
+
+
+async def wait_until_up(res: Resource, servers: list[ToolServer], timeout: float = 120) -> None:
+    """Wait for a new desktop's tool servers to answer: its screen and browser take a while
+    to start, and a run let in before then would fail to connect."""
+    deadline = time.monotonic() + timeout
+    headers = {"Authorization": f"Bearer {res.mcp_token}"} if res.mcp_token else {}
+    async with _desktop_client() as c:
+        for srv in servers:
+            while True:
+                try:
+                    # 503: the token check is up, the browser behind it isn't yet.
+                    if (await c.post(srv.url, json={}, headers=headers)).status_code != 503:
+                        break
+                except httpx.HTTPError:
+                    pass
+                if time.monotonic() >= deadline:
+                    log.warning("%s was recreated, but %s doesn't answer yet", res.name, srv.name)
+                    return
+                await asyncio.sleep(1)
 
 
 async def recreate_if_idle(s: Session, res: Resource, d: Docker, r) -> str:
@@ -567,14 +644,14 @@ async def recreate_if_idle(s: Session, res: Resource, d: Docker, r) -> str:
         return "skipped"  # stopped on purpose, or gone: leave it to you
     if not await outdated(res, d):
         return "current"
-    if busy_agents(s, res):
+    if busy_agents(s, res) or (res.kind == "desktop" and not await desktop_settled(s, res, r)):
         return "busy"
     # Flag it first, then look again: a run that starts after the flag waits for the new
     # container, and one that started before it shows up as a job here.
     await r.set(updating_key(res.id), "1", ex=UPDATING_TTL)
     try:
         s.expire_all()
-        if busy_agents(s, res):
+        if busy_agents(s, res) or (res.kind == "desktop" and await desktop_in_use(s, res, r)):
             return "busy"
         await recreate(res, d)
         await refresh(res, d)
@@ -582,6 +659,9 @@ async def recreate_if_idle(s: Session, res: Resource, d: Docker, r) -> str:
         s.add(res)
         s.commit()
         await publish_egress(r, s)  # a new container may sign in with a new token
+        if res.kind == "desktop":
+            _last_used.pop(res.id, None)
+            await wait_until_up(res, servers_of(s, res.id))
         log.info("recreated %s on its rebuilt image", res.name)
         return "recreated"
     finally:

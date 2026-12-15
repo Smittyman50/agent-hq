@@ -77,7 +77,8 @@ def _forget(res: dict, docker) -> None:
     c["Config"]["Env"] = [e for e in c["Config"]["Env"] if not e.startswith(ENV)]
 
 
-async def test_ones_made_before_tokens_get_one(hq, docker):
+async def test_ones_made_before_tokens_get_one(hq, docker, monkeypatch):
+    monkeypatch.setattr(resources.settings, "auto_recreate_kinds", "workbench")
     wb, desk = await _create(hq, "workbench"), await _create(hq, "desktop")
     for res in (wb, desk):
         _forget(res, docker)
@@ -88,7 +89,7 @@ async def test_ones_made_before_tokens_get_one(hq, docker):
     # Until the container is recreated, the page says so.
     listed = {r["name"]: r for r in (await hq.http.get("/api/resources")).json()["resources"]}
     assert listed["workbench-1"]["token_current"] is False and listed["desktop-1"]["token_current"] is False
-    # An idle workbench is recreated by itself; a desktop waits for you.
+    # An idle one is recreated by itself (desktops: test_auto_recreate.py), or by you.
     assert await resources.auto_recreate_pass(hq.broker.r) == {"workbench-1": "recreated"}
     assert await resources.auto_recreate_pass(hq.broker.r) == {}
     r = (await hq.http.post(f"/api/resources/{desk['id']}/recreate")).json()
@@ -240,3 +241,21 @@ def test_the_two_copies_of_the_check_are_the_same():
 
     assert check("workbench/workbench_mcp.py") == check("desktop/tool_token.py")
     assert f'TOKEN_ENV = "{resources.TOKEN_ENV}"' in check("desktop/tool_token.py")
+
+
+def test_a_recreated_desktops_browser_isnt_held_up_by_the_old_ones_lock(tmp_path):
+    """The profile outlives the container, and so does Chromium's lock on it, which names the
+    old container: Chromium wouldn't start until something cleared it."""
+    chrome = tmp_path / "browsers" / "chromium-1" / "chrome"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("#!/bin/sh\necho started\n")
+    chrome.chmod(0o755)
+    profile = tmp_path / "agent-browser"
+    profile.mkdir()
+    lock = profile / "SingletonLock"
+    for holder, kept in (("old-container-42", False), (f"{os.uname().nodename}-42", True)):
+        lock.symlink_to(holder)
+        run = subprocess.run(["bash", str(ROOT / "desktop" / "agent-browser")], capture_output=True, text=True,
+                             env={**os.environ, "HOME": str(tmp_path), "PLAYWRIGHT_BROWSERS_PATH": str(tmp_path / "browsers")})
+        assert run.stdout == "started\n", run.stderr
+        assert lock.is_symlink() is kept  # its own lock is Chromium's to look after

@@ -18,9 +18,9 @@ server that hosts Agent HQ and redeploys it with `deploy/autodeploy/deploy.sh`:
    also `docker compose --profile images build`, which a plain build skips. Agent HQ then
    moves each running workbench and package server to its new image by itself, as soon as
    none of its agents has work queued or running (see
-   [Automatic recreate](desktops-and-workbenches.md#automatic-recreate-after-a-rebuild)). Desktops keep
-   the old image until you **Recreate** them under **Settings → Resources**;
-   the log reminds you.
+   [Automatic recreate](desktops-and-workbenches.md#automatic-recreate-after-a-rebuild)). Desktops
+   follow once they've been idle for 10 minutes with nobody looking at them, or when you
+   **Recreate** them under **Settings → Resources**.
 3. **Back up.** Asks the new image which schema revisions are pending
    (`python -m app.migrate status`). If there are any and the database is Postgres, it takes a
    `pg_dump` first, into `~/agent-hq-backups` (the newest 10 are kept). SQLite databases are
