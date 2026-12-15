@@ -18,7 +18,8 @@ from .test_next_actions import PLAN, _first_prompt, _result, planning_on  # noqa
 
 SEEN: dict[str, list] = {}
 GATE: dict[str, asyncio.Event] = {}
-SWITCH = """1. Port it to Go | rooms.go and parser.go
+SWITCH = """BRIEF: Build a small Zork-style text adventure in Go.
+1. Port it to Go | rooms.go and parser.go
 2. Test the Go version | play it through"""
 
 
@@ -40,8 +41,9 @@ async def _hold(name: str) -> None:
         await GATE[name].wait()
 
 
-def planner(answer: str = "KEEP"):
-    """Three steps of one request each; `answer` is what it decides about your message."""
+def planner(answer: str | list[str] = "KEEP"):
+    """Three steps of one request each; `answer` is what it decides about your message (a
+    list: its answers in turn)."""
     async def fn(messages, info):
         rules, first = _instructions(messages), _first_prompt(messages)
         if rules.startswith("You plan next actions for"):
@@ -50,7 +52,8 @@ def planner(answer: str = "KEEP"):
         if rules.startswith("You keep the plan of next actions"):
             SEEN.setdefault("weighed", []).append(first)
             SEEN.setdefault("weigh_rules", []).append(rules)
-            return ModelResponse(parts=[TextPart(answer)])
+            return ModelResponse(parts=[TextPart(answer if isinstance(answer, str)
+                                                 else answer[min(len(SEEN["weighed"]), len(answer)) - 1])])
         if first.startswith("[Next actions: step"):
             n = int(first.split("step ", 1)[1].split(" ", 1)[0])
             SEEN.setdefault("steps", []).append(first)
@@ -91,6 +94,8 @@ def rescuer(messages, info):
 
 SCRIPTS.update({"steer-keep": planner(), "steer-switch": planner(SWITCH),
                 "steer-stop": planner("STOP the user called it off"),
+                "steer-hasty": planner(["STOP The user has switched the request to a Go implementation, "
+                                        "which cancels the remaining steps for the Python version.", SWITCH]),
                 "steer-one-run": one_run, "steer-breaks": fails_after_message, "steer-rescue": rescuer})
 
 
@@ -159,10 +164,31 @@ async def test_a_message_changes_the_steps_that_are_left(hq, planning_on):  # no
     weighed, = SEEN["weighed"]
     assert "make it in Go instead" in weighed and "Step 1 (Write the room map) just finished: done." in weighed
     assert "The user sent a message while it was working" in SEEN["weigh_rules"][0]
+    # It sees what it's adjusting: your own words, and the remaining steps whole.
+    assert "original message:\nbuild me a zork inspired text game" in weighed
+    assert "2. Write the parser | parser.py: go, look, take, inventory" in weighed
+    assert plan["brief"] == "Build a small Zork-style text adventure in Go."
+    assert all("Request: Build a small Zork-style text adventure in Go." in p for p in SEEN["steps"][1:])
     assert "make it in Go" not in SEEN["steps"][0]
     assert all("make it in Go instead" in p for p in SEEN["steps"][1:] + SEEN["final"])
     steer = steer_of(hq, t, "make it in Go instead")
     assert (steer["status"], steer["step"], steer["agent"]) == ("picked_up", 2, "Hi-Tech")
+
+
+async def test_a_change_of_mind_answered_with_stop_is_asked_about_again(hq, planning_on):  # noqa: F811
+    """2026-12-15: "Make it in Go" during a Python build was answered STOP, every remaining
+    step was skipped, and the whole rewrite was left to the reply."""
+    _, t, g = await start(hq, "steer-hasty", "step 1")
+    await hq.say(t, "Make it in Go")
+    g.set()
+    await hq.wait_agent_replies(t, 1)
+    first, check = SEEN["weighed"]
+    assert "You answered: STOP" not in first and "You answered: STOP The user has switched" in check
+    assert "Make it in Go" in check and "Write the parser | parser.py" in check
+    plan = hq.jobs()[0].plan
+    assert [(s["title"], s["status"]) for s in plan["steps"]] == [
+        ("Write the room map", "done"), ("Port it to Go", "done"), ("Test the Go version", "done")]
+    assert plan["status"] == "done" and not plan["stopped_because"]
 
 
 async def test_messages_sent_together_are_weighed_together(hq, planning_on):  # noqa: F811
@@ -205,6 +231,7 @@ async def test_a_message_can_call_off_the_rest(hq, planning_on):  # noqa: F811
     plan = hq.jobs()[0].plan
     assert [s["status"] for s in plan["steps"]] == ["done", "skipped", "skipped"]
     assert plan["stopped_because"] == "the user called it off"
+    assert len(SEEN["weighed"]) == 2  # it was asked to make sure, and stood by it
 
 
 async def test_a_waiting_message_survives_a_worker_restart(hq, planning_on):  # noqa: F811

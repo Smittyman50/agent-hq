@@ -142,19 +142,41 @@ At most {max_steps} steps. Don't repeat steps that are done."""
 # When a message from you arrived while the agent worked (app/steering.py).
 MESSAGE_RULES = """\
 You keep the plan of next actions for {name}, an AI agent working through a request one
-step at a time. The user sent a message while it was working. Decide whether the remaining
-steps still fit what the user wants now. Where the message differs from the request, the
-message wins. Take the results of the finished steps into account too.
+step at a time. The user sent a message while it was working. Adjust the plan to it.
 
-Reply with exactly one of:
-KEEP
-  (the remaining steps still fit, or none are left and the reply can answer the message;
-  every later step and the reply are shown the message)
-STOP <why, in one sentence>
-  (the user wants the work stopped or cancelled, or the rest is no longer needed)
-or the new remaining steps, numbered from 1, in this format (they replace all remaining steps):
+Where the message differs from the request, the message wins; everything else the user asked
+for still stands. Go through the plan with the message in mind: which remaining steps are
+still right, which need changing, which are no longer needed, and what is missing. A
+finished step whose result no longer fits (it used the wrong language, tool or approach)
+needs a new step that does it again the new way, using what was already worked out.
+
+Reply in exactly one of these ways:
+
+The new remaining steps, when anything about them changes. They replace all the remaining
+steps, so include the ones that stay, reworded to fit the message:
+BRIEF: <the request as it now stands, in one or two sentences>
 1. <short step title> | <what to do, and what done looks like>
-At most {max_steps} steps. Don't repeat steps that are done unless the message asks for it."""
+2. <short step title> | <what to do, and what done looks like>
+At most {max_steps} steps. Leave out steps that are done and still fit.
+
+KEEP
+when every remaining step is still right exactly as written, or none are left and the reply
+can answer the message. Every later step and the reply are shown the message.
+
+STOP <why, in one sentence>
+only when the user calls the work off and wants nothing in its place ("never mind", "stop",
+"cancel that"). A change of mind about how, what or with what is not a STOP: the user still
+wants the result, so write the steps that get there."""
+
+# A STOP throws the rest of the plan away, so it's asked about once before it's acted on
+# (seen 2026-12-15: "Make it in Go" during a Python build was answered STOP, "cancels the
+# remaining steps for the Python version", and the whole rewrite was left to the reply).
+STOP_CHECK = """
+
+You answered: STOP {why}
+That ends the work: no more steps are run. Check it against the user's message. If they still
+want something made, done or found, in any form, STOP is wrong: reply with the new remaining
+steps in the format above. Reply STOP again only if they called the work off."""
 
 STEP_RULES = """\
 You're working through a request as next actions, one step at a time. This run is one
@@ -169,7 +191,8 @@ partial or failed; summary: what you did and what it produced, in a few sentence
 names; details: anything the next steps need; sources: every page, document or file this
 step's findings rest on that you actually opened (exact URL or path, its title, the date it
 shows, and what it supports), so nobody has to look them up again. If what you learned changes the plan (a later
-step isn't needed, or a new one is), start a line of the summary with "PLAN:" and say how."""
+step isn't needed, or a new one is), start a line of the summary with "PLAN:" and say how. When
+it doesn't, leave "PLAN:" out."""
 
 
 def _now() -> str:
@@ -294,8 +317,23 @@ def parse(text: str, max_steps: int | None = None) -> dict | None:
     return {"brief": brief, "steps": steps}
 
 
+_PLAN_SAYS = re.compile(r"PLAN:\W*(.*)")
+_NO_CHANGE = re.compile(r"(?:is |remains |stays )?(?:un-?changed|no changes?|not changed|no updates?|none|"
+                        r"(?:the )?same|as planned|on track|keep|still (?:fits|holds|valid|stands|good))\b", re.I)
+
+
+def asks_for_change(result: str) -> bool:
+    """Whether a step's result asks for a different plan: a "PLAN:" line that says more than
+    that it's unchanged, which small models like to report (seen 2026-12-15)."""
+    for m in _PLAN_SAYS.finditer(result):
+        said = m.group(1)
+        if not _NO_CHANGE.match(said) or re.search(r"\b(?:but|except|however)\b", said, re.I):
+            return True
+    return False
+
+
 def parse_revision(text: str, max_steps: int | None = None) -> dict:
-    """{"keep": True} | {"stop": why} | {"steps": [...]}. Anything unreadable keeps the plan."""
+    """{"keep": True} | {"stop": why} | {"steps": [...], "brief": new brief or ""}. Anything unreadable keeps the plan."""
     max_steps = max_steps or settings.plan_max_steps
     text = _clean(text).strip()
     first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
@@ -303,7 +341,8 @@ def parse_revision(text: str, max_steps: int | None = None) -> dict:
         return {"stop": re.sub(r"^\W*stop\b[\s:.-]*", "", first, flags=re.I).strip() or "no reason given"}
     steps = _steps(text, max_steps)
     if steps and not re.match(r"^\W*keep\b", first, re.I):
-        return {"steps": steps}
+        m = re.search(r"^\s*BRIEF\s*:\s*(.+)$", text, re.M | re.I)
+        return {"steps": steps, "brief": m.group(1).strip() if m else ""}
     return {"keep": True}
 
 
@@ -395,13 +434,20 @@ def recall_text(prompt: str) -> str:
     return prompt
 
 
+def _remaining(plan: dict) -> str:
+    """The steps still to do, whole: what a replacement for them has to cover."""
+    rows = [f"{s['n']}. {s['title']} | {s.get('details') or ''}".rstrip(" |")
+            for s in plan["steps"] if s["status"] == "pending"]
+    return "\n\nThe remaining steps in full:\n" + ("\n".join(rows) or "(none left)")
+
+
 def revise_prompt(plan: dict, step: dict) -> str:
-    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}\n\n"
+    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
             f"Step {step['n']} ({step['title']}) just finished: {step['status']}.\n"
             f"{_clip(step.get('summary') or '', 800)}\n{_clip(step.get('details') or '', 800)}").strip()
 
 
-def message_prompt(plan: dict, messages: list[dict], batch: list[dict]) -> str:
+def message_prompt(plan: dict, messages: list[dict], batch: list[dict], request: str = "") -> str:
     """For MESSAGE_RULES: the plan, how the steps that just ran went, and the new messages."""
     ran = "".join(f"\n\nStep {s['n']} ({s['title']}) just finished: {s['status']}.\n"
                   f"{_clip(s.get('summary') or '', 800)}\n{_clip(s.get('details') or '', 800)}".rstrip()
@@ -409,7 +455,9 @@ def message_prompt(plan: dict, messages: list[dict], batch: list[dict]) -> str:
     earlier = [m for m in plan.get("messages") or [] if m not in messages]
     before = ("\n\nThe user had already added:\n" + "\n\n".join(_clip(m["text"], 1000) for m in earlier)
               if earlier else "")
-    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{ran}{before}\n\n"
+    asked = f"\n\nThe user's original message:\n{_clip(request, 3000)}" if request else ""
+    return (f"Request: {plan.get('brief')}{asked}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}"
+            f"{ran}{before}\n\n"
             "The user's new message:\n" + "\n\n".join(_clip(m["text"], 3000) for m in messages))
 
 

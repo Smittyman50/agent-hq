@@ -2876,7 +2876,7 @@ class Runtime:
         batch: list[dict] = []
         results: list[WorkResult] = []
         while True:
-            weighed = await self._weigh_messages(agent, plan, batch, deps)
+            weighed = await self._weigh_messages(agent, plan, batch, prompt, deps)
             if weighed == "stop":
                 break
             if weighed:
@@ -2911,9 +2911,9 @@ class Runtime:
                 step["finished_at"] = nextactions._now()
             await self._save_plan(plan)
 
-    async def _weigh_messages(self, agent: AgentDef, plan: dict, batch: list[dict],
+    async def _weigh_messages(self, agent: AgentDef, plan: dict, batch: list[dict], prompt: str,
                               deps: RunDeps) -> str | None:
-        """Between steps: take what you sent meanwhile and keep, replace or stop the steps
+        """Between steps: take what you sent meanwhile and keep, rewrite or stop the steps
         that are left. This also covers how `batch`, the steps that just ran, went, so it
         stands in for _after_wave. None: nothing new; "stop": the plan ends here.
 
@@ -2928,7 +2928,11 @@ class Runtime:
         if not new:
             return None
         await self._save_plan(plan)
-        change = await self._revise_plan(agent, plan, None, deps, messages=new, batch=batch)
+        text = nextactions.message_prompt(plan, new, batch, huddles.own_message(prompt))
+        change = await self._revise_plan(agent, plan, None, deps, asked=text)
+        if "stop" in change:  # it would throw the rest of the plan away: make sure
+            change = await self._revise_plan(
+                agent, plan, None, deps, asked=text + nextactions.STOP_CHECK.format(why=change["stop"]))
         for m in new:
             m["weighed"] = True
         if "stop" in change:
@@ -2936,6 +2940,7 @@ class Runtime:
             nextactions.skip_remaining(plan)
         elif "steps" in change:
             nextactions.replace_remaining(plan, change["steps"], asked=True)
+            plan["brief"] = change.get("brief") or plan["brief"]  # later steps start from it
             await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
                                       agent=agent.name, agent_id=agent.id, depth=deps.depth,
                                       steps=len(plan["steps"]))
@@ -2974,7 +2979,7 @@ class Runtime:
                           results: list[WorkResult], deps: RunDeps) -> bool:
         """Replan around the wave's results, in step order. False: the plan stops here."""
         for step, res in zip(batch, results):
-            wants_change = "PLAN:" in f"{res.summary}\n{res.details}"
+            wants_change = nextactions.asks_for_change(f"{res.summary}\n{res.details}")
             if res.status == "done" and not wants_change:
                 continue
             if plan["revisions"] >= settings.plan_max_revisions:
@@ -3110,13 +3115,12 @@ class Runtime:
         return nextactions.parse(await self._ask_planner(agent, rules, text, deps, "planning next actions"))
 
     async def _revise_plan(self, agent: AgentDef, plan: dict, step: dict | None, deps: RunDeps, *,
-                           messages: list[dict] | None = None, batch: list[dict] | None = None) -> dict:
-        """What to do with the steps that are left, after `step` didn't go to plan or after
-        `messages` from you (then `batch` is the steps that just ran)."""
-        rules = (nextactions.MESSAGE_RULES if messages else nextactions.REVISE_RULES).format(
+                           asked: str | None = None) -> dict:
+        """What to do with the steps that are left, after `step` didn't go to plan or, with
+        `asked` (nextactions.message_prompt), after a message from you."""
+        rules = (nextactions.MESSAGE_RULES if asked else nextactions.REVISE_RULES).format(
             name=agent.name, max_steps=settings.plan_max_steps)
-        text = (nextactions.message_prompt(plan, messages, batch or []) if messages
-                else nextactions.revise_prompt(plan, step))
+        text = asked or nextactions.revise_prompt(plan, step)
         try:
             return nextactions.parse_revision(await self._ask_planner(
                 agent, rules, text, deps, "revising next actions"))

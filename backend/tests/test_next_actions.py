@@ -200,6 +200,30 @@ def test_parse_caps_the_steps():
     assert len(nextactions.parse(text, max_steps=8)["steps"]) == 8
 
 
+def test_only_a_real_change_to_the_plan_counts():
+    ask = nextactions.asks_for_change
+    assert not ask("**PLAN:** unchanged — 3 steps as planned; prototype is built, next step is Test and fix.")
+    for same in ("PLAN: no change", "PLAN: No changes needed.", "PLAN: as planned", "PLAN: the same",
+                 "PLAN: remains unchanged", "Built it.", "**PLAN:** still fits"):
+        assert not ask(same), same
+    for new in ("PLAN: step 3 isn't needed, the launcher is built in", "**PLAN:** add a step for the config",
+                "PLAN: unchanged, except step 3 needs the new file name", "PLAN: no changes\nPLAN: drop step 2"):
+        assert ask(new), new
+
+
+def test_a_revision_may_restate_the_request():
+    got = nextactions.parse_revision("BRIEF: The game, in Go.\n1. Port it | all of it\n2. Test it | play it")
+    assert got["brief"] == "The game, in Go." and [s["title"] for s in got["steps"]] == ["Port it", "Test it"]
+    assert nextactions.parse_revision("1. Port it | all of it")["brief"] == ""
+
+
+def test_the_reviser_sees_the_remaining_steps_whole():
+    plan = {"brief": "b", "steps": [{"n": 1, "title": "Map", "details": "rooms.py", "status": "failed", "summary": "x"},
+                                    {"n": 2, "title": "Parser", "details": "parser.py: go, look", "status": "pending"}]}
+    text = nextactions.revise_prompt(plan, plan["steps"][0])
+    assert "The remaining steps in full:\n2. Parser | parser.py: go, look" in text
+
+
 def test_parse_revision():
     assert nextactions.parse_revision("KEEP") == {"keep": True}
     assert nextactions.parse_revision("Keep going, looks fine") == {"keep": True}
@@ -582,6 +606,24 @@ async def test_the_planning_level_can_be_set(hq, planning_on):
     assert dict(SEEN["levels"])["plan"] == "xhigh"
     bad = await hq.http.put(f"/api/agents/{a['id']}", json={**a, "plan_thinking": "extreme"})
     assert bad.status_code == 422
+
+
+@pytest.mark.parametrize("setting, level", [(None, "high"), ("xhigh", "xhigh"), ("low", "low")])
+async def test_replanning_reasons_at_the_planning_level_too(hq, planning_on, setting, level):
+    """After a step that didn't go to plan, and after a message from you: "Reasoning for
+    planning" (High unless set), never the level the steps run at."""
+    from app.runtime import RunDeps, load_agent
+
+    model = _leveled_model()
+    a = await hq.agent(name="Hi-Tech", model=model, thinking="medium", plan_thinking=setting)
+    t = await hq.thread(a["id"])
+    agent, deps = load_agent(a["id"]), RunDeps(thread_id=t["id"], agent_id=a["id"])
+    plan = {"brief": "b", "job_id": "j", "steps": [
+        {"n": 1, "title": "Map", "details": "", "status": "failed", "summary": "x"},
+        {"n": 2, "title": "Parser", "details": "", "status": "pending"}]}
+    await hq.runtime._revise_plan(agent, plan, plan["steps"][0], deps)
+    await hq.runtime._revise_plan(agent, plan, None, deps, asked="The user's new message: make it in Go")
+    assert SEEN["levels"] == [("revise", level), ("revise", level)]
 
 
 async def test_a_step_that_fails_gets_one_try_at_the_planning_level(hq, planning_on):
