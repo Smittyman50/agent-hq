@@ -65,7 +65,10 @@ export interface Plan {
   depth: number; kind: 'turn' | 'task'; brief: string;
   /** interrupted: its worker restarted mid-step; it carries on when a worker picks the job up again. */
   status: 'working' | 'writing' | 'interrupted' | 'done' | 'partial' | 'failed' | 'stopped';
-  revisions: number; resumed?: number; stopped_because: string; created_at: string; updated_at: string; steps: PlanStep[];
+  revisions: number; resumed?: number;
+  /** How many times a message you sent meanwhile replaced the remaining steps. */
+  redirected?: number;
+  stopped_because: string; created_at: string; updated_at: string; steps: PlanStep[];
 }
 export interface SkillStats { uses: number; done: number; partial: number; failed: number; pending: number;
   up?: number; down?: number; last_used_at: string | null; }
@@ -419,6 +422,13 @@ export interface Message {
   content: string;
   meta: Record<string, unknown>;
   created_at: string;
+}
+
+/** meta.steer of a message you sent while the agent was working (backend app/steering.py). */
+export interface Steer {
+  status: 'waiting' | 'picked_up' | 'stopped'; job_id: string; agent: string;
+  /** The next action it was picked up before; null for a request worked in one go. */
+  step?: number | null; where?: string; at?: string;
 }
 
 /** A file in a conversation (yours, or one an agent made or sent from its workbench). */

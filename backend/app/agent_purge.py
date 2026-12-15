@@ -22,6 +22,7 @@ from sqlmodel import Session, select
 from .models import (AgentAvatar, AgentDef, Attachment, EvalCase, EvalResult, Feedback, Job, JobStatus,
                      JobTrace, KnowledgeCollection, KnowledgeProposal, Memory, MemoryScope, Message,
                      ProfileProposal, Reflection, Schedule, Skill, SkillProposal, SkillUse, SkillVersion, SpendBudget,
+                     SteeringMessage,
                      SubagentRequest, Subscription, Thread, ToolApproval, WorkItem, WorkItemEvent, WorkStatus,
                      _now)
 
@@ -124,6 +125,7 @@ def purge(s: Session, agent: AgentDef) -> list[str]:
     # Its conversations and everything in them.
     jids = list(s.exec(select(Job.id).where(Job.origin_thread_id.in_(tids))).all())
     _rm(s, JobTrace, JobTrace.job_id.in_(jids))
+    _rm(s, SteeringMessage, SteeringMessage.thread_id.in_(tids))
     _rm(s, Job, Job.id.in_(jids))
     _rm(s, Attachment, Attachment.thread_id.in_(tids))
     _rm(s, Message, Message.thread_id.in_(tids))

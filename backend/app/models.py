@@ -839,6 +839,25 @@ class Job(SQLModel, table=True):
     finished_at: datetime | None = None
 
 
+class SteeringMessage(SQLModel, table=True):
+    """A message you sent while an agent was working, for the turn that was running
+    (app/steering.py). The message itself is also in the transcript (message_id)."""
+
+    id: str = Field(default_factory=_id, primary_key=True)
+    job_id: str = Field(index=True)
+    thread_id: str = Field(index=True)
+    agent_id: str
+    message_id: str
+    # What the agent is given: the message, plus the list of any files sent with it.
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    # The meta its turn gets if it ends up as a turn of its own (attachments, channel, ...).
+    meta: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    status: str = "waiting"  # waiting | picked_up | queued | stopped
+    step: int | None = None  # the next action it was picked up before, if any
+    created_at: datetime = Field(default_factory=_now)
+    settled_at: datetime | None = None
+
+
 class User(SQLModel, table=True):
     """A person who can sign in to the web UI. (Agents and workers never sign in.)"""
 

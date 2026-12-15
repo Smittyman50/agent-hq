@@ -287,6 +287,20 @@ def step_span(plan: dict, step: dict, prompt: str):
         _job_attrs.reset(token)
 
 
+def message_span(agent_name: str, text: str, step: int | None, waited_s: float) -> None:
+    """A message you sent mid-request, as an event of its own in the turn's trace, at the
+    moment the agent picked it up (app/steering.py)."""
+    where = f"before next action {step}" if step else "with the next model request"
+    attrs = {**(_job_attrs.get() or {}), "openinference.span.kind": "CHAIN",
+             "input.value": text[:4000], "output.value": f"Picked up {where}",
+             "agent_hq.message_waited_s": round(waited_s, 1)}
+    if step:
+        attrs["agent_hq.step"] = step
+    with trace.get_tracer(TRACER).start_as_current_span(
+            f"message from you picked up by {agent_name}", attributes=attrs) as span:
+        span.set_status(trace.Status(trace.StatusCode.OK))
+
+
 def finish_step_span(span, status: str, summary: str) -> None:
     """The step's result on its span: output, and an error status unless it finished."""
     if span is None or not span.is_recording():

@@ -64,12 +64,12 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, huddles, nextactions, notifications, redact, resources, scratchpad, speed, tool_offer, workitems
+from . import budgets, huddles, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model
 from . import memory
-from .telemetry import TRACER, current_traceparent, finish_step_span, job_span, set_output, step_span
+from .telemetry import TRACER, current_traceparent, finish_step_span, job_span, message_span, set_output, step_span
 from opentelemetry import trace
 from .models import (
     AgentDef,
@@ -191,6 +191,9 @@ class RunDeps:
     # Working one next action of a plan right now: work it delegates is marked from_step,
     # so the delegate's planner knows it's already a step of a plan (app/nextactions.py).
     in_step: bool = False
+    # Messages you sent while this run was going that it has taken (app/steering.py), so a
+    # run that has to start over (a fallback, a restart) is given them again.
+    heard: list[dict] = field(default_factory=list)
 
 
 def _first_sentence(text: str, n: int) -> str:
@@ -1483,16 +1486,16 @@ class Runtime:
 
     async def enqueue_turn(self, thread_id: str, prompt: str, *, from_user: bool = True,
                            event_text: str | None = None, attachments: list[str] | None = None,
-                           agent_id: str | None = None, **meta: Any) -> Job:
+                           agent_id: str | None = None, steer: bool = False, **meta: Any) -> Job:
         """Queue one turn of a conversation; returns the first job (see enqueue_turns)."""
         jobs = await self.enqueue_turns(thread_id, prompt, from_user=from_user,
                                         event_text=event_text, attachments=attachments,
-                                        agent_id=agent_id, **meta)
+                                        agent_id=agent_id, steer=steer, **meta)
         return jobs[0]
 
     async def enqueue_turns(self, thread_id: str, prompt: str, *, from_user: bool = True,
                             event_text: str | None = None, attachments: list[str] | None = None,
-                            agent_id: str | None = None, **meta: Any) -> list[Job]:
+                            agent_id: str | None = None, steer: bool = False, **meta: Any) -> list[Job]:
         """Queue a turn of a conversation.
 
         Your message goes to the agents it @mentions (agents not in the conversation yet
@@ -1501,6 +1504,10 @@ class Runtime:
         next (meta["then"]), so every agent sees the replies before its own. Turns that
         aren't from you (reports, decisions, events) go to `agent_id` if it's in the
         conversation, else to the lead.
+
+        `steer`: if the one agent your message goes to is already working on a turn here,
+        give it the message at its next action instead of queueing a turn behind that one
+        (app/steering.py). Returns the running job then.
 
         `attachments`: IDs of files you uploaded to this conversation for this message.
         Returns the queued job (a list, for the API; only the first is queued now).
@@ -1530,9 +1537,17 @@ class Runtime:
             targets = [huddles.lead(thread)]
         owner = load_agent(targets[0])
         files = att.in_thread(thread_id, attachments or [])
+        running = None
+        if from_user and steer and not broadcast and len(targets) == 1:
+            running = steering.running_turn(thread_id, owner.id)
+            if running is not None and await self._stop_pending(running.id):
+                running = None  # you pressed Stop: this is for after it
         if from_user:
-            learning.user_said(thread_id, prompt)  # a correction? the last job gets a look
+            if running is None:  # mid-request it's about the work in progress, not the last reply
+                learning.user_said(thread_id, prompt)  # a correction? the last job gets a look
             extra = {"attachments": [att.summary(a) for a in files]} if files else {}
+            if running is not None:
+                extra["steer"] = {"status": steering.WAITING, "job_id": running.id, "agent": owner.name}
             msg = await self.save_message(thread_id, Role.user, prompt, **extra)
             meta = {**meta, "message_id": msg.id}
             if files:
@@ -1545,6 +1560,8 @@ class Runtime:
                     + "\n\n" + att.manifest(files, sees_images=owner.sees_images))
             meta = {**meta, "attachments": [a.id for a in files]}
         meta = {**meta, "root": meta.get("message_id") or meta.get("root") or _new_id()}
+        if running is not None and await self._steer(running, task, meta):
+            return [running]
         if broadcast:
             jobs = []
             for aid in targets:
@@ -1563,6 +1580,67 @@ class Runtime:
                   task=task, depth=0, chain=[owner.id], pool=owner.pool,
                   meta={**meta, **({"event": event_text} if event_text else {})})
         return [await self._submit(job)]
+
+    # ------------------------------------------------------------ messages mid-request
+
+    async def _steer(self, running: Job, text: str, meta: dict[str, Any]) -> bool:
+        """Leave a message for a turn that's running. False: it ended just now, so the
+        message needs a turn of its own."""
+        row = steering.add(running, message_id=meta["message_id"], text=text, meta=meta)
+        now = load_job(running.id)
+        if now is not None and now.status == JobStatus.running:
+            return True  # it takes the message, or hands it on when it ends (_release_messages)
+        if not steering.move(row.id, steering.QUEUED):
+            return True  # its worker saw the message first and dealt with it
+        await self.update_message(row.message_id, steer=None)
+        return False
+
+    async def _take_messages(self, agent: AgentDef, deps: RunDeps, *, step: int | None = None,
+                             where: str = "") -> list[dict]:
+        """The messages you sent since the last look, now the running turn's to act on.
+        Never raises: a message it can't read now waits for the next look."""
+        if deps.replay is not None or not deps.job_id:
+            return []
+        try:
+            if not steering.waiting(deps.job_id) or await self._stop_pending(deps.job_id):
+                return []  # after Stop the run is about to end: don't show them as picked up
+            rows = steering.settle(deps.job_id, steering.PICKED_UP, step=step)
+        except Exception as e:
+            log.warning("job %s: couldn't look for new messages: %s", deps.job_id, e)
+            return []
+        for row in rows:
+            entry = steering.entry(row)
+            deps.attachment_ids.extend(a for a in entry["attachments"] if a not in deps.attachment_ids)
+            try:
+                sent = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+                message_span(agent.name, row.text, step, (_now() - sent).total_seconds())
+                await self.update_message(row.message_id, steer={
+                    "status": steering.PICKED_UP, "job_id": deps.job_id, "agent": agent.name,
+                    "step": step, "where": where, "at": _now().isoformat()})
+                await self.broker.publish(deps.thread_id, "message_picked_up", agent=agent.name,
+                                          agent_id=agent.id, job_id=deps.job_id, step=step,
+                                          where=where, depth=deps.depth)
+            except Exception as e:  # the agent has it; only the display misses out
+                log.warning("job %s: couldn't show message %s as picked up: %s", deps.job_id, row.id, e)
+        return [steering.entry(row) for row in rows]
+
+    async def release_left_messages(self) -> None:
+        """Messages whose turn ended without passing them on (app/reconcile.py calls this)."""
+        for job_id in steering.left_behind():
+            log.warning("job %s ended with a message it never picked up; giving it a turn", job_id)
+            await self._release_messages(job_id)
+
+    async def _release_messages(self, job_id: str) -> None:
+        """A turn ended with messages it never picked up: each becomes a turn of its own."""
+        job = load_job(job_id)
+        if job is None or job.kind != JobKind.turn or job.status not in (JobStatus.done, JobStatus.failed):
+            return
+        for row in steering.settle(job.id, steering.QUEUED):
+            await self.update_message(row.message_id, steer=None)
+            await self._submit(Job(
+                kind=JobKind.turn, origin_thread_id=row.thread_id, assignee_agent_id=row.agent_id,
+                task=row.text, depth=0, chain=[row.agent_id], pool=load_agent(row.agent_id).pool,
+                meta=dict(row.meta or {})))
 
     async def member_joined(self, thread: Thread, agent_id: str) -> None:
         """Note in the transcript that an agent joined, and tell the sidebar."""
@@ -1674,13 +1752,17 @@ class Runtime:
         """
         job = load_job(job_id)
         if job is None or job.status in (JobStatus.done, JobStatus.failed):
-            return  # unknown, or already finished before a crash prevented the ack
+            # Unknown, or already finished before a crash prevented the ack (and maybe
+            # before it passed on the messages it hadn't picked up).
+            await self._release_messages(job_id)
+            return
         if await self.broker.stop_requested(job.id):
             await self._stopped(job)  # stopped while it waited in the queue
             return
         attempts = job.attempts + 1
         if attempts > settings.max_attempts:
             await self._give_up(job)
+            await self._release_messages(job.id)
             return
         job = update_job(job.id, status=JobStatus.running, attempts=attempts, worker=worker,
                          started_at=_now())
@@ -1701,6 +1783,7 @@ class Runtime:
             raise  # shutdown or crash: leave it for another worker
         finally:
             watch.cancel()
+        await self._release_messages(job.id)
 
     async def _execute(self, job: Job, worker: str) -> None:
         assignee = load_agent(job.assignee_agent_id)
@@ -1778,6 +1861,9 @@ class Runtime:
         await self._pad_done(job.id)
         skills.finish_job(job.id, "stopped")
         learning.job_finished(job.id, "stopped")  # not a failure worth reflecting on
+        for row in steering.settle(job.id, steering.STOPPED):  # sent before you pressed Stop
+            await self.update_message(row.message_id, steer={
+                "status": steering.STOPPED, "job_id": job.id, "agent": _agent_name(job.assignee_agent_id)})
         await self.broker.publish(job.origin_thread_id, "job_stopped", job_id=job.id,
                                   kind=job.kind, agent_id=job.assignee_agent_id)
         if job.kind != JobKind.task:
@@ -2293,6 +2379,21 @@ class Runtime:
             if request_budget:  # this run's last chance: tell it to wrap up near the limit
                 out = with_budget_note(out, ctx.usage.requests, request_budget)
             return out
+
+        async def hear_user(ctx: RunContext[RunDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
+            """Add what you sent since the last model request (app/steering.py). A step of a
+            plan leaves it: the plan takes it into account between steps."""
+            if step or not messages or not isinstance(messages[-1], ModelRequest):
+                return messages
+            got = await self._take_messages(agent, ctx.deps)
+            if not got:
+                return messages
+            ctx.deps.heard.extend(got)
+            files = [a for m in got for a in m["attachments"]]
+            said = self._user_input(agent, steering.note(got),
+                                    dataclasses.replace(ctx.deps, attachment_ids=files))
+            last = messages[-1]
+            return [*messages[:-1], dataclasses.replace(last, parts=[*last.parts, UserPromptPart(said)])]
         shared = resources.shared_desktops([desk for _, desk in toolsets if desk])
         observed = [ObservedToolset(t, agent_name=agent.name, broker=self.broker, desktop_server_id=desk,
                                     lease_resource_id=shared.get(desk) if desk else None,
@@ -2309,7 +2410,7 @@ class Runtime:
             # their answer as text; accept that too rather than throwing the work away.
             output_type=[WorkResult, str] if as_worker or step else str,
             retries=3,  # a malformed tool call or result gets a few tries, not one
-            capabilities=[ProcessHistory(process_history), PrepareTools(tool_offer.prepare(offer))],
+            capabilities=[ProcessHistory(process_history), ProcessHistory(hear_user), PrepareTools(tool_offer.prepare(offer))],
             # The agent's thinking level, translated for its model (app/thinking.py).
             model_settings=model_settings,
             toolsets=observed,
@@ -2392,6 +2493,9 @@ class Runtime:
                           think: str | None = None, limits: UsageLimits | None = None):
             nonlocal history
             think = think if think is not None else run_think
+            if resume is None and text is not None and deps.heard:
+                # Starting over: the transcript that held these is gone.
+                text = f"{text}\n\n{steering.note(deps.heard)}"
             kw = {**run_kw, "usage_limits": limits} if limits else run_kw
             # Warn near the limit only when running out would end the turn: not when the
             # fallback would take over, nor in a sub-agent, whose delegator decides.
@@ -2647,7 +2751,14 @@ class Runtime:
         A job picked up again after its worker died or was restarted (a deploy) carries on
         with the plan it already has, from the step that was interrupted."""
         plan = await self._resumable_plan(job, agent, deps)
+        # An earlier attempt at this job (its worker died) may have taken messages from you.
+        taken = ([steering.entry(r) for r in steering.picked_up(job.id)]
+                 if job is not None and job.attempts > 1 and deps.replay is None else [])
+        deps.attachment_ids.extend(a for m in taken for a in m["attachments"]
+                                   if a not in deps.attachment_ids)
         if plan is not None:
+            have = {m["id"] for m in plan.get("messages") or []}
+            plan["messages"] = [*(plan.get("messages") or []), *(m for m in taken if m["id"] not in have)]
             nextactions.resume(plan)
             await self._save_plan(plan)
             at = nextactions.next_step(plan)
@@ -2659,9 +2770,11 @@ class Runtime:
                 agent_id=agent.id, kind="next_actions_resumed", job_id=job.id, depth=deps.depth)
         else:
             if not nextactions.wants_plan(agent, job, prompt, replay=deps.replay):
+                deps.heard.extend(taken)
                 return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker)
             try:
-                draft = await self._draft_plan(agent, prompt, history, deps,
+                asked = f"{prompt}\n\n{steering.note(taken)}" if taken else prompt
+                draft = await self._draft_plan(agent, asked, history, deps,
                                                nested=bool(job and (job.meta or {}).get("from_step")))
             except asyncio.CancelledError:
                 raise
@@ -2669,8 +2782,11 @@ class Runtime:
                 log.warning("next actions: %s couldn't plan job %s: %s", agent.name, deps.job_id, e)
                 draft = None
             if draft is None:
+                deps.heard.extend(taken)
                 return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker)
             plan = nextactions.new_plan(job=job, agent=agent, draft=draft, depth=deps.depth)
+            if taken:
+                plan["messages"] = [{**m, "weighed": True} for m in taken]
             await self._save_plan(plan)
             await self.save_message(
                 deps.thread_id, Role.event,
@@ -2753,10 +2869,23 @@ class Runtime:
                          as_worker: bool) -> None:
         """Work the plan's steps, replanning when one doesn't go to plan. Steps that don't
         wait on each other run side by side, up to the model's slots (_step_width), in
-        waves: every ready step starts, then their results are taken in step order."""
+        waves: every ready step starts, then their results are taken in step order. Before
+        each wave, and after the last, messages you sent meanwhile are taken into account."""
         width = self._step_width(agent, deps)
         runs = 0
-        while batch := nextactions.ready_steps(plan, width):
+        batch: list[dict] = []
+        results: list[WorkResult] = []
+        while True:
+            weighed = await self._weigh_messages(agent, plan, batch, deps)
+            if weighed == "stop":
+                break
+            if weighed:
+                runs = 0  # you changed the work: not replanning in circles
+            elif batch and not await self._after_wave(agent, plan, batch, results, deps):
+                break
+            batch = nextactions.ready_steps(plan, width)
+            if not batch:
+                break
             runs += len(batch)
             if runs > settings.plan_max_steps * 2:  # replanning in circles: stop here
                 plan["stopped_because"] = "too many steps for one request"
@@ -2781,8 +2910,37 @@ class Runtime:
                                                             res.sources)
                 step["finished_at"] = nextactions._now()
             await self._save_plan(plan)
-            if not await self._after_wave(agent, plan, batch, results, deps):
-                break
+
+    async def _weigh_messages(self, agent: AgentDef, plan: dict, batch: list[dict],
+                              deps: RunDeps) -> str | None:
+        """Between steps: take what you sent meanwhile and keep, replace or stop the steps
+        that are left. This also covers how `batch`, the steps that just ran, went, so it
+        stands in for _after_wave. None: nothing new; "stop": the plan ends here.
+
+        A message is on the plan before it's weighed, so a worker that dies in between
+        leaves it for the one that resumes the plan."""
+        ahead = nextactions.next_step(plan)
+        got = await self._take_messages(agent, deps, step=ahead["n"] if ahead else None,
+                                        where="" if ahead else "reply")
+        if got:
+            plan["messages"] = [*(plan.get("messages") or []), *got]
+        new = [m for m in plan.get("messages") or [] if not m.get("weighed")]
+        if not new:
+            return None
+        await self._save_plan(plan)
+        change = await self._revise_plan(agent, plan, None, deps, messages=new, batch=batch)
+        for m in new:
+            m["weighed"] = True
+        if "stop" in change:
+            plan["stopped_because"] = change["stop"]
+            nextactions.skip_remaining(plan)
+        elif "steps" in change:
+            nextactions.replace_remaining(plan, change["steps"], asked=True)
+            await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
+                                      agent=agent.name, agent_id=agent.id, depth=deps.depth,
+                                      steps=len(plan["steps"]))
+        await self._save_plan(plan)
+        return "stop" if "stop" in change else "go"
 
     async def _work_step(self, agent: AgentDef, plan: dict, step: dict, prompt: str,
                          deps: RunDeps, as_worker: bool) -> WorkResult:
@@ -2951,11 +3109,17 @@ class Runtime:
                                   job_id=deps.job_id, depth=deps.depth)
         return nextactions.parse(await self._ask_planner(agent, rules, text, deps, "planning next actions"))
 
-    async def _revise_plan(self, agent: AgentDef, plan: dict, step: dict, deps: RunDeps) -> dict:
-        rules = nextactions.REVISE_RULES.format(name=agent.name, max_steps=settings.plan_max_steps)
+    async def _revise_plan(self, agent: AgentDef, plan: dict, step: dict | None, deps: RunDeps, *,
+                           messages: list[dict] | None = None, batch: list[dict] | None = None) -> dict:
+        """What to do with the steps that are left, after `step` didn't go to plan or after
+        `messages` from you (then `batch` is the steps that just ran)."""
+        rules = (nextactions.MESSAGE_RULES if messages else nextactions.REVISE_RULES).format(
+            name=agent.name, max_steps=settings.plan_max_steps)
+        text = (nextactions.message_prompt(plan, messages, batch or []) if messages
+                else nextactions.revise_prompt(plan, step))
         try:
             return nextactions.parse_revision(await self._ask_planner(
-                agent, rules, nextactions.revise_prompt(plan, step), deps, "revising next actions"))
+                agent, rules, text, deps, "revising next actions"))
         except asyncio.CancelledError:
             raise
         except Exception as e:

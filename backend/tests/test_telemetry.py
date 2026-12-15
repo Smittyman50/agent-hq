@@ -272,6 +272,25 @@ async def test_each_next_action_is_a_trace_of_its_own(hq, monkeypatch):
     reload_settings()
 
 
+async def test_a_message_sent_mid_request_is_an_event_in_the_turns_trace(hq):
+    from . import test_steering as ts
+
+    ts.SEEN.clear()
+    ts.GATE.clear()
+    _, t, g = await ts.start(hq, "steer-one-run", "before tool", text="what skills do we have?")
+    await hq.say(t, "only the network ones")
+    g.set()
+    await hq.wait_agent_replies(t, 1)
+    ts.GATE.clear()
+    pool = await settle(hq)
+    turn = job_spans("turn", pool)[0]
+    said, = [s for s in pool if s.name == "message from you picked up by Hi-Tech"]
+    assert said.context.trace_id == turn.context.trace_id
+    assert said.attributes["input.value"] == "only the network ones"
+    assert said.attributes["output.value"] == "Picked up with the next model request"
+    assert said.attributes["session.id"] == t
+
+
 def test_a_goal_team_members_task_is_a_trace_of_its_own():
     """Scarlett working an action Duke handed out: her own trace (Phoenix lists it), linked
     to Duke's turn; a plain delegation still continues the trace that queued it."""

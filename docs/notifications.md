@@ -65,7 +65,7 @@ On Discord, notices are embeds coloured by kind (alerts by severity), and agents
 - **Buttons decide the request** with the same code the web UI uses: ✅ Approve / ❌ Deny for tool approvals, sub-agent requests (as asked; change the terms in Agent HQ) and proposals; ✅ Confirm done / ↩️ Send back for done claims; To Ready / To Backlog / Reject for proposed goals.
 - **A reply that starts with approve/yes or deny/no** decides it too, and the rest becomes your note: "no, not on a Friday".
 - **Any other reply to a notice** (a goal question, an alert, an agent's answer) goes to that notice's conversation as your message.
-- **A message that isn't a reply** goes to the channel's **default agent**, in a conversation of the channel's own. `/new` (`!new` on Discord) starts a fresh one, and `/help` (`!help`) lists the commands.
+- **A message that isn't a reply** goes to the channel's **default agent**, in a conversation of the channel's own. If that agent is already working there, it picks your message up at its [next action](agents.md#messages-while-an-agent-is-working). `/new` (`!new` on Discord) starts a fresh one, and `/help` (`!help`) lists the commands.
 - **A message in an agent's topic** (Telegram groups with Topics, see above) goes to that agent instead.
 - **Answers come back:**
   - The agent's answer to a turn you started from the chat is sent back to the chat.

@@ -4,7 +4,7 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
-import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, MessageFeedback, PadNote, Plan, PlanStep, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
+import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, MessageFeedback, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
 import { FileView, Files, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
@@ -298,6 +298,9 @@ function sourcesMd(list: unknown): string {
                   }
                 }
               }
+              @if (steerText(m); as note) {
+                <div class="steer-note" role="status" [class.waiting]="steerOf(m)?.status === 'waiting'">{{ note }}</div>
+              }
             </div>
             }
           }
@@ -339,7 +342,8 @@ function sourcesMd(list: unknown): string {
             <button type="button" class="danger stop" (click)="stop()" [disabled]="stopping()"
                     title="Stop this turn and everything it delegated">{{ stopping() ? 'Stopping…' : 'Stop' }}</button>
           }
-          <button type="submit" [disabled]="(!draft.trim() && !pending().length) || !!uploading()">Send</button>
+          <button type="submit" [title]="busy() ? 'Send: an agent that is already working picks it up at its next action, without interrupting the one in progress' : 'Send'"
+                  [disabled]="(!draft.trim() && !pending().length) || !!uploading()">Send</button>
         </form>
         @if (activity().length) {
           <details class="activity" open>
@@ -438,7 +442,7 @@ function sourcesMd(list: unknown): string {
                 <span class="plan-who">{{ p.agent }}</span>
                 @if (p.kind === 'task') { <span class="muted plan-for">delegated</span> }
                 <span class="pill {{ planPill(p) }}">{{ planLabel(p) }}</span>
-                <span class="muted plan-count">{{ doneCount(p) }}/{{ p.steps.length }}@if (p.revisions) { · replanned {{ p.revisions }}× }@if (p.resumed) { · resumed {{ p.resumed }}× }</span>
+                <span class="muted plan-count">{{ doneCount(p) }}/{{ p.steps.length }}@if (p.revisions) { · replanned {{ p.revisions }}× }@if (p.redirected) { · changed by you {{ p.redirected }}× }@if (p.resumed) { · resumed {{ p.resumed }}× }</span>
               </summary>
               @if (p.brief) { <div class="plan-brief muted">{{ p.brief }}</div> }
               <ol class="plan-steps">
@@ -939,6 +943,7 @@ export class ChatPage implements OnInit, OnDestroy {
         this.gotPlan(p, !replay);
         break;
       }
+      case 'message_picked_up': this.log(ev, `${ev['agent']} picked up your message${ev['step'] ? ` before step ${ev['step']}` : ''}`, 'deleg'); break;
       case 'plan_revised': this.log(ev, `${ev['agent']} replanned: now ${ev['steps']} next actions`, 'queue'); break;
       case 'delegation_started':
         if (ev['job_id']) this.jobParents.set(String(ev['job_id']), (ev['parent_job_id'] as string) ?? null);
@@ -981,7 +986,9 @@ export class ChatPage implements OnInit, OnDestroy {
     return names.length === 1 ? `${names[0]} is` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`;
   });
   addable = computed(() => this.ws.enabledAgents().filter(a => !this.isMember(a.id)));
-  placeholder = computed(() => this.thread()?.huddle
+  placeholder = computed(() => this.busy() && !this.thread()?.huddle
+    ? `Add to what ${this.agentName(this.lead())} is doing… it's picked up at the next action`
+    : this.thread()?.huddle
     ? `Message the huddle… @name for one agent, @huddle for everyone; otherwise ${this.agentName(this.lead())} answers`
     : 'Message…  (Enter to send, Shift+Enter for a new line, @name brings in another agent)');
 
@@ -1130,6 +1137,16 @@ export class ChatPage implements OnInit, OnDestroy {
 
   isProblem(m: Message) {
     return m.role === 'event' && PROBLEM_EVENTS.has(String(m.meta?.['kind'] ?? ''));
+  }
+  steerOf(m: Message): Steer | null { return (m.meta?.['steer'] as Steer | null) ?? null; }
+  /** What became of a message you sent while the agent was working, or '' for any other. */
+  steerText(m: Message): string {
+    const s = this.steerOf(m);
+    if (!s) return '';
+    if (s.status === 'waiting') return `Waiting for ${s.agent}'s next action`;
+    if (s.status === 'stopped') return `Not picked up: you pressed Stop first`;
+    if (s.step) return `Picked up before step ${s.step}`;
+    return s.where === 'reply' ? 'Picked up before the reply' : `Picked up by ${s.agent}`;
   }
   filesOf(m: Message): Attachment[] { return (m.meta?.['attachments'] as Attachment[]) ?? []; }
 

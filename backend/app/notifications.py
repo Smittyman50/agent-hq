@@ -35,7 +35,7 @@ from typing import Any
 from pydantic_ai import FunctionToolset, RunContext
 from sqlmodel import select
 
-from . import db, titles
+from . import db, steering, titles
 from .channels import CHAT_KINDS, ChannelError, address, driver_for
 from .config import settings
 from .models import (
@@ -729,7 +729,7 @@ class Inbox:
 
     async def _post(self, ch: NotificationChannel, sender: Sender, thread_id: str, text: str,
                     message_id: str) -> None:
-        await self.rt.enqueue_turn(thread_id, text, channel_id=ch.id, chat_id=sender.where,
+        await self.rt.enqueue_turn(thread_id, text, steer=True, channel_id=ch.id, chat_id=sender.where,
                                    channel_message_id=message_id, via=ch.name)
         await self.linger(thread_id, ch.id, sender.where)
 
@@ -884,6 +884,11 @@ async def reply_back(rt, thread_id: str, job, text: str, agent_name: str) -> Non
                 if raw:
                     v = json.loads(raw)
                     targets[(v["channel_id"], str(v.get("chat_id") or ""))] = None
+        # A chat you wrote from while this turn was already running gets the reply too.
+        for row in steering.picked_up(job.id):
+            m = row.meta or {}
+            if m.get("channel_id"):
+                targets.setdefault((m["channel_id"], str(m.get("chat_id") or "")), m.get("channel_message_id"))
         if not targets:
             return
         notice = Notice(type="agent_reply", thread_id=thread_id, agent_name=agent_name, title=agent_name,

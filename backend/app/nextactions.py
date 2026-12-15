@@ -19,6 +19,9 @@ way of working to ordinary requests, without the board or your approval:
 3. **Replanning.** A step that ends partial or failed, or says "PLAN:" in its result, gets a
    short revise request: KEEP, STOP, or new remaining steps (revise, parse_revision), at most
    AHQ_PLAN_MAX_REVISIONS times per request.
+   A message you send while it works is taken between steps: one short request decides
+   whether to keep, stop or replace the remaining steps (MESSAGE_RULES, app/steering.py),
+   which doesn't count towards that limit.
 4. **Restarts.** When the worker running a request shuts down (a deploy) or dies, the job
    is picked up again by a worker and carries on with the same plan: finished steps keep
    their results, the interrupted step runs again (told to check what it already made),
@@ -135,6 +138,23 @@ STOP <why, in one sentence>
 or the new remaining steps, numbered from 1, in this format (they replace all remaining steps):
 1. <short step title> | <what to do, and what done looks like>
 At most {max_steps} steps. Don't repeat steps that are done."""
+
+# When a message from you arrived while the agent worked (app/steering.py).
+MESSAGE_RULES = """\
+You keep the plan of next actions for {name}, an AI agent working through a request one
+step at a time. The user sent a message while it was working. Decide whether the remaining
+steps still fit what the user wants now. Where the message differs from the request, the
+message wins. Take the results of the finished steps into account too.
+
+Reply with exactly one of:
+KEEP
+  (the remaining steps still fit, or none are left and the reply can answer the message;
+  every later step and the reply are shown the message)
+STOP <why, in one sentence>
+  (the user wants the work stopped or cancelled, or the rest is no longer needed)
+or the new remaining steps, numbered from 1, in this format (they replace all remaining steps):
+1. <short step title> | <what to do, and what done looks like>
+At most {max_steps} steps. Don't repeat steps that are done unless the message asks for it."""
 
 STEP_RULES = """\
 You're working through a request as next actions, one step at a time. This run is one
@@ -332,6 +352,15 @@ def _plan_lines(plan: dict, current: int | None = None, *, results: bool = True)
     return "\n".join(rows)
 
 
+def messages_text(plan: dict) -> str:
+    """What you said while the agent worked on this plan, for its steps and its reply."""
+    said = plan.get("messages") or []
+    if not said:
+        return ""
+    return ("\n\nWhile you worked on this, the user added (where it differs from the request, "
+            "it wins):\n" + "\n\n".join(_clip(m["text"], 3000) for m in said))
+
+
 STEP_HEAD = "[Next actions: step "
 FINAL_MARK = "\n\n[You worked through this request as next actions. Results:\n"
 
@@ -348,7 +377,7 @@ def step_prompt(plan: dict, step: dict, request: str) -> str:
                  "be there: check your workbench and read_notes, keep what's done and finish the rest.]")
     return (f"{STEP_HEAD}{step['n']} of {len(plan['steps'])}]\n"
             f"Request: {plan.get('brief') or _clip(request, 1500)}\n\n"
-            f"The user's message:\n{_clip(request, 3000)}\n\n"
+            f"The user's message:\n{_clip(request, 3000)}{messages_text(plan)}\n\n"
             f"Plan:\n{_plan_lines(plan, step['n'])}{carried}\n\n"
             f"Your step now: {step['n']}. {step['title']}\n{step.get('details') or ''}".rstrip() + again)
 
@@ -370,6 +399,18 @@ def revise_prompt(plan: dict, step: dict) -> str:
     return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}\n\n"
             f"Step {step['n']} ({step['title']}) just finished: {step['status']}.\n"
             f"{_clip(step.get('summary') or '', 800)}\n{_clip(step.get('details') or '', 800)}").strip()
+
+
+def message_prompt(plan: dict, messages: list[dict], batch: list[dict]) -> str:
+    """For MESSAGE_RULES: the plan, how the steps that just ran went, and the new messages."""
+    ran = "".join(f"\n\nStep {s['n']} ({s['title']}) just finished: {s['status']}.\n"
+                  f"{_clip(s.get('summary') or '', 800)}\n{_clip(s.get('details') or '', 800)}".rstrip()
+                  for s in batch)
+    earlier = [m for m in plan.get("messages") or [] if m not in messages]
+    before = ("\n\nThe user had already added:\n" + "\n\n".join(_clip(m["text"], 1000) for m in earlier)
+              if earlier else "")
+    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{ran}{before}\n\n"
+            "The user's new message:\n" + "\n\n".join(_clip(m["text"], 3000) for m in messages))
 
 
 def _source_key(src: dict) -> str:
@@ -443,7 +484,7 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
                 + "; ".join(files) + ". Don't send them again unless you changed them.")
     why += ("\nSend each finished file once. Sending a file again with the same name, or "
             "another archive of the same thing (a .zip after a .tar.gz), replaces the earlier one.")
-    return (f"{request}{FINAL_MARK}"
+    return (f"{request}{messages_text(plan)}{FINAL_MARK}"
             + "\n".join(rows) + why +
             f"\n{to} now, from these results; your scratch pad has the notes (read_notes). "
             "Don't redo the work: use tools only to check or fix something small, or to send "
@@ -519,14 +560,19 @@ def ready_steps(plan: dict, width: int) -> list[dict]:
     return out
 
 
-def replace_remaining(plan: dict, steps: list[dict]) -> None:
+def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> None:
+    """New remaining steps. `asked`: because of a message from you, which doesn't use up the
+    plan's revisions, and gets a full plan's worth of steps however many are done."""
     kept = [s for s in plan["steps"] if s["status"] != "pending"]
-    room = max(0, settings.plan_max_steps - len(kept))
+    room = settings.plan_max_steps if asked else max(0, settings.plan_max_steps - len(kept))
     for i, s in enumerate(steps[:room], len(kept) + 1):
         kept.append({"n": i, "title": s["title"], "details": s.get("details", ""),
                      "status": "pending", "summary": "", "started_at": None, "finished_at": None})
     plan["steps"] = kept
-    plan["revisions"] += 1
+    if asked:
+        plan["redirected"] = plan.get("redirected", 0) + 1
+    else:
+        plan["revisions"] += 1
 
 
 def skip_remaining(plan: dict, status: str = "skipped") -> None:

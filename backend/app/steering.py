@@ -1,0 +1,113 @@
+"""Messages you send an agent while it's working on a request.
+
+Without this, a message sent mid-request was a new turn that waited for the conversation
+lock, so the agent only saw it once the whole request was finished. Now it goes to the turn
+that's running, and the agent takes it into account at its next action:
+
+* **working through next actions** (app/nextactions.py): between steps. The step in progress
+  finishes, then the remaining steps are kept, replaced or stopped in the light of it
+  (Runtime._weigh_messages), and every later step and the reply are given it;
+* **one run** (a request that wasn't planned, or the reply after the last step): with the
+  next model request, after the tool call in progress (Runtime.build_agent).
+
+A row per message (SteeringMessage) is the source of truth, so a message survives a worker
+restart. Its status only ever moves from "waiting", once, with a conditional update, so
+whoever gets there first decides what happens to it:
+
+  waiting -> picked_up   the running turn took it
+          -> queued      the turn ended first: it became a turn of its own, as before
+          -> stopped     you pressed Stop before it was picked up
+
+The sender adds the row and then looks at the job again; the worker finishes the job and then
+looks for rows. Whichever order those land in, one of the two sees the other's, so a message
+can't fall in between. The message in the chat carries the same state in its meta ("steer").
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import update as sa_update
+from sqlmodel import col, select
+
+from . import db
+from .models import Job, JobKind, JobStatus, SteeringMessage
+
+WAITING, PICKED_UP, QUEUED, STOPPED = "waiting", "picked_up", "queued", "stopped"
+
+NOTE = ("[The user sent this while you were working on their request. Take it into account from "
+        "here on: where it differs from the request or from what you planned, it wins. Keep what "
+        "you've already done that still fits.]")
+
+
+def running_turn(thread_id: str, agent_id: str) -> Job | None:
+    """The turn this agent is working on in this conversation. The oldest, when another has
+    been picked up and waits behind it for the conversation."""
+    with db.session() as s:
+        return s.exec(select(Job).where(
+            Job.origin_thread_id == thread_id, Job.assignee_agent_id == agent_id,
+            Job.kind == JobKind.turn, Job.status == JobStatus.running)
+            .order_by(col(Job.created_at))).first()
+
+
+def add(job: Job, *, message_id: str, text: str, meta: dict[str, Any]) -> SteeringMessage:
+    row = SteeringMessage(job_id=job.id, thread_id=job.origin_thread_id, agent_id=job.assignee_agent_id,
+                          message_id=message_id, text=text, meta=meta)
+    with db.session() as s:
+        s.add(row)
+        s.commit()
+        s.refresh(row)
+    return row
+
+
+def move(row_id: str, to: str, *, step: int | None = None) -> bool:
+    """Take a waiting message out of waiting. False: something else already did."""
+    with db.session() as s:
+        done = s.exec(sa_update(SteeringMessage)
+                      .where(col(SteeringMessage.id) == row_id, col(SteeringMessage.status) == WAITING)
+                      .values(status=to, step=step, settled_at=datetime.now(timezone.utc)))
+        s.commit()
+        return done.rowcount == 1
+
+
+def _rows(job_id: str, status: str) -> list[SteeringMessage]:
+    with db.session() as s:
+        return list(s.exec(select(SteeringMessage).where(
+            SteeringMessage.job_id == job_id, SteeringMessage.status == status)
+            .order_by(col(SteeringMessage.created_at))).all())
+
+
+def settle(job_id: str, to: str, *, step: int | None = None) -> list[SteeringMessage]:
+    """Move every waiting message of a job to `to`; returns the ones this call moved."""
+    return [r for r in _rows(job_id, WAITING) if move(r.id, to, step=step)]
+
+
+def waiting(job_id: str) -> bool:
+    return bool(_rows(job_id, WAITING))
+
+
+def left_behind() -> list[str]:
+    """Finished jobs that still have a waiting message: their worker died before passing it
+    on, or was from before this existed (it was finishing up during an upgrade)."""
+    with db.session() as s:
+        return list(s.exec(select(SteeringMessage.job_id).join(
+            Job, col(Job.id) == col(SteeringMessage.job_id)).where(
+            SteeringMessage.status == WAITING,
+            col(Job.status).in_([JobStatus.done, JobStatus.failed])).distinct()).all())
+
+
+def picked_up(job_id: str) -> list[SteeringMessage]:
+    """The messages a job has taken, oldest first: a turn that starts again after its worker
+    died needs them, since the run that took them is gone."""
+    return _rows(job_id, PICKED_UP)
+
+
+def entry(row: SteeringMessage) -> dict[str, Any]:
+    """A message as it's kept with a run or on a plan."""
+    return {"id": row.id, "text": row.text, "attachments": list((row.meta or {}).get("attachments") or [])}
+
+
+def note(messages: list[dict]) -> str:
+    """The messages as a prompt for the agent."""
+    return NOTE + "\n" + "\n\n".join(m["text"].strip() for m in messages)

@@ -17,6 +17,9 @@ AHQ_RECONCILE_AFTER seconds:
 * queued, with its entry, in a pool no live worker serves: logged (once an hour per pool),
   since nothing will run it until a worker for that pool starts.
 
+The same loop also passes on messages you sent an agent mid-request whose turn ended without
+picking them up or handing them on (app/steering.py): each gets a turn of its own.
+
 Putting a job back is safe even if it turns out to be finished after all: a worker skips a
 job that is already done or failed.
 """
@@ -77,10 +80,15 @@ async def reconcile(broker: Broker, *, after: float | None = None) -> dict[str, 
     return report
 
 
-async def loop(broker: Broker) -> None:
+async def loop(broker: Broker, rt: Any = None) -> None:
     while True:
         await asyncio.sleep(settings.reconcile_interval)
         try:
             await reconcile(broker)
         except Exception:
             log.exception("job reconcile failed")
+        if rt is not None:
+            try:
+                await rt.release_left_messages()
+            except Exception:
+                log.exception("passing on messages left by finished turns failed")

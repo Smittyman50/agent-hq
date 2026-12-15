@@ -77,7 +77,7 @@ flowchart LR
 - **Tools on demand:** each model request is offered the tools the agent actually uses, with the rest a `load_tools` call away, so small local models don't re-read dozens of unused tool definitions.
 - **Delegation:** supervisors hand tasks to other agents, in the foreground or the background, and get structured results back, including the sources the work rests on (URL, title, displayed date), so claims can be checked without redoing the research.
 - **Huddles:** several agents in one chat, addressed with @mentions (or @huddle for everyone).
-- **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption.
+- **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption. Message an agent while it works and it adjusts at its next action.
 - **Standing goals:** a Kanban board per agent (Backlog, Ready, In progress, Done) with WIP limits. You approve proposed goals and confirm done claims. With a team, an agent works a goal's actions in parallel with other agents or sub-agents.
 - **Scheduled tasks:** plain-language or cron schedules, each run in its own conversation.
 - **Sub-agents:** off, ask or allowed per agent, with limits and a usage ledger. Agents that may not spawn can request it, and duplicates of an existing agent are refused.

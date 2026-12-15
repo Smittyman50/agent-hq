@@ -79,7 +79,9 @@ def list_messages(thread_id: str, s: Session = Depends(get_session)):
 @router.post("/api/threads/{thread_id}/messages", status_code=202)
 async def post_message(thread_id: str, body: MessageIn, request: Request,
                        s: Session = Depends(get_session)):
-    """Queues a turn for the thread's agent; the reply arrives over the WebSocket."""
+    """Queues a turn for the thread's agent; the reply arrives over the WebSocket. If that
+    agent is already working on a turn here, the message goes to that turn instead, at its
+    next action (app/steering.py), and job_id is the running turn's."""
     t = s.get(Thread, thread_id)
     if not t or t.deleted_at is not None:
         raise HTTPException(404)
@@ -93,7 +95,7 @@ async def post_message(thread_id: str, body: MessageIn, request: Request,
         raise HTTPException(422, str(e)) from None
     if any(a.message_id is not None or a.source != "user" for a in files):
         raise HTTPException(409, "a file was already sent; attach it again")
-    jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content,
+    jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True,
                                                          attachments=[a.id for a in files])
     job = jobs[0]
     return {"accepted": True, "job_id": job.id, "pool": job.pool,

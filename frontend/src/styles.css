@@ -823,3 +823,7 @@ a.file { text-decoration: none; }
 .msg .who .stamp { font-size: 11px; color: var(--muted); font-weight: normal; margin-left: 2px; }
 .msg.event .who .stamp { color: var(--muted); }
 .msg.user .who.you { justify-content: flex-end; }
+
+/* What became of a message sent while the agent was working */
+.steer-note { font-size: 11px; color: var(--muted); text-align: right; margin-top: 3px; }
+.steer-note.waiting { font-style: italic; }

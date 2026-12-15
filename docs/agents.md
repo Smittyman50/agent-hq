@@ -56,6 +56,28 @@ A local model given a big request in one run ("build me a Zork-style text advent
 
 **API:** `GET /api/threads/{id}/plans` returns the conversation's plans, oldest first: live ones from Valkey, and finished ones from the database (the newest 50). Live updates come as `plan` events (the whole plan) on the conversation's WebSocket, along with `planning` and `plan_revised`.
 
+## Messages while an agent is working
+
+You don't have to wait for an agent to finish, or stop it, to change what it's doing. Send a message while it works on a request and the running turn picks it up at its **next action**. Nothing in progress is interrupted.
+
+- **A request worked as next actions:** the step in progress finishes. Then one short request, at the agent's planning level, weighs your message against the plan: keep the remaining steps, replace them, or stop. Every later step and the reply are shown your message, and where it differs from the original request, your message wins. Steps running side by side all finish first. Changing the plan this way doesn't use up `AHQ_PLAN_MAX_REVISIONS`, and new steps get a full plan's worth of room however many are done. A message sent during the last step can still add steps; otherwise the reply takes it into account.
+- **A request worked in one run** (or the reply being written after the last step): your message goes in with the next model request, after the tool call in progress. Files you attach go with it.
+- **Too late for this turn:** if the agent was already on its last model request, your message becomes a turn of its own, right after the reply.
+
+Under your message the chat says what became of it: *Waiting for Duke's next action*, then *Picked up before step 3*. The Next actions panel counts the plans you changed (*changed by you 1×*), and the live activity log shows the moment it was picked up.
+
+**Stop still means stop.** A message that was waiting when you pressed Stop is dropped and marked *Not picked up*. One you send after pressing Stop is a new request.
+
+**Huddles.** A message goes to whoever it's addressed to, as usual: if that one agent is already working in this conversation it picks the message up at its next action, and any other agent gets its own turn. A message to several agents, or to `@huddle`, always queues turns.
+
+**Telegram and Discord** work the same way, and the chat you wrote from gets the reply, even when the request was started somewhere else.
+
+Waiting messages are rows in the database (`steeringmessage`), so they survive a worker restart, and a turn that starts again after a crash is given the messages it had already taken. If a turn ends without dealing with one, it gets a turn of its own, at the latest on the next `AHQ_RECONCILE_INTERVAL` pass. In Phoenix each is an event of its own in the turn's trace, `message from you picked up by <agent>`, with the message, where it was picked up and how long it waited.
+
+This is for the agent you're talking to. Work it has delegated carries on until it reports back, and can only be stopped, not redirected.
+
+**API:** `POST /api/threads/{id}/messages` returns the running turn's `job_id` when the message went to it. The message's `meta.steer` holds `status` (`waiting`, `picked_up`, `stopped`), `job_id`, `agent`, `step` and `where`, and a `message_picked_up` event is sent on the conversation's WebSocket.
+
 ## Scheduled tasks
 
 The **Scheduler** (above Settings in the sidebar) gives agents tasks to run on a schedule: every N hours, daily, on chosen days of the week, monthly, or any cron expression.
