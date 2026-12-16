@@ -24,6 +24,7 @@ class AgentIn(BaseModel):
     model: str = ""
     vision_provider_id: str | None = None
     vision_model: str = ""
+    vision_same_model: bool = False
     vision_coords: str = "relative_1000"
     vision_zoom: bool = True
     sees_images: bool = False
@@ -111,6 +112,8 @@ def _clear_other_defaults(s: Session, keep_id: str) -> None:
 
 
 def _check_provider(s: Session, body: AgentIn) -> None:
+    if body.vision_same_model:  # it follows the agent's own model; don't keep a leftover choice
+        body.vision_provider_id, body.vision_model = None, ""
     for pid, model, what in ((body.provider_id, body.model, "model"),
                              (body.vision_provider_id, body.vision_model, "vision model"),
                              (body.fallback_provider_id, body.fallback_model, "fallback model")):

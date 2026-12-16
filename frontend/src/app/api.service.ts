@@ -18,6 +18,7 @@ export interface AgentDef {
   model: string;
   vision_provider_id: string | null;
   vision_model: string;
+  vision_same_model?: boolean; // its own model is the vision model too (the two above are unused)
   vision_coords: 'relative_1000' | 'pixels';
   vision_zoom: boolean;
   sees_images?: boolean;   // image attachments go to its own (multimodal) model
@@ -624,7 +625,7 @@ export interface HqEvent { type: string; [k: string]: any; }
 
 export function blankAgent(): AgentDef {
   return { name: '', description: '', pronouns: '', instructions: '', provider_id: null, model: '',
-    vision_provider_id: null, vision_model: '', vision_coords: 'relative_1000', vision_zoom: true, sees_images: false,
+    vision_provider_id: null, vision_model: '', vision_same_model: false, vision_coords: 'relative_1000', vision_zoom: true, sees_images: false,
     fallback_provider_id: null, fallback_model: '', thinking: '', memory_enabled: true, pool: 'default',
     tool_server_ids: [], delegates: [], desktop_url: null, is_default: false, enabled: true,
     subagent_mode: 'off', subagent_limits: defaultSubagentLimits(), learning_mode: 'propose', use_profile: true, goal_wip: 1,

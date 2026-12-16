@@ -200,7 +200,7 @@ import { Avatar } from './avatar';
               <h3>Desktop settings</h3>
               <label>Desktop viewer URL <small>where you watch and take over its desktop; filled in for desktops Agent HQ runs</small>
                 <input name="desktop_url" [(ngModel)]="d.desktop_url" placeholder="/desktops/desktop-1/"></label>
-              @if (d.vision_model) {
+              @if (visionName(d); as vm) {
                 <label class="narrow">Coordinates its vision model returns
                   <select name="vcoords" [(ngModel)]="d.vision_coords">
                     <option value="relative_1000">0–1000 scale (Qwen-VL family, Holo)</option>
@@ -208,7 +208,7 @@ import { Avatar } from './avatar';
                   </select></label>
                 <label class="check"><input type="checkbox" name="vzoom" [(ngModel)]="d.vision_zoom">
                   Zoom in to double-check clicks</label>
-                <p class="hint inline-hint">How {{ d.vision_model }} finds things to click on the screen.</p>
+                <p class="hint inline-hint">How {{ vm }} finds things to click on the screen.</p>
               } @else {
                 <p class="hint inline-hint">With a vision model (below), it finds things to click on the screen by
                   description, and its settings for that show here.</p>
@@ -338,16 +338,19 @@ import { Avatar } from './avatar';
         </fieldset>
 
         <fieldset>
-          <legend>Vision model <small>looks at the desktop and attached images for this agent</small></legend>
-          <p class="hint inline-hint">Optional. When set, this agent never receives screenshots itself: it gets
-            look / locate / click_on tools (with a desktop tool server) and look_at_attachment, and this model does the looking.
-            A small local vision model (e.g. qwen3-vl:8b, Holo2) keeps the main model text-only.</p>
+          <legend>Vision <small>how this agent sees its desktop and the images you attach</small></legend>
+          <p class="hint inline-hint">The vision model looks at the desktop for this agent and answers its questions about images.
+            A small local one (e.g. qwen3-vl:8b, Holo2) lets the agent's own model be text-only.</p>
           <hq-model-picker label="Vision model" [providers]="providers()" [optional]="true" noneLabel="No vision model"
+            sameLabel="Same as this agent's model" [(same)]="d.vision_same_model"
             [(providerId)]="d.vision_provider_id" [(modelName)]="d.vision_model" />
-          <label class="check"><input type="checkbox" name="seesimg" [(ngModel)]="d.sees_images">
-            Model sees images: send image attachments straight to this agent's own model (it must be multimodal)</label>
-          <p class="hint inline-hint">Off: the agent asks its vision model about attached images with look_at_attachment.
-            With neither, it can read documents but not images.</p>
+          <p class="hint inline-hint">{{ visionHint(d) }}</p>
+          <label>Images attached to a chat
+            <select name="seesimg" [(ngModel)]="d.sees_images">
+              <option [ngValue]="false">{{ visionName(d) ? 'Ask the vision model about them' : 'Not seen (no vision model)' }}</option>
+              <option [ngValue]="true">Send to this agent's model</option>
+            </select></label>
+          <p class="hint inline-hint">{{ imagesHint(d) }}</p>
         </fieldset>
 
         <fieldset>
@@ -514,6 +517,26 @@ export class AgentsPage implements OnInit {
     return how + 'One that doesn\'t start goes back to the agent with the error, to fix. After three failed tries you get it, marked as failed.';
   }
 
+  /** The model that looks at things for it: its vision model, or its own; '' when it has none. */
+  visionName(d: AgentDef) { return d.vision_same_model ? d.model : d.vision_model; }
+
+  visionHint(d: AgentDef) {
+    if (!this.visionName(d)) return 'Without a vision model, an agent with a desktop gets the raw screenshots and works out ' +
+      'where to click by itself, so its own model must be multimodal.';
+    const how = 'On a desktop, the agent gets tools to look at the screen and click things by description (look, locate, ' +
+      'click_on) instead of screenshots. ';
+    return d.vision_same_model
+      ? how + 'Its own model answers them in separate requests, so it must be multimodal. Change the agent\'s model and this follows.'
+      : how + 'The vision model answers them.';
+  }
+
+  imagesHint(d: AgentDef) {
+    if (d.sees_images) return 'The images go into the conversation with your message, so its own model must be multimodal. ' +
+      'This doesn\'t change how it sees its desktop.';
+    if (!this.visionName(d)) return 'The agent can read attached documents, but not images.';
+    return 'The agent asks about an image when it needs to (look_at_attachment) and gets an answer in text.';
+  }
+
   learningHint(mode: string) {
     if (mode === 'auto') return 'New skills and improvements this agent writes are saved at once; you\'re told, and can roll back.';
     if (mode === 'off') return 'This agent can\'t propose skills.';
@@ -626,6 +649,8 @@ export class AgentsPage implements OnInit {
     d.next_actions ??= 'auto';
     d.from_plan ??= 'decide';
     d.launch_check ??= 'off';
+    d.vision_same_model ??= false;
+    d.sees_images ??= false;
     d.goal_team_size ??= 1;
     d.thinking ??= '';
     this.lastLevel = this.reasoningLevel(d);

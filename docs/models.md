@@ -149,7 +149,11 @@ Set a **Vision model** on an agent, for example `qwen3-vl:8b` from your Ollama p
 - `locate(description)`: the x/y position of something described in words.
 - `click_on(description)`: locate it, then click.
 
-The vision model does the looking. Screenshot tools on that agent's desktop servers are hidden from the main model.
+To use one multimodal model for everything, choose **Same as this agent's model** instead of a provider. The agent works through the same tools, its own model answers them in separate requests, and changing the agent's model changes both.
+
+The vision model does the looking. Screenshot tools on that agent's desktop servers are hidden from the main model. With **No vision model**, an agent with a desktop gets the raw screenshots and works out click positions itself, so its own model must be multimodal.
+
+How the agent sees images you attach to a chat is a separate choice, **Images attached to a chat** (see [Images, two ways](memory-and-knowledge.md#file-attachments)).
 
 Two settings tune it for the vision model you pick (on the agent's page under **Workspaces → Desktop settings**, once it has a desktop and a vision model):
 - **Coordinates:** *0–1000 scale* for the Qwen-VL family and Holo models; *pixels* for UI-TARS.

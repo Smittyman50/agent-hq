@@ -87,6 +87,17 @@ def build_agent_model(agent: AgentDef) -> Model:
     return build_model_for(agent.provider_id, agent.model, agent.name)
 
 
+def vision_ref(agent: AgentDef) -> tuple[str | None, str]:
+    """(provider id, model) of the agent's vision model; the model is "" when it has none."""
+    if agent.vision_same_model:
+        return agent.provider_id, agent.model
+    return agent.vision_provider_id, agent.vision_model
+
+
+def build_vision_model(agent: AgentDef) -> Model:
+    return build_model_for(*vision_ref(agent), f"{agent.name} (vision)")
+
+
 def describe_model(provider_id: str | None, model: str) -> str:
     if not provider_id:
         return model

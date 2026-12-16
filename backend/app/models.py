@@ -113,6 +113,9 @@ class AgentDef(SQLModel, table=True):
     # look / locate / click_on tools, and this model looks at the screen for it.
     vision_provider_id: str | None = Field(default=None, foreign_key="modelprovider.id")
     vision_model: str = ""
+    # The agent's own model is its vision model too, whatever it is set to (the two fields
+    # above are then unused; see llm.vision_ref). It still looks through the same tools.
+    vision_same_model: bool = False
     # How the vision model reports positions: "relative_1000" (0-1000 scale, Qwen-VL
     # family, Holo) or "pixels" (absolute pixels of the image it was given, UI-TARS).
     vision_coords: str = "relative_1000"

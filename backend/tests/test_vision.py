@@ -197,3 +197,33 @@ async def test_a_provider_without_a_model_is_refused(hq):
     r = await hq.http.post("/api/agents", json={"name": "Duke", "provider_id": p["id"], "model": "gpt-6.1",
                                                 "fallback_provider_id": p["id"]})
     assert r.status_code == 422 and "fallback model" in r.json()["detail"]
+
+
+async def test_same_as_the_agents_model(hq, tmp_path, monkeypatch):
+    """vision_same_model: the agent's own model answers look / click_on, in its own requests."""
+    def both(messages, info):
+        return vision_user(messages, info) if info.function_tools else fake_vision(messages, info)
+
+    SCRIPTS["both"] = both
+    await hq.start_worker()
+    a, t, log = await _setup(hq, tmp_path, monkeypatch)
+    p = (await hq.http.post("/api/providers", json={"name": "Old eyes", "kind": "ollama"})).json()
+    r = await hq.http.put(f"/api/agents/{a['id']}", json={
+        **a, "model": "fake:both", "vision_same_model": True,
+        "vision_provider_id": p["id"], "vision_model": "leftover"})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    # The choice it replaced is dropped, so that provider isn't in use any more.
+    assert got["vision_same_model"] is True and got["vision_model"] == "" and got["vision_provider_id"] is None
+    assert (await hq.http.delete(f"/api/providers/{p['id']}")).status_code == 204
+    await hq.say(t["id"], "sign in please")
+    [reply] = await hq.wait_agent_replies(t["id"], 1)
+    assert '"clicked": true' in reply and len(_clicks(log)) == 1
+    assert {"look", "locate", "click_on"} <= SEEN["main_tools"]
+    assert not any(n.endswith("screenshot") for n in SEEN["main_tools"])
+    assert len(SEEN["vision_images"]) == 2  # the screen, then the zoomed check
+
+
+async def test_agents_keep_their_vision_model_by_default(hq):
+    a = await hq.agent(name="Eyes", model="fake:echo", vision_model="fake:vision")
+    assert a["vision_same_model"] is False and a["vision_model"] == "fake:vision"

@@ -12,14 +12,16 @@ let nextId = 0;
     <div class="inline model-row">
       @if (showProvider()) {
       <label>{{ label() }} provider
-        <select [ngModel]="providerId()" (ngModelChange)="setProvider($event)">
+        <select [ngModel]="same() ? SAME : providerId()" (ngModelChange)="setProvider($event)">
           @if (optional()) { <option [ngValue]="null">{{ noneLabel() }}</option> }
+          @if (sameLabel()) { <option [ngValue]="SAME">{{ sameLabel() }}</option> }
           @for (p of providers(); track p.id) {
             <option [ngValue]="p.id">{{ p.name }}{{ p.enabled ? '' : ' (disabled)' }}</option>
           }
           @if (!optional()) { <option [ngValue]="null">Custom model spec (advanced)</option> }
         </select></label>
       }
+      @if (!same()) {
       <label>{{ label() }}
         @if (providerId()) {
           <small>{{ status() }} <a href="" (click)="$event.preventDefault(); load()">refresh</a></small>
@@ -35,6 +37,7 @@ let nextId = 0;
             [disabled]="optional() && !providerId() && !modelName()" [class.needs]="providerId() && !modelName()"
             [placeholder]="providerId() ? 'type a model name' : (optional() ? '' : 'provider:model')">
         }</label>
+      }
     </div>
     @if (providerId() && !modelName()) {
       <p class="hint inline-hint needs-hint">Choose a {{ label().toLowerCase() }} for this provider before saving.</p>
@@ -55,6 +58,11 @@ export class ModelPicker {
   showProvider = input(true);
   providerId = model<string | null>(null);
   modelName = model<string>('');
+
+  /** With a label, offers "the same model as ..." as a choice; `same` is then true and no model is picked. */
+  sameLabel = input('');
+  same = model<boolean | undefined>(false);
+  readonly SAME = '__same__';
 
   listId = `models-${nextId++}`;
   models = signal<ModelInfo[]>([]);
@@ -79,8 +87,10 @@ export class ModelPicker {
     effect(() => { this.providerId(); this.load(); });
   }
 
-  setProvider(id: string | null) {
-    if (id !== this.providerId()) { this.modelName.set(''); this.typing.set(false); }
+  setProvider(choice: string | null) {
+    const id = choice === this.SAME ? null : choice;
+    this.same.set(choice === this.SAME);
+    if (this.same() || id !== this.providerId()) { this.modelName.set(''); this.typing.set(false); }
     this.providerId.set(id);
   }
 

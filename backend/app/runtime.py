@@ -67,7 +67,7 @@ from . import activity, approvals, audit, clock, context, db, evals, knowledge, 
 from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
 from .broker import Broker
 from .config import settings
-from .llm import build_agent_model, build_model_for, describe_model
+from .llm import build_agent_model, build_model_for, describe_model, vision_ref
 from . import memory
 from .telemetry import TRACER, current_traceparent, finish_step_span, job_span, message_span, set_output, step_span
 from opentelemetry import trace
@@ -797,7 +797,7 @@ def _find_exc(exc: BaseException | None, kind: type) -> BaseException | None:
 
 
 def has_vision(agent: AgentDef) -> bool:
-    return bool(agent.vision_model) and bool(desktop_servers(agent))
+    return bool(vision_ref(agent)[1]) and bool(desktop_servers(agent))
 
 
 def memory_on(agent: AgentDef) -> bool:
@@ -3704,14 +3704,14 @@ class Runtime:
             if a.kind != "image":
                 return f"{a.name} is not an image; read it with read_attachment."
             me = load_agent(ctx.deps.agent_id)
-            if me.vision_model:
+            if vision_ref(me)[1]:
                 return await ask_image(me, question, att.image_png(a), ctx.deps.thread_id)
             if me.sees_images:
                 return ToolReturn(return_value=f"Here is {a.name}; look at it to answer: {question}",
                                   content=[att.model_image(a)])
             return (f"You have no way to see images: no vision model is set for you. Tell the "
-                    f"user you can't view {a.name}, and that they can set a vision model (or "
-                    "turn on 'Model sees images' for a multimodal model) under Settings → Agents.")
+                    f"user you can't view {a.name}, and that they can set a vision model (or, for "
+                    "a multimodal model, send attached images to it) under Settings → Agents → Vision.")
 
         async def attachment_to_workbench(ctx: RunContext[RunDeps], attachment_id: str,
                                           path: str = "") -> dict:

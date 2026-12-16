@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from PIL import Image
 from pydantic_ai import Agent, BinaryContent
 
-from .llm import build_model_for
+from .llm import build_vision_model
 from .models import AgentDef, ToolServer
 
 _has_screenshot: dict[str, bool] = {}
@@ -114,9 +114,7 @@ class DesktopEyes:
     thread_id: str | None = None  # traces group vision calls with the conversation
 
     def _vision_agent(self) -> Agent:
-        model = build_model_for(self.agent.vision_provider_id, self.agent.vision_model,
-                                f"{self.agent.name} (vision)")
-        return Agent(model, name=f"{self.agent.name} vision", output_type=str)
+        return Agent(build_vision_model(self.agent), name=f"{self.agent.name} vision", output_type=str)
 
     async def _call(self, tool: str, args: dict):
         from .runtime import mcp_toolset
@@ -175,8 +173,7 @@ IMAGE_PROMPT = ("You are looking at an image a user attached to a conversation, 
 
 async def ask_image(agent: AgentDef, question: str, png: bytes, thread_id: str | None = None) -> str:
     """The agent's vision model answers a question about an attached image."""
-    model = build_model_for(agent.vision_provider_id, agent.vision_model, f"{agent.name} (vision)")
-    r = await Agent(model, name=f"{agent.name} vision", output_type=str).run(
+    r = await Agent(build_vision_model(agent), name=f"{agent.name} vision", output_type=str).run(
         [IMAGE_PROMPT.format(q=question), BinaryContent(data=png, media_type="image/png")],
         conversation_id=thread_id)
     return str(r.output).strip()
