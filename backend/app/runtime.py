@@ -64,7 +64,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
+from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -1397,6 +1397,7 @@ class ObservedToolset(WrapperToolset):
     # A shared desktop resource: one conversation at a time (app/resources.py).
     lease_resource_id: str | None = None
     source: str = "internal"  # internal (Agent HQ's own tools) | mcp (your tool servers)
+    progress: Any = None  # this run's takestock.Progress
 
     async def call_tool(self, name, tool_args, ctx: RunContext[RunDeps], tool):
         d = ctx.deps
@@ -1442,6 +1443,8 @@ class ObservedToolset(WrapperToolset):
         await activity.tool_finished(self.broker.r, agent_id=d.agent_id, agent=self.agent_name,
                                      job_id=d.job_id, tool=name, started=timed,
                                      error=str(result)[:200] if isinstance(result, Refusal) else None)
+        if self.progress is not None and not isinstance(result, Refusal):
+            self.progress.did(name, getattr(getattr(tool, "tool_def", None), "metadata", None), tool_args)
         step["result"] = _brief(result)
         step["result_full"] = _brief(result, 8000)
         await self.broker.publish(d.thread_id, "tool_result", agent=self.agent_name,
@@ -2341,7 +2344,8 @@ class Runtime:
                     knowledge_context: str = "", window: int | None = None,
                     thread_id: str | None = None,
                     model_settings: ModelSettings | None = None,
-                    request_budget: int | None = None, step: bool = False) -> Agent:
+                    request_budget: int | None = None, step: bool = False,
+                    fresh_after: int = 0, record: takestock.Record | None = None) -> Agent:
         """`step`: one next action of a planned request (app/nextactions.py): it hands in a
         WorkResult like a delegate, without the chat-only tools (goal board, huddle note)."""
         instructions = [agent.instructions or f"You are {agent.name}."]
@@ -2484,9 +2488,11 @@ class Runtime:
                                        window=window)
         # Times each model request, so a server error can be told apart from a cut-off.
         request_clock = RequestClock()
+        progress = takestock.Progress(fresh_after, record)
 
         def process_history(ctx: RunContext[RunDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
             request_clock.mark(messages)
+            progress.request(ctx.usage.requests, messages)  # raises takestock.Stuck
             out = trimmer(messages)
             if request_budget:  # this run's last chance: tell it to wrap up near the limit
                 out = with_budget_note(out, ctx.usage.requests, request_budget)
@@ -2509,7 +2515,7 @@ class Runtime:
         shared = resources.shared_desktops([desk for _, desk in toolsets if desk])
         observed = [ObservedToolset(t, agent_name=agent.name, broker=self.broker, desktop_server_id=desk,
                                     lease_resource_id=shared.get(desk) if desk else None,
-                                    source="mcp" if i < mcp_count else "internal")
+                                    source="mcp" if i < mcp_count else "internal", progress=progress)
                     for i, (t, desk) in enumerate(toolsets)]
         script_targets[:] = [(getattr(t, "ahq_server", None), observed[i], getattr(t, "ahq_renamed", {}))
                              for i, (t, _) in enumerate(toolsets[:mcp_count])]
@@ -2603,6 +2609,13 @@ class Runtime:
         in_flight: list[int | None] = [None]  # tokens the failed request had written, if known
 
         run_think = think
+        # Taking stock and starting fresh (app/takestock.py) on the main model: once for going
+        # round in circles, once for running out of requests. Not for a sub-agent, whose short
+        # budget its delegator set, nor in a test run.
+        record = takestock.Record()
+        task = prompt  # what a run that starts over is given
+        fresh_starts = ({"stuck", "spent"} if not agent.is_subagent and deps.replay is None
+                        and takestock.after(agent) > 0 else set())
 
         async def attempt(on_fallback: bool, text: str | None, resume: list | None = None,
                           think: str | None = None, limits: UsageLimits | None = None):
@@ -2647,7 +2660,10 @@ class Runtime:
                                                 **(await thinking.settings_for(
                                                     agent, on_fallback=on_fallback, override=think) or {}),
                                                 **limit_settings(agent, on_fallback=on_fallback, timed=not on_fallback)}) or None),
-                                            request_budget=budget, step=step)
+                                            request_budget=budget, step=step,
+                                            fresh_after=(takestock.after(agent)
+                                                         if "stuck" in fresh_starts and not on_fallback else 0),
+                                            record=record if fresh_starts and not on_fallback else None)
                 start = resume if resume is not None else history
                 start = await self._fit_history(agent, pa_agent, start, window, text or "", deps)
                 if resume is None:
@@ -2683,7 +2699,45 @@ class Runtime:
                 last = resume[-1]
                 resume[-1] = dataclasses.replace(last, parts=[*last.parts, UserPromptPart(note)])
                 return None, resume
-            return f"{prompt}\n\n{note}", None
+            return f"{task}\n\n{note}", None
+
+        async def start_fresh(error: Exception) -> bool:
+            """Going round in circles, or out of requests with only the fallback left: sum up,
+            and set `task` to the same request with what was found, for a run on the same
+            model with a clean context. False when this isn't such a case. (Out of requests
+            without a fallback, the run wraps up: the limit is yours.)"""
+            nonlocal task
+            stuck = _find_exc(error, takestock.Stuck)
+            spent = has_fallback(agent) and _find_exc(error, UsageLimitExceeded) is not None
+            reason = "stuck" if stuck is not None else "spent" if spent else ""
+            if reason not in fresh_starts:
+                return False
+            fresh_starts.discard("stuck")  # once each, and none for being stuck after the last
+            fresh_starts.discard(reason)
+            if progress[len(history or []):]:
+                record.add(progress)  # its last response, if it ran out of requests
+            done = att.strip_images(record.messages)
+            made = sum(isinstance(m, ModelResponse) for m in done)
+            because = takestock.why(stuck)
+            await self.save_message(
+                deps.thread_id, Role.event,
+                f"{agent.name} made {made} model requests {because}. It's taking stock, then starting "
+                f"{'this step' if step else 'again'} fresh on the same model with what it found.",
+                agent_id=agent.id, kind="fresh_start", requests=made, stuck=stuck is not None)
+            window, _ = await context.window_for(agent)
+            room = int((window or 16_384) * takestock.SHARE_OF_WINDOW * 3)
+            try:
+                said = await self._ask_planner(
+                    agent, takestock.RULES.format(name=agent.name, n=made, why=because),
+                    f"The task:\n{_brief(prompt, 6000)}\n\nThe log of your run:\n{takestock.digest(done, room)}",
+                    deps, "taking stock")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # what it did is still worth having
+                log.warning("%s couldn't take stock: %s", agent.name, e)
+                said = ""
+            task = f"{prompt}\n\n" + takestock.note(made, because, handover_brief(done), said)
+            return True
 
         async def wrap_up(on_fallback: bool, error: Exception):
             """Out of requests: a few more to send the files and report, instead of an error."""
@@ -2704,9 +2758,10 @@ class Runtime:
                 log.warning("wrap-up after the request limit failed: %s", e)
                 raise error from None
 
-        try:
+        async def on_main_model(text: str | None, resume: list | None):
+            """A run on the main model, with the retries that stay on it."""
             try:
-                return await (attempt(False, None, carry) if carry else attempt(False, prompt))
+                return await attempt(False, text, resume)
             except asyncio.CancelledError:
                 raise
             except Exception as first:
@@ -2817,6 +2872,20 @@ class Runtime:
                     f"[Your last attempt stopped because {why}. Think briefly and act: take the "
                     "next step with a tool call.]")
                 return await attempt(False, text, resume, think="less")
+
+        try:
+            text, resume = (None, carry) if carry else (prompt, None)
+            while True:
+                try:
+                    return await on_main_model(text, resume)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    # Going round in circles, or out of requests: a fresh start on the same
+                    # model comes before the fallback.
+                    if not await start_fresh(err):
+                        raise
+                text, resume = task, None
         except asyncio.CancelledError:
             raise
         except BaseException as e:

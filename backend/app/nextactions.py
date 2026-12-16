@@ -92,7 +92,8 @@ the next can build on (a file, a finding, a decision). Name the outputs. Ask for
 from whoever can make one (an agent with a workbench, as the description below says); from
 anyone else ask for the findings in the step's result. Don't add
 steps for reading the request, planning, or reporting back: the reply is written after the
-last step automatically.{parallel_rule}
+last step automatically. Don't turn a detail the user mentions into a conclusion: "it fails on
+my laptop" doesn't say it works elsewhere, so a step to find the cause names no cause.{parallel_rule}
 
 Reply in exactly this format and nothing else:
 BRIEF: <the request in one or two sentences that stand on their own, with anything from the conversation it depends on>

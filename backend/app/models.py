@@ -170,6 +170,10 @@ class AgentDef(SQLModel, table=True):
     # The most model requests one run may make (None = PydanticAI's default, 50). A coding
     # agent working through a big task makes many small ones (write, run, read, edit).
     max_requests: int | None = None
+    # Requests in a row of only looking (reading, searching, running code, with nothing
+    # changed, noted or handed over) before a run takes stock and starts fresh on the same
+    # model (app/takestock.py). None = AHQ_FRESH_START (40), 0 = never.
+    fresh_start: int | None = None
     # Skills: whether this agent may propose new skills or improvements (see app/skills.py).
     learning_mode: LearningMode = LearningMode.propose
     # Sub-agents: off (default), ask (needs your approval), allowed (within limits).

@@ -136,6 +136,9 @@ class Settings:
     # Chat attachments: largest file, and most files on one message.
     attachment_max_bytes: int = field(default_factory=lambda: int(_env("ATTACHMENT_MAX_BYTES", str(25 * 1024 * 1024))))
     attachment_max_files: int = field(default_factory=lambda: int(_env("ATTACHMENT_MAX_FILES", "10")))
+    # Requests in a row of only looking before a run takes stock and starts fresh on the same
+    # model (app/takestock.py). 0 = never. Each agent can have its own.
+    fresh_start: int = field(default_factory=lambda: int(_env("FRESH_START", "40")))
     # More loose files than this from one agent run are packed into one zip (0 = never).
     bundle_files: int = field(default_factory=lambda: int(_env("BUNDLE_FILES", "2")))
     # OCR for scanned PDFs (knowledge library and chat attachments; see app/ocr.py).

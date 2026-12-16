@@ -139,7 +139,8 @@ def test_a_response_of_only_thinking_keeps_it():
 def test_the_trimmer_leaves_out_old_thinking_and_fits():
     msgs = _thinking_run(26)
     trimmed = context.make_trimmer(10_000, fixed_tokens=3_500, window=32_768)(msgs)
-    assert sum(isinstance(p, ThinkingPart) for m in trimmed for p in m.parts) == 1
+    thoughts = [p.content for m in trimmed for p in m.parts if isinstance(p, ThinkingPart)]
+    assert all(len(t) < 520 for t in thoughts[:-1]) and len(thoughts[-1]) > 4000  # gists, and the latest
     assert context.history_tokens(trimmed) <= 10_000
 
 

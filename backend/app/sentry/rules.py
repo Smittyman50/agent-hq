@@ -395,7 +395,7 @@ SENSITIVE = {
     "agent": {"instructions", "tool_server_ids", "delegates", "subagent_mode", "subagent_limits",
               "can_alert", "learning_mode", "enabled", "scripts_with_tools", "pool", "provider_id",
               "model", "fallback_provider_id", "fallback_model", "next_actions", "from_plan", "launch_check", "goal_wip",
-              "goal_team_size", "max_requests", "memory_enabled", "use_profile", "is_subagent",
+              "goal_team_size", "max_requests", "fresh_start", "memory_enabled", "use_profile", "is_subagent",
               "parent_agent_id", "description"},
     "tool_server": {"approval_rules", "read_only", "url", "command", "args", "env", "headers",
                     "enabled", "all_agents", "transport", "shown_tools", "eval_live", "desktop"},

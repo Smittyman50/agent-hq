@@ -120,6 +120,15 @@ import { Avatar } from './avatar';
         <label class="narrow">Model requests per run <small>blank = 50</small>
           <input name="maxreq" type="number" min="5" max="1000" step="10" [(ngModel)]="d.max_requests"
             placeholder="50"></label>
+        <label class="narrow">Fresh start after <small>requests without progress; blank = 40, 0 = never</small>
+          <input name="freshstart" type="number" min="0" max="1000" step="10" [(ngModel)]="d.fresh_start"
+            placeholder="40"></label>
+        <p class="hint inline-hint">
+          When it makes this many requests in a row that only look (reading, searching, running code) and change,
+          note or hand over nothing (or runs out of requests and has a fallback), it sums up what it tested and what it only assumed,
+          and starts the task or step again on the same model with that list. Its fallback model is asked only if
+          that doesn't work either. Raise it for an agent that reads a lot before it writes.
+        </p>
         <p class="hint inline-hint">
           Guardrails for its main model, so a local model that keeps thinking fails in minutes instead
           of running on. If it hits one, it tries once more with less thinking, then hands over to its

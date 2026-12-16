@@ -103,6 +103,7 @@ backend/app/
                      encrypted at rest (AHQ_SECRET_KEY)
   vision.py          look / locate / click_on via a per-agent vision model; questions about attached images
   attachments.py     chat attachments: storage, text, manifests, images to models, workbench transfer
+  takestock.py       fresh start on the same model for a run going round in circles
   deliveries.py      files agents send: launch check, names used once per chat, packing loose files into a zip
   memory.py          long-term memory: storage, embeddings, hybrid search, capture, tidy-up
   migrate.py         schema migrations on startup (lock, adopt, upgrade, backups) and the

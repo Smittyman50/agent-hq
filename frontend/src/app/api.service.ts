@@ -46,6 +46,7 @@ export interface AgentDef {
   can_alert?: boolean;               // offer send_alert: ping you on your notification channels
   scripts_with_tools?: boolean;       // offer run_with_tools: a workbench script that calls its other tools
   max_requests?: number | null;       // most model requests one run may make (blank = 50)
+  fresh_start?: number | null;        // requests of only looking before it takes stock and starts fresh (blank = 40, 0 = never)
   goal_wip?: number;       // standing goals it works on at once; 0 = it takes no goals
   goal_team_size?: number; // parallel next actions per goal: itself + its agents and sub-agents (needs delegates or sub-agents)
   next_actions?: NextActionsMode;  // break big requests into steps worked one at a time

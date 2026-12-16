@@ -28,7 +28,7 @@ const outputsClosedAt = new Map<string, number>();
 const plansClosedAt = new Map<string, number>();
 const LIVE_PLAN = ['working', 'writing'];
 /** Activity kinds that mean something went wrong (runtime.py): an error, a fallback model, a retry. */
-const PROBLEM_EVENTS = new Set(['error', 'model_fallback', 'cut_off_retry', 'context_learned', 'think_less',
+const PROBLEM_EVENTS = new Set(['error', 'model_fallback', 'cut_off_retry', 'context_learned', 'think_less', 'fresh_start',
   'step_retry', 'context_warning']);
 const STEP_MARK: Record<PlanStep['status'], string> = {
   pending: '○', running: '●', done: '✓', partial: '!', failed: '✕', skipped: '–', stopped: '■', replaced: '↷' };

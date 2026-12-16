@@ -11,7 +11,7 @@ and fits the conversation into it:
   model, or one you pick) and replaced by that summary; the most recent turns stay word for
   word. The conversation shows a note with the summary.
 * **Trimming, within a turn.** During a long run of tool calls, the model's earlier
-  thinking is left out (only its latest step's reasoning is sent back), and older tool
+  thinking is cut to its gist (only its latest step's reasoning is sent back whole), and older tool
   results are shortened, harder as the run approaches the window. The budget leaves room
   for the reply (the agent's max output tokens).
 * **A warning** when an agent's instructions alone (its prompt, your profile, skills,
@@ -145,6 +145,52 @@ def drop_old_thinking(messages: list[ModelMessage]) -> list[ModelMessage]:
         kept = [p for p in m.parts if not isinstance(p, ThinkingPart)]
         if kept:
             out[i] = dataclasses.replace(m, parts=kept)
+    return out
+
+
+# What's kept of each earlier thought: how it starts (what it's about) and how it ends (what
+# came of it), and of all of them together, in share of the window.
+THOUGHT_HEAD, THOUGHT_TAIL = 160, 340
+THOUGHTS_SHARE = 0.10
+THOUGHTS_STEP = 12  # dropped this many at a time, so the start of the prompt (the server's cache) changes rarely
+
+
+def gist(thought: str) -> str:
+    s = " ".join(thought.split())
+    return s if len(s) <= THOUGHT_HEAD + THOUGHT_TAIL + 20 else f"{s[:THOUGHT_HEAD].strip()} … {s[-THOUGHT_TAIL:].strip()}"
+
+
+def _can_shorten(p: ThinkingPart) -> bool:
+    """Not signed, nor an item OpenAI stores under its own id: those must come back as sent."""
+    return bool((p.content or "").strip()) and not p.signature and not (p.id or "").startswith("rs_")
+
+
+def shorten_old_thinking(messages: list[ModelMessage], window: int | None) -> list[ModelMessage]:
+    """Earlier thinking cut to its gist instead of left out, so a run remembers what it
+    concluded.
+
+    Seen 2026-12-16: with only the latest thought sent back (drop_old_thinking, for the
+    overflow of 2026-12-07), an agent looking for a bug came to the faulty line seven times,
+    each time as if for the first, and dismissed it seven times on the same wrong reasoning.
+    "My previous notes got lost", it wrote. A thought that averaged 3,300 characters is now
+    about 500, and all of them take at most THOUGHTS_SHARE of the window, oldest out first.
+
+    A signed thought can't be changed (Anthropic and OpenAI check it), so those are left out
+    as before."""
+    room = int((window or 0) * THOUGHTS_SHARE * 3.5) // (THOUGHT_HEAD + THOUGHT_TAIL)
+    if room < 1:
+        return drop_old_thinking(messages)
+    last = max((i for i, m in enumerate(messages) if isinstance(m, ModelResponse)), default=-1)
+    old = [i for i, m in enumerate(messages) if i != last and isinstance(m, ModelResponse)
+           and any(isinstance(p, ThinkingPart) and _can_shorten(p) for p in m.parts)]
+    over = max(0, len(old) - room)
+    keep = set(old[-(-over // THOUGHTS_STEP) * THOUGHTS_STEP:])
+    out = drop_old_thinking(messages)
+    for i in keep:
+        m = messages[i]
+        out[i] = dataclasses.replace(m, parts=[
+            dataclasses.replace(p, content=gist(p.content)) if isinstance(p, ThinkingPart) else p
+            for p in m.parts if not isinstance(p, ThinkingPart) or _can_shorten(p)])
     return out
 
 
@@ -644,7 +690,7 @@ async def compact(agent: AgentDef, messages: list[ModelMessage], *, budget: int,
                            method=method, model=model)
 
 
-def calibration(messages: list[ModelMessage], fixed_tokens: int) -> float:
+def calibration(messages: list[ModelMessage], fixed_tokens: int, window: int | None = None) -> float:
     """How much bigger the model says its prompts were than this module's estimate.
 
     tokens() guesses 3.5 characters a token and the fixed part is the instructions alone,
@@ -656,8 +702,8 @@ def calibration(messages: list[ModelMessage], fixed_tokens: int) -> float:
         m = messages[i]
         real = getattr(getattr(m, "usage", None), "input_tokens", 0) or 0
         if isinstance(m, ModelResponse) and real > 0:
-            # What was sent then: old thinking left out, as make_trimmer does.
-            estimate = fixed_tokens + history_tokens(drop_old_thinking(messages[:i]))
+            # What was sent then: old thinking shortened, as make_trimmer does.
+            estimate = fixed_tokens + history_tokens(shorten_old_thinking(messages[:i], window))
             return min(2.0, max(1.0, real / max(estimate, 1)))
     return 1.0
 
@@ -673,11 +719,11 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
     from .runtime import trim_old_tool_results
 
     def trim(messages: list[ModelMessage]) -> list[ModelMessage]:
-        out = list(trim_old_tool_results(stub_superseded_reads(drop_old_thinking(messages)), window=window))
+        out = list(trim_old_tool_results(stub_superseded_reads(shorten_old_thinking(messages, window)), window=window))
         if budget_tokens <= 0:
             return out
         budget = budget_tokens
-        scale = calibration(out, fixed_tokens)
+        scale = calibration(out, fixed_tokens, window)
         if scale > 1.0:  # what fits once the estimate is corrected: scale * (fixed + history) <= total
             budget = int((budget_tokens + fixed_tokens) / scale) - fixed_tokens
         return _trim_to(out, max(budget, 1))
