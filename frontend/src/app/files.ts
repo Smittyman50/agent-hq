@@ -9,6 +9,29 @@ export function fileSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** What the launch check found, in a few words: null when there was nothing to start. */
+export function launchLabel(f: Attachment): { text: string; state: string; title: string } | null {
+  const l = f.launch;
+  if (!l) return null;
+  const on = (s: string) => l.targets.filter(t => t.status === s).map(t => t.target).join(' and ');
+  const title = l.targets.map(t => `${t.target}: ${t.detail}` + (t.status === 'failed' && t.output ? `\n${t.output}` : ''))
+    .join('\n') || l.detail || '';
+  if (l.status === 'failed') return { text: `Failed launch check${on('failed') ? ' on ' + on('failed') : ''}`, state: 'failed', title };
+  if (l.status === 'passed') return { text: `Starts on ${on('passed')}`, state: 'passed', title };
+  const ok = on('passed');
+  return { text: ok ? `Starts on ${ok}, not checked on ${on('unchecked')}` : 'Not launch checked', state: 'unchecked', title };
+}
+
+/** The launch check's result beside a file. */
+@Component({
+  selector: 'hq-launch-mark',
+  template: `@if (label(); as l) { <span class="launch-mark" [class]="'launch-mark ' + l.state" [title]="l.title">{{ l.text }}</span> }`,
+})
+export class LaunchMark {
+  file = input.required<Attachment>();
+  label = computed(() => launchLabel(this.file()));
+}
+
 /** Files on a message (or waiting in the composer): image thumbnails and file chips. */
 @Component({
   selector: 'hq-files',

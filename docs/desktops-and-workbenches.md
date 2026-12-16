@@ -47,6 +47,32 @@ The proxy carries HTTPS (CONNECT) and plain HTTP, which covers tools that use `H
 2. Under **Settings → Resources**, click **+ New** next to *Workbenches*, or **+ Its own workbench** on the agent's page. See [Desktops and workbenches](#desktops-and-workbenches).
 3. Its code tools already ask for approval (see the table above). Change that per tool under its server's **Approvals** on **Settings → Tool servers**.
 
+### Launch check
+
+Tests can pass on a program that doesn't start. With **Launch check** on (Settings → Agents, under the agent's workspaces), a program the agent sends with `send_from_workbench` is first built and started on its workbench. No model is involved in the verdict.
+
+| Setting | What happens |
+|---|---|
+| **Off** (the default) | Programs are sent as they are |
+| **Flag** | The file is always sent, marked with the result |
+| **Block** | A program that doesn't start isn't sent: the agent gets the error and its output, to fix and send again. After three tries it is sent, marked **Failed launch check** |
+
+**What is checked:** Go projects, Python programs, and built programs (`.exe` and Linux binaries), sent as files or inside a `.zip` or `.tar`. An archive is unpacked into an empty folder and started from there, so a file missing from it shows. Other files are sent as before, with no mark.
+
+**How:** the program is built, then started with no arguments in a real terminal for 8 seconds (`WORKBENCH_LAUNCH_SECONDS`). Still running, finished with exit code 0, or stopped with a usage message counts as starting. A build error, a crash or any other exit code doesn't.
+
+**On which systems:** Linux, and Windows too when a Go project has code for it (a `_windows.go` file, a `windows` build tag, or a check of `runtime.GOOS`) or the file is an `.exe`. Windows programs run under Wine, which is in the workbench image on amd64. The first one takes a minute or so longer while Wine sets up its folder in the workbench's volume (about 700 MB in `/work/.cache/wine`).
+
+**The mark** shows beside the file in the chat and in Outputs: *Starts on Linux and Windows*, *Failed launch check on Windows* (hover for the output), or *Not launch checked* with the reason. A system that couldn't be checked is always named, never hidden behind one that passed. Not checked: Rust projects, Windows behaviour of Python programs, a project with several programs and no clear main one, and Windows programs on an arm64 host.
+
+**Good to know:**
+- It shows that a program starts, not that it works.
+- It runs the agent's code without an approval card, even when `run_shell` and `run_python` are set to ask. The program runs inside the workbench's limits, and isn't given the proxy settings that lead out of it, but it is the same container, not a second sandbox.
+- A program that needs a server or a device the workbench can't reach fails the check; with Block it arrives marked after three tries.
+- With the check on, `create_file` can't be used to pass a `.py` or `.go` file around it: Block has the agent send it from the workbench, and Flag marks it as not checked.
+- Sub-agents follow the setting of the agent that made them.
+- A workbench on an older image can't check; files are marked as not checked until it moves to the new image ([Automatic recreate](#automatic-recreate-after-a-rebuild)).
+
 ## Scripts with tools: many tool calls in one step
 
 Some jobs take many tool calls: list 40 VMs, check each one's backups, summarise. Done call by call, that's 40-odd model requests, and every result piles into the model's context window, which on a small local model means slow turns and trimmed history. With **Scripts with tools** ticked on an agent (Settings → Agents → Workspaces), the agent can instead write one Python script and run it with `run_with_tools`. The script calls the agent's tools as functions, the loop runs on the workbench, and only what the script prints (plus anything it hands to `tools.result(...)`) comes back to the model.

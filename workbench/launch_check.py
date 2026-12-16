@@ -1,0 +1,501 @@
+"""Launch check: does a program an agent is about to send actually start?
+
+Agent HQ calls it (the hidden ahq_launch_check tool) for agents whose Launch check setting is
+on, when they send a file with send_from_workbench. Nothing here asks a model: the project is
+copied to a clean folder, built, and started with no arguments in a real terminal. Still
+running after a few seconds, or finished with exit code 0, passes.
+
+Why, seen 2026-12-16: a Go game came with 34 passing self-tests that never opened a terminal,
+and died at once on Windows with "invalid console handle". On Linux it ran fine, because the
+broken file was only compiled for Windows. So a Go project with Windows code is also built
+for Windows and started under Wine.
+
+What is checked is what is sent: an archive is unpacked and started from there, so a file
+missing from it shows. Go and Python projects and built programs (.exe, Linux binaries) are
+checked; anything else comes back as "none", and what can't be started here as "unchecked".
+
+It proves that a program starts, not that it works.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import hashlib
+import os
+import pty
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import tarfile
+import termios
+import time
+import uuid
+import zipfile
+from pathlib import Path
+
+SECONDS = float(os.environ.get("WORKBENCH_LAUNCH_SECONDS", "8"))
+BUILD_TIMEOUT = 300
+WINE_SETUP_TIMEOUT = 180
+MAX_UNPACKED = 500 * 1024 * 1024
+MAX_ENTRIES = 20_000
+MAX_BUILT = 3           # built programs started from one archive
+TAIL = 1500             # characters of output kept
+ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
+SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "target", ".pytest_cache", ".cache"}
+LINUX, WINDOWS = "Linux", "Windows"
+
+_PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_=>])")
+_USAGE = re.compile(r"^\s*usage\b", re.I | re.M)
+_MAIN_GUARD = re.compile(r"^if\s+__name__\s*==\s*['\"]__main__['\"]", re.M)
+_GUI = re.compile(r"^\s*(?:import|from)\s+(?:tkinter|pygame|PyQt[56]|PySide[26]|pyglet|wx|kivy)\b", re.M)
+_WINDOWS_MODULES = r"(?:msvcrt|winreg|winsound|_winapi|win32\w*|pywintypes)"
+_NO_WINDOWS_MODULE = re.compile(rf"No module named '{_WINDOWS_MODULES}")
+_WINDOWS_PY = re.compile(rf"^\s*(?:import|from)\s+{_WINDOWS_MODULES}\b|\bctypes\.(?:windll|WinDLL)\b", re.M)
+_NEWER_GO = re.compile(r"requires go >=|go\.mod requires go")
+
+_cache: dict[str, dict] = {}
+_lock = asyncio.Lock()
+
+
+def one(target: str, status: str, detail: str, output: str = "") -> dict:
+    return {"target": target, "status": status, "detail": detail, "output": output}
+
+
+def verdict(program: str, targets: list[dict]) -> dict:
+    """The targets together. Passed only when every one did: a system that couldn't be
+    checked is never hidden behind one that could."""
+    states = {t["status"] for t in targets}
+    status = ("failed" if "failed" in states else "unchecked" if "unchecked" in states
+              else "passed" if states else "none")
+    return {"status": status, "program": program, "targets": targets}
+
+
+# --------------------------------------------------------------------------- running
+
+
+def clean(raw: bytes) -> str:
+    text = _ANSI.sub("", raw.decode(errors="replace")).replace("\r", "")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()[-TAIL:]
+
+
+def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float) -> tuple[int | None, bytes]:
+    """Start a program in its own terminal, 100 by 30, and watch it: (exit code, or None when
+    it was still running; the last of its output). Nothing is typed into it."""
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                    start_new_session=True,
+                                    # its controlling terminal, so /dev/tty opens too
+                                    preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        finally:
+            os.close(slave)
+        out = b""
+        end = time.monotonic() + seconds
+        rc: int | None = None
+        try:
+            while True:
+                rc = proc.poll()
+                left = end - time.monotonic()
+                # Once it has exited, only take what's already there: a child it left behind
+                # may hold the terminal open.
+                ready, _, _ = select.select([master], [], [], 0.1 if rc is None else 0)
+                if ready:
+                    try:
+                        out = (out + os.read(master, 65536))[-65536:]
+                    except OSError:  # every end of the terminal is closed
+                        if rc is None:
+                            try:
+                                rc = proc.wait(timeout=max(0.1, left))
+                            except subprocess.TimeoutExpired:
+                                pass
+                        break
+                elif rc is not None:
+                    break
+                if left <= 0:
+                    break
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        return rc, out
+    finally:
+        os.close(master)
+
+
+def judge(target: str, rc: int | None, raw: bytes) -> dict:
+    out = clean(raw)
+    if target == WINDOWS and "wine: Unhandled" in out:
+        return one(target, "failed", "crashed", out)
+    if rc is None:
+        return one(target, "passed", "started and kept running")
+    if rc == 0:
+        return one(target, "passed", "ran and finished")
+    if rc in (1, 2, 64) and _USAGE.search(out):
+        return one(target, "passed", "started, and asked for arguments")
+    if _NO_WINDOWS_MODULE.search(out):
+        return one(target, "unchecked", "it needs Windows, and Python programs can only be started on Linux here", out)
+    if rc < 0:
+        try:
+            how = signal.Signals(-rc).name
+        except ValueError:
+            how = f"signal {-rc}"
+        return one(target, "failed", f"crashed ({how})", out)
+    return one(target, "failed", f"stopped with exit code {rc}", out)
+
+
+def build(argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[bool, str]:
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, _ = proc.communicate()
+        return False, f"the build took longer than {BUILD_TIMEOUT} seconds\n{clean(out)}"
+    return proc.returncode == 0, clean(out)
+
+
+class Bench:
+    """Where and with what programs are started."""
+
+    def __init__(self, env: dict[str, str], python: Path, cache: Path, seconds: float) -> None:
+        self.build_env = dict(env)
+        # The program itself gets no way out: the proxy is for downloading what it needs.
+        self.env = {k: v for k, v in env.items() if k not in _PROXIES} | {"TERM": "xterm-256color"}
+        self.python = python
+        self.wine_home = cache / "wine"
+        self.seconds = seconds
+
+    def screen(self, argv: list[str], gui: bool) -> list[str]:
+        return ["xvfb-run", "-a", *argv] if gui and shutil.which("xvfb-run") else argv
+
+    def linux(self, argv: list[str], cwd: Path, gui: bool = False) -> dict:
+        # xvfb-run waits a few seconds for its display before it starts the program
+        rc, out = launch(self.screen(argv, gui), cwd, self.env, self.seconds + (4 if gui else 0))
+        return judge(LINUX, rc, out)
+
+    def wine_env(self) -> dict[str, str]:
+        keep = {k: v for k, v in self.env.items() if not k.startswith("MALLOC_")}  # upsets Wine
+        return keep | {"WINEPREFIX": str(self.wine_home), "WINEDEBUG": "-all", "WINEARCH": "win64",
+                       # no Mono or Gecko downloads, menu entries or crash dialogs
+                       "WINEDLLOVERRIDES": "mscoree,mshtml=;winemenubuilder.exe=d;winedbg.exe=d"}
+
+    def wine_ready(self) -> str:
+        """Set up Wine's folder the first time (about a minute). Returns why it can't run, or ""."""
+        if not shutil.which("wine"):
+            return "this workbench's image has no Wine"
+        done = self.wine_home / ".ahq-ready"
+        if done.exists():
+            return ""
+        shutil.rmtree(self.wine_home, ignore_errors=True)
+        self.wine_home.mkdir(parents=True)
+        try:
+            subprocess.run(["wineboot", "-i"], env=self.wine_env(), timeout=WINE_SETUP_TIMEOUT,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return "Wine took too long to set up"
+        finally:
+            self.wine_stop()
+        if not (self.wine_home / "drive_c" / "windows" / "system32" / "kernel32.dll").exists():
+            return "Wine couldn't be set up"
+        done.touch()
+        return ""
+
+    def wine_stop(self) -> None:
+        try:
+            subprocess.run(["wineserver", "-k"], env=self.wine_env(), timeout=20, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def windows(self, exe: Path, cwd: Path) -> dict:
+        if why := self.wine_ready():
+            return one(WINDOWS, "unchecked", why)
+        try:
+            rc, out = launch(self.screen(["wine", str(exe)], windows_gui(exe)), cwd, self.wine_env(),
+                             self.seconds + 4)
+        finally:
+            self.wine_stop()
+        return judge(WINDOWS, rc, out)
+
+
+# --------------------------------------------------------------------------- what it is
+
+
+def magic(p: Path) -> str:
+    """"exe" (Windows), "elf" (Linux) or ""."""
+    try:
+        with p.open("rb") as f:
+            head = f.read(64)
+            if head[:4] == b"\x7fELF":
+                f.seek(16)
+                kind = int.from_bytes(f.read(2), "little")
+                return "elf" if kind in (2, 3) and ".so" not in p.name else ""
+            if head[:2] == b"MZ" and p.suffix.lower() == ".exe":
+                return "exe"
+    except OSError:
+        pass
+    return ""
+
+
+def windows_gui(exe: Path) -> bool:
+    """A Windows program with windows of its own rather than a console one (PE subsystem 2)."""
+    try:
+        data = exe.open("rb").read(4096)
+        pe = int.from_bytes(data[0x3C:0x40], "little")
+        return int.from_bytes(data[pe + 24 + 68:pe + 24 + 70], "little") == 2
+    except (OSError, IndexError):
+        return False
+
+
+def text(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def go_wants_windows(files: list[Path]) -> bool:
+    """Whether a Go project has code of its own for Windows."""
+    for f in files:
+        if f.name.endswith("_test.go"):
+            continue
+        if re.search(r"_windows(_[a-z0-9]+)?\.go$", f.name):
+            return True
+        src = text(f)
+        if any(re.search(r"(?<!!)\bwindows\b", line) for line in re.findall(r"^//go:build (.*)$", src, re.M)):
+            return True
+        if "runtime.GOOS" in src and '"windows"' in src:
+            return True
+    return False
+
+
+def tree(root: Path, pattern: str) -> list[Path]:
+    return sorted((p for p in root.rglob(pattern) if p.is_file() and not SKIP & set(p.relative_to(root).parts)),
+                  key=lambda p: (len(p.relative_to(root).parts), str(p)))
+
+
+def fingerprint(root: Path) -> str:
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            h.update(str(p.relative_to(root)).encode() + b"\0")
+            h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
+# --------------------------------------------------------------------------- the checks
+
+
+def check_go(root: Path, bench: Bench, scratch: Path) -> dict:
+    files = tree(root, "*.go")
+    targets: list[dict] = []
+    program = ""
+    module = (root / "go.mod").exists()
+    for target, goos in ((LINUX, "linux"), (WINDOWS, "windows")):
+        if target == WINDOWS and not go_wants_windows(files):
+            continue
+        env = bench.build_env | {"GOOS": goos}
+        if target == WINDOWS:
+            env |= {"GOARCH": "amd64", "CGO_ENABLED": "0"}
+        if module:
+            ok, out = build(["go", "list", "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}{{end}}", "./..."], root, env)
+            mains = [ln for ln in out.splitlines() if ln.startswith(str(root))] if ok else []
+            if not ok and _NEWER_GO.search(out):
+                targets.append(one(target, "unchecked", "it asks for a newer Go than the workbench has", out))
+                continue
+            if not mains:
+                if ok and not targets and target == LINUX and go_wants_windows(files):
+                    continue  # a Windows-only program
+                ok, out = build(["go", "build", "-buildvcs=false", "./..."], root, env)
+                targets.append(one(target, "unchecked", "it builds, but has no program to start") if ok
+                               else one(target, "failed", "doesn't build", out))
+                continue
+            what = mains
+        else:
+            what = [f.name for f in files if f.parent == root and not f.name.endswith("_test.go")]
+            mains = [str(root)]
+        if len(mains) > 1:
+            ok, out = build(["go", "build", "-buildvcs=false", "./..."], root, env)
+            targets.append(one(target, "unchecked", f"it builds, but has {len(mains)} programs: which one to start isn't clear")
+                           if ok else one(target, "failed", "doesn't build", out))
+            continue
+        program = Path(mains[0]).name if Path(mains[0]) != root else root.name
+        exe = scratch / f"launch-{goos}{'.exe' if target == WINDOWS else ''}"
+        ok, out = build(["go", "build", "-buildvcs=false", "-o", str(exe), *what], root, env)
+        if not ok:
+            targets.append(one(target, "failed", "doesn't build", out))
+        elif target == WINDOWS:
+            targets.append(bench.windows(exe, root))
+        else:
+            targets.append(bench.linux([str(exe)], root))
+    return verdict(program or "the Go project", targets)
+
+
+def python_entry(root: Path) -> tuple[Path | None, str]:
+    """The program to start in a Python project, or why there's no clear one."""
+    tops = [p for p in sorted(root.glob("*.py"))
+            if not p.name.startswith("test_") and p.name not in ("setup.py", "conftest.py")]
+    for name in ("main.py", "__main__.py", "app.py"):
+        if (root / name) in tops:
+            return root / name, ""
+    guarded = [p for p in tops if _MAIN_GUARD.search(text(p))]
+    if len(guarded) == 1:
+        return guarded[0], ""
+    if len(guarded) > 1:
+        return None, f"{len(guarded)} programs ({', '.join(p.name for p in guarded[:4])}): which one to start isn't clear"
+    if len(tops) == 1:
+        return tops[0], ""
+    return None, "no program to start was found (a main.py, say)"
+
+
+def check_python(entry: Path, root: Path, bench: Bench) -> dict:
+    sources = [text(p) for p in tree(root, "*.py")[:400]]
+    targets = [bench.linux([str(bench.python), str(entry)], root, gui=any(_GUI.search(s) for s in sources))]
+    if targets[0]["status"] != "unchecked" and any(_WINDOWS_PY.search(s) for s in sources):
+        targets.append(one(WINDOWS, "unchecked", "it has code for Windows, which can't be started here for Python"))
+    return verdict(str(entry.relative_to(root)), targets)
+
+
+def check_built(files: list[Path], bench: Bench) -> dict:
+    targets = []
+    for f in files[:MAX_BUILT]:
+        if magic(f) == "exe":
+            targets.append(bench.windows(f, f.parent))
+        else:
+            f.chmod(0o755)
+            targets.append(bench.linux([str(f)], f.parent))
+    return verdict(", ".join(f.name for f in files[:MAX_BUILT]), targets)
+
+
+def unpack(src: Path, dest: Path) -> str:
+    """Unpack an archive into dest. Returns why it can't be, or ""."""
+    try:
+        if src.name.lower().endswith(".zip"):
+            with zipfile.ZipFile(src) as z:
+                infos = z.infolist()
+                if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_UNPACKED:
+                    return "the archive is too big to check"
+                z.extractall(dest)
+        else:
+            with tarfile.open(src) as t:
+                members = t.getmembers()
+                if len(members) > MAX_ENTRIES or sum(m.size for m in members) > MAX_UNPACKED:
+                    return "the archive is too big to check"
+                t.extractall(dest, filter="data")
+    except (zipfile.BadZipFile, tarfile.TarError, OSError, RuntimeError, EOFError) as e:
+        return f"the archive can't be opened: {e}"
+    return ""
+
+
+def check_folder(root: Path, bench: Bench, scratch: Path) -> dict:
+    """Everything in an unpacked archive that can be started."""
+    found: list[dict] = []
+    built = [p for p in tree(root, "*") if magic(p)]
+    if built:
+        found.append(check_built(built, bench))
+    mods = tree(root, "go.mod")
+    gos = [p for p in tree(root, "*.go") if not p.name.endswith("_test.go")]
+    pys = tree(root, "*.py")
+    if mods:
+        found.append(check_go(mods[0].parent, bench, scratch))
+    elif gos and any(re.search(r"^package main\b", text(p), re.M) for p in gos):
+        found.append(check_go(gos[0].parent, bench, scratch))
+    elif tree(root, "Cargo.toml"):
+        found.append(verdict("the Rust project", [one(LINUX, "unchecked", "Rust projects aren't started yet")]))
+    elif pys and not built:
+        top = pys[0].parent
+        entry, why = python_entry(top)
+        found.append(check_python(entry, top, bench) if entry
+                     else verdict("the Python files", [one(LINUX, "unchecked", why)]))
+    return verdict(", ".join(f["program"] for f in found), [t for f in found for t in f["targets"]])
+
+
+def project_of(file: Path, workspace: Path) -> Path:
+    """The Go project a file is in: the nearest folder up with a go.mod, else its own."""
+    for d in (file.parent, *file.parent.parents):
+        if (d / "go.mod").exists():
+            return d
+        if d == workspace:
+            break
+    return file.parent
+
+
+def copy_tree(src: Path, dest: Path) -> str:
+    total = count = 0
+    for base, dirs, names in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        for n in names:
+            p = Path(base) / n
+            if p.is_symlink() or not p.is_file():
+                continue
+            total, count = total + p.stat().st_size, count + 1
+            if total > MAX_UNPACKED or count > MAX_ENTRIES:
+                return "its folder is too big to check"
+            to = dest / p.relative_to(src)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, to)
+    return ""
+
+
+def _check(path: Path, workspace: Path, scratch: Path, bench: Bench) -> dict:
+    none = {"status": "none", "program": "", "targets": []}
+    low = path.name.lower()
+    copy = scratch / "p"
+    copy.mkdir(parents=True)
+    if low.endswith(ARCHIVES):
+        if why := unpack(path, copy):
+            return verdict(path.name, [one(LINUX, "failed" if "opened" in why else "unchecked", why)])
+        run = lambda: check_folder(copy, bench, scratch)  # noqa: E731
+        what = "archive"
+    elif low.endswith(".go"):
+        if low.endswith("_test.go"):
+            return none
+        if why := copy_tree(project_of(path, workspace), copy):
+            return verdict(path.name, [one(LINUX, "unchecked", why)])
+        run = lambda: check_go(copy, bench, scratch)  # noqa: E731
+        what = "go"
+    elif low.endswith(".py"):
+        alone = len(list(path.parent.glob("*.py"))) == 1
+        if low.startswith("test_") or not (alone or _MAIN_GUARD.search(text(path))):
+            return none  # a module: the program that uses it is checked when it's sent
+        if why := copy_tree(path.parent, copy):
+            return verdict(path.name, [one(LINUX, "unchecked", why)])
+        run = lambda: check_python(copy / path.name, copy, bench)  # noqa: E731
+        what = path.name
+    elif magic(path):
+        shutil.copy2(path, copy / path.name)
+        run = lambda: check_built([copy / path.name], bench)  # noqa: E731
+        what = "built"
+    else:
+        return none
+    key = f"{what}:{fingerprint(copy)}"
+    if key not in _cache:  # six files of one project are one check
+        if len(_cache) > 200:
+            _cache.clear()
+        _cache[key] = run()
+    out = dict(_cache[key])
+    if out["program"] == "p":  # named after the copy
+        out["program"] = path.name if what == "archive" else project_of(path, workspace).name
+    return out
+
+
+async def check(path: Path, *, workspace: Path, work: Path, env: dict[str, str], python: Path,
+                cache: Path, seconds: float = SECONDS) -> dict:
+    """Check one file about to be sent. One at a time: builds and Wine need the memory."""
+    scratch = work / ".launch" / uuid.uuid4().hex[:12]
+    async with _lock:
+        try:
+            return await asyncio.to_thread(_check, path, workspace, scratch, Bench(env, python, cache, seconds))
+        finally:
+            await asyncio.to_thread(shutil.rmtree, scratch, True)

@@ -145,7 +145,14 @@ With neither, the agent can read documents but tells you it can't view images.
 
 **Files agents send back** collect in the **Outputs** panel beside the chat, newest first; images also show as thumbnails under the reply (or on the delegation card for a delegate's files). Text files (code, config, Markdown, CSV, logs…) get a **view →** chip under the reply: it opens the file in Outputs, as does clicking the file there. An open file shows its contents with **Copy** and **Download**, and the panel widens while any file is open; click the file again, or **Collapse all**, to close it and narrow the panel. Archives and other binaries stay a download, with an **in Outputs →** chip under the reply that points at them.
 
-**One copy per request:** when an agent sends a file again in the same run (a turn, a delegated task, or every step of a planned request), the new one replaces the earlier one, which is deleted: the same name, the same bytes, or another archive of the same thing (`game.zip` after `game.tar.gz`). The agent's tool result says what it replaced. Only files that aren't on a message yet are replaced; anything you've already seen stays.
+**What happens to a file on its way to you** is done by Agent HQ, whatever the agent does or was told:
+
+- **One copy per request.** When an agent sends a file again in the same run (a turn, a delegated task, or every step of a planned request), the new one replaces the earlier one, which is deleted: the same name, the same bytes, or another archive of the same thing (`game.zip` after `game.tar.gz`). Only files that aren't on a message yet are replaced; anything you've already seen stays. Two files of the same name from different folders are two files.
+- **A name is used once per conversation.** When an agent already gave you `game.zip`, the next one arrives as `game-v2.zip`, then `game-v3.zip`, whichever agent in the conversation sends it. The same bytes aren't attached a second time: the agent is told that its file is identical to the one you have, so a fix that never made it into the file shows. Your own attachments don't count: an agent can return your `hosts.csv`, edited, under its name.
+- **More than two loose files become one zip** (`AHQ_BUNDLE_FILES`, default 2; 0 turns it off), named after the folder they share or the chat, with their folders kept. It happens as they are sent, so the agent's reply names the zip. Pictures stay separate, since the chat shows them; when the zip has code in it they're also put in the zip. Archives the agent made itself are left alone.
+- **Programs can be started first**, per agent: see [Launch check](desktops-and-workbenches.md#launch-check).
+
+The agent's tool result says what happened each time.
 
 **After updating:** rebuild the workbench and desktop images. The file transfers use hidden `ahq_*` tools in them.
 

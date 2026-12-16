@@ -188,6 +188,10 @@ class AgentDef(SQLModel, table=True):
     # A task delegated from inside another agent's next action: decide (its planner decides,
     # told the task is already a step of a plan) or one_run (always worked as one run).
     from_plan: str = "decide"
+    # Launch check (app/deliveries.py): a program it sends from its workbench is built and
+    # started there first. off, flag (sent either way, marked) or block (goes back to the
+    # agent until it starts). It runs the program without an approval card.
+    launch_check: str = "off"
     # Set on sub-agents themselves: temporary agents created by another agent for one task.
     # They are hidden from agent lists, can't delegate or spawn, and retire when done.
     is_subagent: bool = Field(default=False, index=True)
@@ -794,6 +798,11 @@ class Attachment(SQLModel, table=True):
     data: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     text: str | None = Field(default=None, sa_column=Column(Text))  # extracted text, if any
     text_error: str = ""           # why there is no text, when extraction failed
+    # Files agents send (app/deliveries.py): where it was in the workspace, what its launch
+    # check found ({status, program, targets}), and, for a zip Agent HQ packed, what's in it.
+    path: str = ""
+    launch: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    bundle: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     created_at: datetime = Field(default_factory=_now)
 
 

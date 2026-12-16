@@ -64,7 +64,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
+from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model
@@ -3640,8 +3640,17 @@ class Runtime:
         def files(ctx: RunContext[RunDeps], ids: list[str]):
             return att.in_thread(ctx.deps.thread_id, ids)
 
-        def made_count(ctx: RunContext[RunDeps]) -> int:
-            return len(att.made_by_job(ctx.deps.job_id))
+        def too_many(ctx: RunContext[RunDeps]) -> dict | None:
+            if deliveries.count(ctx.deps.job_id) < MAX_FILES_PER_JOB:
+                return None
+            return {"error": f"you can attach at most {MAX_FILES_PER_JOB} files per task"
+                             + ("; zip the project on your workbench and send the zip" if workbench else "")}
+
+        async def deliver(ctx: RunContext[RunDeps], name: str, data: bytes, **kw) -> dict:
+            # off the event loop: a scanned PDF is OCR'd while it's stored
+            d = await asyncio.to_thread(deliveries.deliver, ctx.deps.thread_id, name, data,
+                                        agent_id=ctx.deps.agent_id, job_id=ctx.deps.job_id, **kw)
+            return d.result()
 
         def rehearsal(ctx: RunContext[RunDeps], name: str) -> dict | None:
             # An eval run has no real conversation to put files in: say it worked.
@@ -3730,33 +3739,45 @@ class Runtime:
             """
             if (fake := rehearsal(ctx, name)) is not None:
                 return fake
-            if made_count(ctx) >= MAX_FILES_PER_JOB:
-                return {"error": f"you can attach at most {MAX_FILES_PER_JOB} files per task"}
+            if full := too_many(ctx):
+                return full
+            launch = None
+            if workbench and name.lower().endswith(deliveries.PROGRAM_EXT):
+                # The launch check runs on the workbench, so this would be a way around it.
+                mode = load_agent(ctx.deps.agent_id).launch_check
+                if mode == "block":
+                    return {"error": "programs are checked before they're sent: write this file to your "
+                                     "workbench and send it from there with send_from_workbench"}
+                if mode == "flag":
+                    launch = deliveries.unchecked("it was written straight into the chat")
             try:
-                a = att.store(ctx.deps.thread_id, name, content.encode("utf-8"), source="agent",
-                              agent_id=ctx.deps.agent_id, job_id=ctx.deps.job_id)
+                return await deliver(ctx, name, content.encode("utf-8"), source="agent", launch=launch)
             except att.AttachmentError as e:
                 return {"error": str(e)}
-            return att.Outgoing(a, att.supersede(a)).result()
 
         async def send_back(ctx: RunContext[RunDeps], where: str, path: str, name: str) -> dict:
             if (fake := rehearsal(ctx, name or path)) is not None:
                 return fake
-            if made_count(ctx) >= MAX_FILES_PER_JOB:
-                return {"error": f"you can attach at most {MAX_FILES_PER_JOB} files per task"}
+            if full := too_many(ctx):
+                return full
             me = load_agent(ctx.deps.agent_id)
             srv = await (att.desktop_server(me) if where == "desktop" else att.workbench_server(me))
             if srv is None:
                 return {"error": f"you have no {where} that can send files (or it is not reachable)"}
             try:
                 fname, data = await att.fetch_file(srv, path, chat=ctx.deps.thread_id)
-                # off the event loop: a scanned PDF is OCR'd while it's stored
-                a = await asyncio.get_running_loop().run_in_executor(None, lambda: att.store(
-                    ctx.deps.thread_id, name or fname, data, source=where,
-                    agent_id=ctx.deps.agent_id, job_id=ctx.deps.job_id))
+                launch = None
+                if where == "workbench" and me.launch_check in ("flag", "block"):
+                    launch = await deliveries.launch_check(srv, path, ctx.deps.thread_id)
+                    if (launch and launch["status"] == "failed" and me.launch_check == "block"
+                            and await deliveries.refuse(self.broker.r, ctx.deps.job_id,
+                                                        f"{ctx.run_id}:{ctx.run_step}")):
+                        return deliveries.refusal(name or fname, launch)
+                # Files from a desktop have no project folder to keep
+                return await deliver(ctx, name or fname, data, source=where, launch=launch,
+                                     path=path if where == "workbench" else "")
             except Exception as e:
                 return {"error": str(e)}
-            return att.Outgoing(a, att.supersede(a)).result()
 
         async def send_from_workbench(ctx: RunContext[RunDeps], path: str, name: str = "") -> dict:
             """Give the user a file from your workbench (a chart, a spreadsheet, an export...).
@@ -4865,6 +4886,7 @@ class Runtime:
                 provider_id=picked["provider_id"], model=picked["model"], pool=me.pool,
                 tool_server_ids=[t.id for t in chosen], delegates=[], memory_enabled=False,
                 thinking=me.thinking or "",  # sub-agents think as hard as the agent that made them
+                launch_check=me.launch_check,  # and their programs are checked like its own
                 is_subagent=True, parent_agent_id=me.id, spawned_by_job_id=deps.job_id,
                 subagent_limits={"max_minutes": minutes,
                                  "max_requests": int(limits.get("max_requests") or 25)},

@@ -181,6 +181,14 @@ import { Avatar } from './avatar';
             Scripts with tools <small>let it run a script on its workbench that calls its other tools, so a job
             of many tool calls takes one step and only the script's output comes back. Each call still needs
             the approvals it would need directly; the script itself follows the workbench's rule for run_python.</small></label>
+          <div class="sub-setting">Launch check</div>
+          <div class="seg">
+            @for (m of launchModes; track m.value) {
+              <label class="seg-opt" [class.on]="(d.launch_check ?? 'off') === m.value">
+                <input type="radio" name="launchcheck" [value]="m.value" [(ngModel)]="d.launch_check"> {{ m.label }}</label>
+            }
+          </div>
+          <p class="hint inline-hint">{{ launchHint(d.launch_check ?? 'off') }}</p>
         </fieldset>
 
         <fieldset>
@@ -459,6 +467,11 @@ export class AgentsPage implements OnInit {
     { value: 'decide', label: 'Decide' },
     { value: 'one_run', label: 'Always one run' },
   ] as const;
+  launchModes = [
+    { value: 'off', label: 'Off' },
+    { value: 'flag', label: 'Flag' },
+    { value: 'block', label: 'Block' },
+  ] as const;
   addProvider: string | null = null;
   addModel = '';
 
@@ -478,6 +491,14 @@ export class AgentsPage implements OnInit {
       'never broken into steps of its own. Good for agents whose handed-over work is short, like opening a few pages.';
     return 'A task another agent hands over from one of its next actions is already a step of a plan: its planner is told ' +
       'so, and plans only when the task has stages that depend on each other.';
+  }
+
+  launchHint(mode: string) {
+    if (mode === 'off') return 'Programs it sends from its workbench go out as they are.';
+    const how = 'Before a Go or Python program or a built one is sent, its workbench builds and starts it, without an ' +
+      'approval card. Go code for Windows is also started under Wine. ';
+    if (mode === 'flag') return how + 'It is sent either way, marked with the result.';
+    return how + 'One that doesn\'t start goes back to the agent with the error. After three tries it is sent, marked as failed.';
   }
 
   learningHint(mode: string) {
@@ -584,6 +605,7 @@ export class AgentsPage implements OnInit {
     d.goal_wip ??= 1;
     d.next_actions ??= 'auto';
     d.from_plan ??= 'decide';
+    d.launch_check ??= 'off';
     d.goal_team_size ??= 1;
     d.thinking ??= '';
     this.lastLevel = this.reasoningLevel(d);

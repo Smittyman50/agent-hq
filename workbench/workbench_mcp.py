@@ -602,6 +602,18 @@ def ahq_get_file(path: str, max_bytes: int = MAX_TRANSFER) -> str:
                        "data_b64": base64.b64encode(p.read_bytes()).decode()})
 
 
+@mcp.tool(meta=ALLOW)
+async def ahq_launch_check(path: str) -> str:
+    """(Agent HQ) Start the program in a file about to be sent, and say whether it starts."""
+    import launch_check
+
+    p = _path(path)
+    if not p.is_file():
+        return json.dumps({"error": f"no file {path} in your workspace"})
+    return json.dumps(await launch_check.check(p, workspace=_root(), work=WORK, env=_env(),
+                                               python=VENV / "bin" / "python", cache=CACHE))
+
+
 def _index() -> dict:
     f = SCRIPTS / "index.json"
     return json.loads(f.read_text()) if f.exists() else {}
@@ -1043,5 +1055,6 @@ if __name__ == "__main__":
     WORK.mkdir(parents=True, exist_ok=True)
     ensure_venv()
     shutil.rmtree(GO_TMP, ignore_errors=True)  # what builds killed by a timeout left behind
+    shutil.rmtree(WORK / ".launch", ignore_errors=True)  # launch checks cut off by a restart
     mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("WORKBENCH_PORT", "8770")),
             middleware=token_middleware(token))

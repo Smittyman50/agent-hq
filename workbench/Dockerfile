@@ -19,6 +19,8 @@ FROM python:3.13-slim
 # Everyday tools agents reach for: zip and unzip to package files, file to identify them,
 # ps and pkill (procps) to find and stop the servers they start.
 # Tk for tkinter, and a virtual display (xvfb-run) to open and test desktop windows in.
+# Wine (amd64 only) starts Windows programs for the launch check (launch_check.py), about
+# 650 MB. Without it, programs for Windows are sent marked as not checked there.
 # build-essential also gives Rust its linker (cc) and Go its C compiler for cgo.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential git curl jq ca-certificates nodejs \
@@ -26,6 +28,8 @@ RUN apt-get update \
       shared-mime-info fontconfig fonts-dejavu-core fonts-liberation \
       librsvg2-bin poppler-utils chromium-headless-shell \
       zip unzip file procps libtk8.6 xvfb xauth \
+ && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+      apt-get install -y --no-install-recommends wine wine64; fi \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "fastmcp>=2" \
  && pip download --no-cache-dir -d /opt/workbench/wheels pytest \
@@ -56,7 +60,7 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
  && chmod -R a+rX /usr/local/rustup /usr/local/cargo \
  && /usr/local/cargo/bin/rustc --version && /usr/local/cargo/bin/cargo --version
 
-COPY workbench_mcp.py /opt/workbench/workbench_mcp.py
+COPY workbench_mcp.py launch_check.py /opt/workbench/
 COPY --chmod=755 chromium-headless /usr/local/bin/chromium-headless
 USER agent
 WORKDIR /work

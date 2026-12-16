@@ -549,7 +549,8 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
         why += ("\nFiles already attached during the steps (they go with your reply): "
                 + "; ".join(files) + ". Don't send them again unless you changed them.")
     why += ("\nSend each finished file once. Sending a file again with the same name, or "
-            "another archive of the same thing (a .zip after a .tar.gz), replaces the earlier one.")
+            "another archive of the same thing (a .zip after a .tar.gz), replaces the earlier one. "
+            "Use the names the tool results give: a file may be renamed or packed into a zip.")
     return (f"{request}{messages_text(plan)}{FINAL_MARK}"
             + "\n".join(rows) + why +
             f"\n{to} now, from these results; your scratch pad has the notes (read_notes). "

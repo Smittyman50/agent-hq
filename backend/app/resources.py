@@ -351,7 +351,11 @@ def spec(res: Resource, image: str, mounts: list[dict] | None = None) -> dict:
         "HostConfig": {"RestartPolicy": restart, "Mounts": mounts, "NetworkMode": net,
                        "ReadonlyRootfs": True, "Tmpfs": {"/tmp": ""}, "CapDrop": ["ALL"],
                        "SecurityOpt": ["no-new-privileges:true"], "NanoCpus": 2_000_000_000,
-                       "Memory": 2 * 1024 ** 3, "PidsLimit": 512},
+                       "Memory": 2 * 1024 ** 3, "PidsLimit": 512,
+                       # Docker's init clears up after programs that leave children behind.
+                       # Each launch check under Wine left about eight, dead but still
+                       # counted against PidsLimit (2026-12-16).
+                       "Init": True},
         "NetworkingConfig": {"EndpointsConfig": {net: {"Aliases": [res.name]}}},
     }
     if res.kind == PACKAGE:

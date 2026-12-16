@@ -176,6 +176,7 @@ async def test_workbench_is_locked_down_and_network_access_can_change(hq, docker
     c = docker.containers["ahq-workbench-1"]
     hc = c["body"]["HostConfig"]
     assert hc["ReadonlyRootfs"] and hc["CapDrop"] == ["ALL"] and hc["NetworkMode"] == "agent-hq_workbench"
+    assert hc["Init"] is True  # dead children don't pile up against PidsLimit
     assert any(e.startswith("HTTPS_PROXY=http://workbench-1:") for e in c["body"]["Env"])
     assert "agent-hq_default" not in c["NetworkSettings"]["Networks"]
     assert _agent(a["id"]).desktop_url is None

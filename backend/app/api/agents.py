@@ -62,6 +62,7 @@ class AgentIn(BaseModel):
     next_actions: str = "auto"
     # A task from inside another agent's plan: decide | one_run (app/nextactions.py)
     from_plan: str = "decide"
+    launch_check: str = "off"
 
 
 LIMIT_RANGES = {"concurrent": (1, 10), "per_task": (1, 20), "per_day": (1, 200),
@@ -120,12 +121,15 @@ def _check_provider(s: Session, body: AgentIn) -> None:
             raise HTTPException(422, f"choose a {what} from the provider's list (or set its provider to none)")
     from ..thinking import LEVELS
 
+    from ..deliveries import LAUNCH_MODES
     from ..nextactions import FROM_PLAN_MODES, MODES
 
     if body.next_actions not in MODES:
         raise HTTPException(422, "next_actions must be one of: " + ", ".join(MODES))
     if body.from_plan not in FROM_PLAN_MODES:
         raise HTTPException(422, "from_plan must be one of: " + ", ".join(FROM_PLAN_MODES))
+    if body.launch_check not in LAUNCH_MODES:
+        raise HTTPException(422, "launch_check must be one of: " + ", ".join(LAUNCH_MODES))
     if (body.thinking or "") not in LEVELS:
         raise HTTPException(422, "thinking must be one of: " + ", ".join(l or "(model default)" for l in LEVELS))
     if body.plan_thinking is not None and body.plan_thinking not in LEVELS:

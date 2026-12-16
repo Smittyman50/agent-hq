@@ -15,7 +15,8 @@
 * `attachment_to_desktop` puts a file in the desktop's ~/Uploads, so the agent can upload it
   to a website (Playwright MCP's browser_file_upload, or the file dialog). Files made during a turn
   appear on the agent's reply; files made by a delegate appear on its delegation card
-  and are listed in its result, so the delegator can pick them up.
+  and are listed in its result, so the delegator can pick them up. What happens on the way
+  (launch check, names, bundling) is in app/deliveries.py.
 
 Every agent working in a conversation can read every file in it, which is what lets a
 supervisor pass your PDF on to a teammate: delegates work in the same conversation.
@@ -30,7 +31,6 @@ import json
 import logging
 import mimetypes
 import re
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -147,7 +147,8 @@ def _looks_like_text(data: bytes) -> bool:
 
 def store(thread_id: str, name: str, data: bytes, *, source: str = "user",
           agent_id: str | None = None, job_id: str | None = None,
-          message_id: str | None = None, mime: str | None = None) -> Attachment:
+          message_id: str | None = None, mime: str | None = None, path: str = "",
+          launch: dict | None = None, bundle: list | None = None) -> Attachment:
     """Validate, extract text and save one file. Raises AttachmentError."""
     if not data:
         raise AttachmentError(f"{name or 'file'} is empty")
@@ -170,7 +171,7 @@ def store(thread_id: str, name: str, data: bytes, *, source: str = "user",
     row = Attachment(thread_id=thread_id, message_id=message_id, source=source, agent_id=agent_id,
                      job_id=job_id, name=name, mime=mime, kind=kind, size=len(data),
                      sha256=hashlib.sha256(data).hexdigest(), width=width, height=height,
-                     data=data, text=text, text_error=error)
+                     data=data, text=text, text_error=error, path=path, launch=launch, bundle=bundle)
     with db.session() as s:
         s.add(row)
         s.commit()
@@ -221,7 +222,8 @@ def summary(a: Attachment) -> dict[str, Any]:
     """What the UI and message metadata carry (never the bytes)."""
     return {"id": a.id, "ref": ref(a.id), "name": a.name, "mime": a.mime, "kind": a.kind,
             "size": a.size, "width": a.width, "height": a.height, "source": a.source,
-            "agent_id": a.agent_id, "has_text": a.text is not None,
+            "agent_id": a.agent_id, "has_text": a.text is not None, "launch": a.launch,
+            "contents": [m["inside"] for m in a.bundle] if a.bundle else None,
             "message_id": a.message_id, "created_at": a.created_at.isoformat() if a.created_at else None}
 
 
@@ -333,30 +335,6 @@ def _stem(name: str) -> tuple[str, bool]:
         if low.endswith(ext):
             return low[: -len(ext)], True
     return low, False
-
-
-def supersede(new: Attachment) -> list[Attachment]:
-    """A file an agent sends again during the same run replaces the one it sent before,
-    so the reply carries one copy, not every attempt: the same name, the same bytes, or
-    another archive of the same name (game.zip after game.tar.gz). Only this run's files
-    that aren't on a message yet; anything already shown to you stays. Returns the
-    replaced files (deleted)."""
-    if not new.job_id:
-        return []
-    stem, archive = _stem(new.name)
-    gone: list[Attachment] = []
-    with db.session() as s:
-        rows = s.exec(select(Attachment).where(Attachment.job_id == new.job_id,
-                                               Attachment.message_id == None,  # noqa: E711
-                                               Attachment.id != new.id)).all()
-        for a in rows:
-            a_stem, a_archive = _stem(a.name)
-            if (a.name.lower() == new.name.lower() or (a.sha256 and a.sha256 == new.sha256)
-                    or (archive and a_archive and a_stem == stem)):
-                gone.append(a)
-                s.delete(a)
-        s.commit()
-    return gone
 
 
 def made_by_job(job_id: str | None) -> list[Attachment]:
@@ -491,21 +469,3 @@ async def fetch_file(srv, path: str, chat: str | None = None) -> tuple[str, byte
     if r.get("error"):
         raise AttachmentError(r["error"])
     return r.get("name") or PurePosixPath(path).name, base64.b64decode(r["data_b64"])
-
-
-@dataclass
-class Outgoing:
-    """A file an agent made, for the tool result."""
-
-    att: Attachment
-    replaced: list[Attachment] | None = None  # earlier files of this run it replaced (supersede)
-
-    def result(self) -> dict:
-        out = {"attached": True, "attachment": ref(self.att.id), "name": self.att.name,
-               "size": human_size(self.att.size),
-               "note": "It will appear with your reply (or your result). Mention it briefly."}
-        if self.replaced:
-            out["replaced"] = [f"{a.name} ({ref(a.id)})" for a in self.replaced]
-            out["note"] += (" It replaces the earlier version you sent in this task, which is "
-                            "gone; mention only this one.")
-        return out

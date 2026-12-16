@@ -5,7 +5,7 @@ import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, MessageFeedback, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
-import { FileView, Files, fileSize, isArchive, isViewable } from './files';
+import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
 import { Markdown } from './markdown';
@@ -49,7 +49,7 @@ function sourcesMd(list: unknown): string {
 
 @Component({
   selector: 'hq-chat',
-  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, Markdown, Files, FileView, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, RouterLink],
+  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, Markdown, Files, FileView, LaunchMark, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, RouterLink],
   template: `
   <div class="chat-layout" [class.with-desktop]="desktopAgent()" [class.with-outputs]="threadId() && (showOutputs() || showPlans())"
        [class.viewing]="threadId() && showOutputs() && viewing().size > 0">
@@ -404,7 +404,8 @@ function sourcesMd(list: unknown): string {
                   <span class="output-icon"><hq-icon name="file" [size]="16" /></span>
                   <span class="output-text">
                     <span class="file-name">{{ o.file.name }}</span>
-                    <span class="sub">{{ size(o.file.size) }} · {{ o.who }}@if (o.at) { · <span [title]="stampFull(o.at)">{{ stamp(o.at) }}</span> }</span>
+                    <span class="sub" [title]="o.file.contents?.join('\n') ?? ''">{{ size(o.file.size) }}@if (o.file.contents; as c) { · {{ c.length }} files } · {{ o.who }}@if (o.at) { · <span [title]="stampFull(o.at)">{{ stamp(o.at) }}</span> }</span>
+                    <hq-launch-mark [file]="o.file" />
                   </span>
                   <hq-icon name="chevron" [size]="14" class="muted output-chev" />
                 </button>
@@ -421,7 +422,8 @@ function sourcesMd(list: unknown): string {
                   }
                   <span class="output-text">
                     <span class="file-name">{{ o.file.name }}</span>
-                    <span class="sub">{{ size(o.file.size) }} · {{ o.who }}@if (o.at) { · <span [title]="stampFull(o.at)">{{ stamp(o.at) }}</span> }</span>
+                    <span class="sub" [title]="o.file.contents?.join('\n') ?? ''">{{ size(o.file.size) }}@if (o.file.contents; as c) { · {{ c.length }} files } · {{ o.who }}@if (o.at) { · <span [title]="stampFull(o.at)">{{ stamp(o.at) }}</span> }</span>
+                    <hq-launch-mark [file]="o.file" />
                   </span>
                   <hq-icon name="download" [size]="14" class="muted output-dl" />
                 </a>
@@ -522,6 +524,7 @@ function sourcesMd(list: unknown): string {
         <button type="button" class="to-outputs" (click)="reveal([f], true)" [title]="'View ' + f.name + ' in Outputs'">
           <hq-icon name="file" [size]="14" />
           <span class="file-name">{{ f.name }}</span>
+          <hq-launch-mark [file]="f" />
           <span class="muted">view →</span>
         </button>
       }
@@ -529,6 +532,7 @@ function sourcesMd(list: unknown): string {
         <button type="button" class="to-outputs" (click)="reveal(fs.others)" [title]="'Find in Outputs: ' + names(fs.others)">
           <hq-icon name="package" [size]="14" />
           <span class="file-name">{{ fs.others.length === 1 ? fs.others[0].name : fs.others.length + ' files' }}</span>
+          @for (f of fs.others; track f.id) { <hq-launch-mark [file]="f" /> }
           <span class="muted">in Outputs →</span>
         </button>
       }

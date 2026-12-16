@@ -49,12 +49,14 @@ export interface AgentDef {
   goal_team_size?: number; // parallel next actions per goal: itself + its agents and sub-agents (needs delegates or sub-agents)
   next_actions?: NextActionsMode;  // break big requests into steps worked one at a time
   from_plan?: FromPlanMode;        // a task from inside another agent's plan: decide, or always one run
+  launch_check?: LaunchCheckMode;  // start the programs it sends from its workbench first
   is_subagent?: boolean;
 }
 
 export type LearningMode = 'off' | 'propose' | 'auto';
 export type NextActionsMode = 'auto' | 'always' | 'off';
 export type FromPlanMode = 'decide' | 'one_run';
+export type LaunchCheckMode = 'off' | 'flag' | 'block';
 /** One step of a request's next actions (app/nextactions.py). */
 export interface PlanStep {
   n: number; title: string; details: string;
@@ -441,6 +443,13 @@ export interface Attachment {
   id: string; ref: string; name: string; mime: string; kind: 'image' | 'document' | 'text' | 'file';
   size: number; width: number; height: number; source: 'user' | 'agent' | 'workbench' | 'desktop';
   agent_id: string | null; has_text: boolean; message_id: string | null; created_at: string | null;
+  launch?: LaunchCheck | null;   // whether the program in it starts, as Agent HQ found
+  contents?: string[] | null;    // what's in a zip Agent HQ packed
+}
+
+export interface LaunchCheck {
+  status: 'passed' | 'failed' | 'unchecked'; program: string; detail?: string;
+  targets: { target: string; status: 'passed' | 'failed' | 'unchecked'; detail: string; output: string }[];
 }
 
 export function attachmentUrl(id: string, download = false) {
@@ -618,7 +627,8 @@ export function blankAgent(): AgentDef {
     fallback_provider_id: null, fallback_model: '', thinking: '', memory_enabled: true, pool: 'default',
     tool_server_ids: [], delegates: [], desktop_url: null, is_default: false, enabled: true,
     subagent_mode: 'off', subagent_limits: defaultSubagentLimits(), learning_mode: 'propose', use_profile: true, goal_wip: 1,
-    goal_team_size: 1, next_actions: 'auto', from_plan: 'decide' };
+    goal_team_size: 1, next_actions: 'auto', from_plan: 'decide',
+    launch_check: 'off' };
 }
 
 export function blankSubscription(agent_id = ''): Subscription {
