@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import shutil
 import sys
@@ -136,6 +137,26 @@ async def test_go_and_rust_caches_are_shared_by_every_chat(wb, monkeypatch):
         monkeypatch.setattr(wb, "_chat", lambda chat=chat: chat)
         r = await wb.run_shell("echo $CARGO_HOME; echo $GOPATH; echo $GOMODCACHE; echo $GOCACHE; echo $HOME")
         assert r["stdout"].split() == [*want, str(wb.WORK / "chats" / chat)]
+
+
+async def test_cutting_a_call_off_ends_what_it_started(wb, monkeypatch, tmp_path):
+    """Stop and Send now cancel the call. The command used to run on, for up to 30 minutes."""
+    monkeypatch.setattr(wb, "_chat", lambda: "cut")
+    mark = tmp_path / "still-here"
+    call = asyncio.create_task(wb.run_shell(f"(sleep 1; touch {mark}) & wait"))  # a child of the shell, too
+    await asyncio.sleep(0.4)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.sleep(1.2)
+    assert not mark.exists()
+
+
+async def test_running_code_may_be_interrupted_and_installing_may_not(wb):
+    meta = {t.name: (t.meta or {}) for t in await wb.mcp.list_tools()}
+    assert {n for n, m in meta.items() if m.get("agent_hq/interrupt") == "ok"} == {
+        "run_python", "run_shell", "run_script"}
+    assert meta["run_shell"]["agent_hq/approval"] == "ask"
 
 
 async def test_go_builds_its_temporary_programs_where_they_can_run(wb, monkeypatch):

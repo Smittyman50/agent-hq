@@ -51,6 +51,9 @@ CHAT_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 ASK = {"agent_hq/approval": "ask"}
 ALLOW = {"agent_hq/approval": "allow"}
+# Runs your code: asked about first, and safe to cut off when you interrupt the agent
+# ("agent_hq/interrupt"), since it only touches the workbench and the run is ended with it.
+RUN = {**ASK, "agent_hq/interrupt": "ok"}
 
 mcp = FastMCP("workbench", instructions=(
     "Your own Linux workbench with a persistent Python environment, plus Go and Rust. Each chat has its own "
@@ -168,6 +171,14 @@ def _clip(text: str) -> str:
     return f"{text[:half]}\n… [{len(text) - MAX_OUTPUT} characters cut] …\n{text[-half:]}"
 
 
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    """End a run: its whole process group, children included."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 async def _run(argv: list[str], timeout: int, stdin: str | None = None,
                extra_env: dict[str, str] | None = None, cwd: Path | None = None) -> dict:
     timeout = max(1, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
@@ -182,18 +193,18 @@ async def _run(argv: list[str], timeout: int, stdin: str | None = None,
             proc.communicate(stdin.encode() if stdin is not None else None), timeout)
     except asyncio.TimeoutError:
         timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)  # the whole process group, children included
-        except ProcessLookupError:
-            pass
+        _kill(proc)
         out, err = await proc.communicate()
+    except asyncio.CancelledError:
+        _kill(proc)  # the call was cut off (you interrupted the agent): so is what it started
+        raise
     return {"exit_code": None if timed_out else proc.returncode,
             "timed_out": timed_out, "seconds": round(time.monotonic() - started, 2),
             "stdout": _clip(out.decode(errors="replace")),
             "stderr": _clip(err.decode(errors="replace"))}
 
 
-@mcp.tool(meta=ASK)
+@mcp.tool(meta=RUN)
 async def run_python(code: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Run Python code in your workbench's virtual environment and return its output.
 
@@ -212,7 +223,7 @@ async def run_python(code: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
         f.unlink(missing_ok=True)
 
 
-@mcp.tool(meta=ASK)
+@mcp.tool(meta=RUN)
 async def run_shell(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Run a bash command in your workspace (the venv is on PATH: python, pytest and
     pip-installed tools run by name) and return its output.
@@ -621,7 +632,7 @@ def list_scripts() -> dict:
     return _index()
 
 
-@mcp.tool(meta=ASK)
+@mcp.tool(meta=RUN)
 async def run_script(name: str, args: dict | None = None, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Run one of your saved scripts with arguments (passed as JSON in $ARGS)."""
     if name not in _index():

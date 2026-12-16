@@ -10,6 +10,9 @@ Key layout (all prefixed "ahq:"):
                          conversation's ID; "<ID>:<agent>" for a huddle member's own turns)
   ahq:huddle:turns:<id>  turns agents started by mentioning each other after one message
   ahq:stop:<job_id>      set when you press Stop; the job's worker cancels it (see Runtime)
+  ahq:interrupt:<job_id> set when you use Send now; the turn's worker cuts off what it's
+                         doing to read the message (app/interrupt.py)
+  ahq:report:<job_id>    set by whoever reports a background task's result, so it's told once
   ahq:worker:<name>      heartbeat key of a live worker (expires if it dies)
   ahq:cooldown:<sub_id>  MQTT subscription cooldown marker
   ahq:desktop:<server_id>:control   set while you have control of a desktop
@@ -194,6 +197,13 @@ class Broker:
     async def stop_requested(self, job_id: str) -> bool:
         return bool(await self.r.exists(f"ahq:stop:{job_id}"))
 
+    async def request_interrupt(self, job_id: str) -> None:
+        """Tell the worker running this turn to look for a message sent with Send now."""
+        await self.r.set(f"ahq:interrupt:{job_id}", "1", ex=86400)
+
+    async def interrupt_requested(self, job_id: str) -> bool:
+        return bool(await self.r.exists(f"ahq:interrupt:{job_id}"))
+
     # ------------------------------------------------------------------ locks & cooldowns
 
     def thread_lock(self, thread_id: str, ttl: float):
@@ -211,6 +221,11 @@ class Broker:
         if over:
             await self.r.decrby(key, min(over, wanted))
         return max(0, wanted - over)
+
+    async def claim_report(self, job_id: str) -> bool:
+        """True for the first to take a background task's result: the agent that waited for it
+        after all, or the report turn. Never both."""
+        return bool(await self.r.set(f"ahq:report:{job_id}", "1", nx=True, ex=7 * 86400))
 
     async def first_seen(self, key: str, seconds: int) -> bool:
         """True the first time `key` is seen within `seconds` (webhook duplicate check)."""

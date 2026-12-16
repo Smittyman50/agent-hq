@@ -34,6 +34,9 @@ class MessageIn(BaseModel):
     content: str = ""
     # Files uploaded with POST /api/threads/{id}/attachments, sent with this message.
     attachment_ids: list[str] = []
+    # Send now: if the agent is working, interrupt what it's doing to read this, rather than
+    # leaving it for the next action (app/interrupt.py).
+    now: bool = False
 
 
 @router.get("/api/threads", response_model=list[Thread])
@@ -95,11 +98,20 @@ async def post_message(thread_id: str, body: MessageIn, request: Request,
         raise HTTPException(422, str(e)) from None
     if any(a.message_id is not None or a.source != "user" for a in files):
         raise HTTPException(409, "a file was already sent; attach it again")
-    jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True,
+    jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True, now=body.now,
                                                          attachments=[a.id for a in files])
     job = jobs[0]
     return {"accepted": True, "job_id": job.id, "pool": job.pool,
             "agent_id": job.assignee_agent_id, "thread": _fresh(thread_id)}
+
+
+@router.post("/api/threads/{thread_id}/messages/{message_id}/now")
+async def send_now(thread_id: str, message_id: str, request: Request, s: Session = Depends(get_session)):
+    """Send now for a message that's waiting for the agent's next action."""
+    m = s.get(Message, message_id)
+    if not m or m.thread_id != thread_id:
+        raise HTTPException(404)
+    return {"interrupting": await request.app.state.runtime.hurry_message(message_id)}
 
 
 def _fresh(thread_id: str) -> dict:

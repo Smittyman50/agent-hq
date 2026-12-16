@@ -58,7 +58,7 @@ A local model given a big request in one run ("build me a Zork-style text advent
 
 ## Messages while an agent is working
 
-You don't have to wait for an agent to finish, or stop it, to change what it's doing. Send a message while it works on a request and the running turn picks it up at its **next action**. Nothing in progress is interrupted.
+You don't have to wait for an agent to finish, or stop it, to change what it's doing. Send a message while it works on a request and the running turn picks it up at its **next action**. Nothing in progress is interrupted. To have it read right away instead, use [Send now](#send-now-interrupting-what-its-doing).
 
 - **A request worked as next actions:** the step in progress finishes. Then one short request, at the agent's planning level, goes through the plan with your message in mind. It's shown your original message, the results so far and the remaining steps in full. Steps that still fit stay, others are reworded, dropped or added, and a finished step that no longer fits ("make it in Go" after a Python prototype) is done again the new way. The plan only stops when you call the work off with nothing in its place, and an answer of "stop" is checked once more before it's acted on. Every later step and the reply are shown your message, and where it differs from the original request, your message wins. Steps running side by side all finish first. Changing the plan this way doesn't use up `AHQ_PLAN_MAX_REVISIONS`, and new steps get a full plan's worth of room however many are done. A message sent during the last step can still add steps; otherwise the reply takes it into account.
 - **A request worked in one run** (or the reply being written after the last step): your message goes in with the next model request, after the tool call in progress. Files you attach go with it.
@@ -74,7 +74,22 @@ Under your message the chat says what became of it: *Waiting for Duke's next act
 
 Waiting messages are rows in the database (`steeringmessage`), so they survive a worker restart, and a turn that starts again after a crash is given the messages it had already taken. If a turn ends without dealing with one, it gets a turn of its own, at the latest on the next `AHQ_RECONCILE_INTERVAL` pass. In Phoenix each is an event of its own in the turn's trace, `message from you picked up by <agent>`, with the message, where it was picked up and how long it waited.
 
-This is for the agent you're talking to. Work it has delegated carries on until it reports back, and can only be stopped, not redirected.
+This is for the agent you're talking to. Work it has delegated carries on until it reports back; you can't write to a delegate directly.
+
+### Send now: interrupting what it's doing
+
+While an agent works, **Send now** (or Ctrl+Enter) sits next to Send. It cuts off what the agent is doing, within about `AHQ_STOP_POLL` seconds (1), so it reads your message straight away. A message you already sent that's still waiting has a **Send now** link under it too. Only what's in progress is cut off: the request, its plan and what's done so far are kept, which is the difference from Stop.
+
+- **A request worked as next actions:** the step in progress (every one, if several run side by side) is interrupted, and the plan is gone through with your message and what that step had done. If the step stands, it goes on from where it was, with everything it had found. If not, it's marked replaced (↷) in the Next actions panel, and what it did is handed to the new steps. Interrupting the reply works the same: it can still add steps.
+- **A request worked in one run:** the agent carries on from where it was, with your message added.
+- **Waiting on another agent:** only the wait is cut off. The other agent keeps working, and the one you wrote to is told so: it can wait for the result after all (`wait_for_job`), stop the work (`stop_job`) and hand it out differently, or answer you and be woken when the result comes in. If you call the request off, that work is stopped as well.
+- **Waiting for you:** an approval or a desktop hand-over it was waiting for is withdrawn. It asks again if it still needs it.
+
+**What isn't cut off.** A tool call that may be changing something finishes first, and the chat says *Interrupting…* until it has. Cut off straight away are the model's own thinking, calls to read-only tools, and running code on a workbench (the command is ended with the call). A tool server can mark a tool as safe to cut off with `{"agent_hq/interrupt": "ok"}` in its MCP metadata; without that or a read-only hint, a call is left to finish. The agent is told which calls were cut off, and to check whether they took effect before doing them again.
+
+The message says *Interrupted step 2* once it's been read, and its event in Phoenix has `agent_hq.interrupted`. How soon a local model starts on your message also depends on its server: one that goes on generating a request that was cancelled keeps its slot busy until it's done.
+
+**API:** `now: true` with `POST /api/threads/{id}/messages`, or `POST /api/threads/{id}/messages/{message_id}/now` for one that's waiting. `meta.steer.now` marks it, and `where` is `interrupted` when it cut something off.
 
 **API:** `POST /api/threads/{id}/messages` returns the running turn's `job_id` when the message went to it. The message's `meta.steer` holds `status` (`waiting`, `picked_up`, `stopped`), `job_id`, `agent`, `step` and `where`, and a `message_picked_up` event is sent on the conversation's WebSocket.
 

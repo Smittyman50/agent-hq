@@ -135,6 +135,9 @@ While anything in a conversation is still running, a **Stop** button sits next t
 - **How:** Stop sets `ahq:stop:<job_id>` in Valkey for each queued or running job. Queued jobs are marked stopped at once and never start. A running job's worker checks for the flag every `AHQ_STOP_POLL` seconds (default 1), cancels the run and acks the job, so it is not retried like a crashed one.
 - **What you see:** the delegation cards say *stopped*, the conversation gets a "Stopped by you." line, and nobody reports back afterwards. Stopped jobs are saved as `failed` with the error "Stopped by you."; they count against neither skills nor the learning loop.
 - **Caveats:** a tool call already sent to a system can't be called back; Stop only keeps the agent from carrying on. The conversation's model history keeps only finished turns, so the next message starts from what was there before the stopped turn.
+- **Workbenches:** a command that was running is ended with its call.
+
+To change what an agent is doing without ending its work, write to it instead: see [Messages while an agent is working](agents.md#messages-while-an-agent-is-working). **Send now** sets `ahq:interrupt:<job_id>`, and the turn's worker cancels only its model runs (`app/interrupt.py`).
 
 ### MQTT events
 

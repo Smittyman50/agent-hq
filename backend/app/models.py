@@ -859,6 +859,7 @@ class SteeringMessage(SQLModel, table=True):
     # The meta its turn gets if it ends up as a turn of its own (attachments, channel, ...).
     meta: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     status: str = "waiting"  # waiting | picked_up | queued | stopped
+    now: bool = False  # Send now: interrupt what's going on for it (app/interrupt.py)
     step: int | None = None  # the next action it was picked up before, if any
     created_at: datetime = Field(default_factory=_now)
     settled_at: datetime | None = None

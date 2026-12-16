@@ -1,5 +1,7 @@
 """Messages you send an agent while it's working on a request.
 
+This module is the default, which waits. "Send now" is app/interrupt.py, on top of it.
+
 Without this, a message sent mid-request was a new turn that waited for the conversation
 lock, so the agent only saw it once the whole request was finished. Now it goes to the turn
 that's running, and the agent takes it into account at its next action:
@@ -36,6 +38,9 @@ from .models import Job, JobKind, JobStatus, SteeringMessage
 
 WAITING, PICKED_UP, QUEUED, STOPPED = "waiting", "picked_up", "queued", "stopped"
 
+NOW_NOTE = ("[The user interrupted you with this message. What you were doing was cut off there. "
+            "Work out what it means for the request and for what you've done so far: where it differs "
+            "from either, it wins. Then carry on from here, keeping what still fits.]")
 NOTE = ("[The user sent this while you were working on their request. Take it into account from "
         "here on: where it differs from the request or from what you planned, it wins. Keep what "
         "you've already done that still fits.]")
@@ -51,9 +56,9 @@ def running_turn(thread_id: str, agent_id: str) -> Job | None:
             .order_by(col(Job.created_at))).first()
 
 
-def add(job: Job, *, message_id: str, text: str, meta: dict[str, Any]) -> SteeringMessage:
+def add(job: Job, *, message_id: str, text: str, meta: dict[str, Any], now: bool = False) -> SteeringMessage:
     row = SteeringMessage(job_id=job.id, thread_id=job.origin_thread_id, agent_id=job.assignee_agent_id,
-                          message_id=message_id, text=text, meta=meta)
+                          message_id=message_id, text=text, meta=meta, now=now)
     with db.session() as s:
         s.add(row)
         s.commit()
@@ -83,8 +88,21 @@ def settle(job_id: str, to: str, *, step: int | None = None) -> list[SteeringMes
     return [r for r in _rows(job_id, WAITING) if move(r.id, to, step=step)]
 
 
-def waiting(job_id: str) -> bool:
-    return bool(_rows(job_id, WAITING))
+def waiting(job_id: str, *, now: bool = False) -> bool:
+    """Whether a job has a message it hasn't picked up (`now`: one sent with Send now)."""
+    return any(r.now or not now for r in _rows(job_id, WAITING))
+
+
+def hurry(message_id: str) -> SteeringMessage | None:
+    """Send now for a message that's already waiting. None: it isn't waiting any more."""
+    with db.session() as s:
+        done = s.exec(sa_update(SteeringMessage)
+                      .where(col(SteeringMessage.message_id) == message_id, col(SteeringMessage.status) == WAITING)
+                      .values(now=True))
+        s.commit()
+        if done.rowcount != 1:
+            return None
+        return s.exec(select(SteeringMessage).where(SteeringMessage.message_id == message_id)).first()
 
 
 def left_behind() -> list[str]:
@@ -108,6 +126,6 @@ def entry(row: SteeringMessage) -> dict[str, Any]:
     return {"id": row.id, "text": row.text, "attachments": list((row.meta or {}).get("attachments") or [])}
 
 
-def note(messages: list[dict]) -> str:
+def note(messages: list[dict], *, interrupted: bool = False) -> str:
     """The messages as a prompt for the agent."""
-    return NOTE + "\n" + "\n\n".join(m["text"].strip() for m in messages)
+    return (NOW_NOTE if interrupted else NOTE) + "\n" + "\n\n".join(m["text"].strip() for m in messages)

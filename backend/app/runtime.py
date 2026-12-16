@@ -64,7 +64,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, huddles, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
+from . import budgets, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model
@@ -115,6 +115,9 @@ LOST_LOCK_MESSAGE = ("This turn was stopped because it lost its hold on the conv
 slot_var: ContextVar[asyncio.Semaphore | None] = ContextVar("ahq_slot", default=None)
 
 
+_taking_back: set[asyncio.Future] = set()  # keeps released_slot's tasks from being collected
+
+
 @contextlib.asynccontextmanager
 async def released_slot():
     """Give the current worker slot back while waiting on another job."""
@@ -126,7 +129,15 @@ async def released_slot():
     try:
         yield
     finally:
-        await sem.acquire()
+        if interrupt.being_cut() is not None:
+            # You interrupted the wait. The job it waited for may hold the slot for a long
+            # time yet, and the agent has your message to read now: go on without one, and
+            # take the slot back when it comes free.
+            back = asyncio.ensure_future(sem.acquire())
+            _taking_back.add(back)
+            back.add_done_callback(_taking_back.discard)
+        else:
+            await sem.acquire()
 
 
 # --------------------------------------------------------------------------- types
@@ -194,6 +205,12 @@ class RunDeps:
     # Messages you sent while this run was going that it has taken (app/steering.py), so a
     # run that has to start over (a fallback, a restart) is given them again.
     heard: list[dict] = field(default_factory=list)
+    # Cuts off this turn's runs for a message sent with Send now (app/interrupt.py). None
+    # where that isn't possible: delegated tasks, test runs.
+    watcher: Any = None
+    # Jobs this turn was waiting on when you interrupted it: they go on, and report back when
+    # the turn is over unless the agent collects them with wait_for_job first.
+    left_working: set[str] = field(default_factory=set)
 
 
 def _first_sentence(text: str, n: int) -> str:
@@ -732,6 +749,20 @@ def handover_brief(messages: list, clip: int = 600) -> str:
         last = said[-1].strip()
         lines.append("- Its last words: " + (last[:clip] + "…" if len(last) > clip else last))
     return "\n".join(lines)
+
+
+CARRY_ON = "[You were interrupted. Carry on from here.]"
+JOB_LOOK_S = 10  # seconds between looks at a job wait_for_job waits for
+
+
+def cut_brief(cut: "interrupt.Interrupted") -> tuple[bool, str]:
+    """Whether an interrupted next action had done anything, and what, for the plan."""
+    if not turn_tool_calls(cut.messages):
+        return False, "Nothing yet."
+    lines = [handover_brief(cut.messages)]
+    if cut.calls:
+        lines.append("- Cut off partway, so check whether it took effect: " + ", ".join(cut.calls))
+    return True, "\n".join([*lines, *(f"- {x}" for x in cut.left)])
 
 
 class Escalation(Exception):
@@ -1334,8 +1365,11 @@ class ApprovalToolset(WrapperToolset):
             if decision["status"] != "approved":
                 await audit.tool_call(**log_row, outcome=decision["status"])
                 return Refusal(decision["message"])
+        # Send now doesn't cut off a call that may be changing something (app/interrupt.py).
+        safe_to_cut = read_only or (meta or {}).get(interrupt.META_KEY) == "ok"
         try:
-            result = await super().call_tool(name, tool_args, ctx, tool)
+            with interrupt.finishes(safe_to_cut):
+                result = await super().call_tool(name, tool_args, ctx, tool)
         except Exception:
             await audit.tool_call(**log_row, outcome="error")
             raise
@@ -1381,8 +1415,11 @@ class ObservedToolset(WrapperToolset):
         d.trace.append(step)
         timed = await activity.tool_started(self.broker.r, agent_id=d.agent_id, job_id=d.job_id,
                                             tool=name)
+        # Your tool servers' calls decide for themselves, past the approval (ApprovalToolset).
+        safe_to_cut = self.source == "mcp" or name in interrupt.CUTTABLE_TOOLS
         try:
-            result = await super().call_tool(name, tool_args, ctx, tool)
+            with interrupt.finishes(safe_to_cut):
+                result = await super().call_tool(name, tool_args, ctx, tool)
         except BaseException as e:
             await activity.tool_finished(self.broker.r, agent_id=d.agent_id, agent=self.agent_name,
                                          job_id=d.job_id, tool=name, started=timed,
@@ -1486,16 +1523,18 @@ class Runtime:
 
     async def enqueue_turn(self, thread_id: str, prompt: str, *, from_user: bool = True,
                            event_text: str | None = None, attachments: list[str] | None = None,
-                           agent_id: str | None = None, steer: bool = False, **meta: Any) -> Job:
+                           agent_id: str | None = None, steer: bool = False, now: bool = False,
+                           **meta: Any) -> Job:
         """Queue one turn of a conversation; returns the first job (see enqueue_turns)."""
         jobs = await self.enqueue_turns(thread_id, prompt, from_user=from_user,
                                         event_text=event_text, attachments=attachments,
-                                        agent_id=agent_id, steer=steer, **meta)
+                                        agent_id=agent_id, steer=steer, now=now, **meta)
         return jobs[0]
 
     async def enqueue_turns(self, thread_id: str, prompt: str, *, from_user: bool = True,
                             event_text: str | None = None, attachments: list[str] | None = None,
-                            agent_id: str | None = None, steer: bool = False, **meta: Any) -> list[Job]:
+                            agent_id: str | None = None, steer: bool = False, now: bool = False,
+                            **meta: Any) -> list[Job]:
         """Queue a turn of a conversation.
 
         Your message goes to the agents it @mentions (agents not in the conversation yet
@@ -1507,7 +1546,8 @@ class Runtime:
 
         `steer`: if the one agent your message goes to is already working on a turn here,
         give it the message at its next action instead of queueing a turn behind that one
-        (app/steering.py). Returns the running job then.
+        (app/steering.py). Returns the running job then. With `now` as well, what it's doing
+        is interrupted for it (app/interrupt.py).
 
         `attachments`: IDs of files you uploaded to this conversation for this message.
         Returns the queued job (a list, for the API; only the first is queued now).
@@ -1547,7 +1587,8 @@ class Runtime:
                 learning.user_said(thread_id, prompt)  # a correction? the last job gets a look
             extra = {"attachments": [att.summary(a) for a in files]} if files else {}
             if running is not None:
-                extra["steer"] = {"status": steering.WAITING, "job_id": running.id, "agent": owner.name}
+                extra["steer"] = {"status": steering.WAITING, "job_id": running.id, "agent": owner.name,
+                                  "now": now}
             msg = await self.save_message(thread_id, Role.user, prompt, **extra)
             meta = {**meta, "message_id": msg.id}
             if files:
@@ -1560,7 +1601,7 @@ class Runtime:
                     + "\n\n" + att.manifest(files, sees_images=owner.sees_images))
             meta = {**meta, "attachments": [a.id for a in files]}
         meta = {**meta, "root": meta.get("message_id") or meta.get("root") or _new_id()}
-        if running is not None and await self._steer(running, task, meta):
+        if running is not None and await self._steer(running, task, meta, now=now):
             return [running]
         if broadcast:
             jobs = []
@@ -1583,21 +1624,37 @@ class Runtime:
 
     # ------------------------------------------------------------ messages mid-request
 
-    async def _steer(self, running: Job, text: str, meta: dict[str, Any]) -> bool:
+    async def _steer(self, running: Job, text: str, meta: dict[str, Any], *, now: bool = False) -> bool:
         """Leave a message for a turn that's running. False: it ended just now, so the
         message needs a turn of its own."""
-        row = steering.add(running, message_id=meta["message_id"], text=text, meta=meta)
-        now = load_job(running.id)
-        if now is not None and now.status == JobStatus.running:
+        row = steering.add(running, message_id=meta["message_id"], text=text, meta=meta, now=now)
+        if now:
+            await self.broker.request_interrupt(running.id)
+        job = load_job(running.id)
+        if job is not None and job.status == JobStatus.running:
             return True  # it takes the message, or hands it on when it ends (_release_messages)
         if not steering.move(row.id, steering.QUEUED):
             return True  # its worker saw the message first and dealt with it
         await self.update_message(row.message_id, steer=None)
         return False
 
+    async def hurry_message(self, message_id: str) -> bool:
+        """Send now for a message that was left for the next action. False: it isn't waiting."""
+        row = steering.hurry(message_id)
+        if row is None:
+            return False
+        # Shown before the worker is told, so it can't have marked it picked up already.
+        if steering.waiting(row.job_id, now=True):
+            await self.update_message(message_id, steer={
+                "status": steering.WAITING, "job_id": row.job_id, "agent": _agent_name(row.agent_id),
+                "now": True})
+        await self.broker.request_interrupt(row.job_id)
+        return True
+
     async def _take_messages(self, agent: AgentDef, deps: RunDeps, *, step: int | None = None,
                              where: str = "") -> list[dict]:
         """The messages you sent since the last look, now the running turn's to act on.
+        `where`: "interrupted" when one cut off what it was doing (`step`: which next action).
         Never raises: a message it can't read now waits for the next look."""
         if deps.replay is not None or not deps.job_id:
             return []
@@ -1613,7 +1670,8 @@ class Runtime:
             deps.attachment_ids.extend(a for a in entry["attachments"] if a not in deps.attachment_ids)
             try:
                 sent = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
-                message_span(agent.name, row.text, step, (_now() - sent).total_seconds())
+                message_span(agent.name, row.text, step, (_now() - sent).total_seconds(),
+                             interrupted=where == "interrupted")
                 await self.update_message(row.message_id, steer={
                     "status": steering.PICKED_UP, "job_id": deps.job_id, "agent": agent.name,
                     "step": step, "where": where, "at": _now().isoformat()})
@@ -1910,7 +1968,8 @@ class Runtime:
         job = load_job(state["job_id"]) if state.get("job_id") else None
         deps = RunDeps(thread_id=thread_id, agent_id=agent.id, depth=0, chain=[agent.id],
                        job_id=state.get("job_id"), attachment_ids=list(state.get("attachments") or []),
-                       cautious=bool(job and (job.meta or {}).get("cautious")))
+                       cautious=bool(job and (job.meta or {}).get("cautious")),
+                       watcher=interrupt.Watcher(self.broker, job.id) if job else None)
         prompt = state["prompt"]
         with db.session() as s:
             thread = s.get(Thread, thread_id)
@@ -1930,10 +1989,16 @@ class Runtime:
                           + prompt)
             if heard:
                 prompt = heard + "\n\n" + prompt
+        watching = asyncio.create_task(deps.watcher.watch()) if deps.watcher else None
         try:
             reply, messages = await self.run_with_plan(agent, prompt, deps, history=history, job=job)
         finally:
+            if watching is not None:
+                watching.cancel()
             save_trace(deps.job_id, deps.trace)
+            me = asyncio.current_task()
+            if deps.left_working and not (me and me.cancelling()):  # not when stopped
+                await self._report_left(deps.left_working)
         return {"reply": reply,
                 "history": ModelMessagesTypeAdapter.dump_python(messages, mode="json")}
 
@@ -2160,13 +2225,47 @@ class Runtime:
         # Background jobs (including waits that timed out) report into the origin thread.
         # Goal team results don't: the board is where the goal's agent reads them.
         if load_job(job.id).background and not team:
-            pointer = await self._pad_pointer(job.id, assignee.name)
-            await self.enqueue_turn(job.origin_thread_id,
-                                    self._report_prompt(job, assignee, result)
-                                    + (f"\n{pointer}" if pointer else ""),
-                                    from_user=False, report_for=job.id,
-                                    agent_id=(job.chain or [None])[0],
-                                    **({"cautious": True} if (job.meta or {}).get("cautious") else {}))
+            await self._report_background(job, assignee, result)
+
+    async def _report_background(self, job: Job, assignee: AgentDef, result: WorkResult) -> None:
+        """Wake the agent you're talking to with a background task's result, unless it has it
+        already (it waited for the job after all: wait_for_job)."""
+        if not await self.broker.claim_report(job.id):
+            return
+        pointer = await self._pad_pointer(job.id, assignee.name)
+        await self.enqueue_turn(job.origin_thread_id,
+                                self._report_prompt(job, assignee, result)
+                                + (f"\n{pointer}" if pointer else ""),
+                                from_user=False, report_for=job.id,
+                                agent_id=(job.chain or [None])[0],
+                                **({"cautious": True} if (job.meta or {}).get("cautious") else {}))
+
+    async def _report_left(self, job_ids: set[str]) -> None:
+        """A turn you interrupted while it waited on other agents is over, and it didn't
+        collect these: they report back like background tasks. The flag goes on first, so a
+        task finishing right now reports itself or is seen as finished here."""
+        for job_id in list(job_ids):
+            job = update_job(job_id, background=True)
+            if job.status in (JobStatus.done, JobStatus.failed) and job.result and job.error != self.STOPPED:
+                await self._report_background(job, load_agent(job.assignee_agent_id),
+                                              as_work_result(WorkResult(**job.result)))
+
+    async def stop_job(self, job_id: str) -> int:
+        """Stop one delegated task and everything delegated from it. Returns how many jobs."""
+        with db.session() as s:
+            first = s.get(Job, job_id)
+            live = s.exec(select(Job).where(Job.origin_thread_id == first.origin_thread_id,
+                                            Job.status.in_([JobStatus.queued, JobStatus.running]))).all()
+        family = {job_id}
+        while more := {j.id for j in live if j.parent_job_id in family} - family:
+            family |= more
+        jobs = [j for j in live if j.id in family]
+        for j in jobs:  # flags first, as in stop_thread
+            await self.broker.request_stop(j.id)
+        for j in jobs:
+            if j.status == JobStatus.queued:
+                await self._stopped(load_job(j.id))
+        return len(jobs)
 
     async def _join_for_delegation(self, deps: RunDeps, me: AgentDef, target: AgentDef) -> bool:
         """Delegating from a huddle's chat (not from inside another task) to a full agent:
@@ -2285,6 +2384,8 @@ class Runtime:
             toolsets.append((self._memory_toolset(), None))
         if roster:
             toolsets.append((self._delegation_toolset(), None))
+        if roster or subagents.mode_of(agent) != SubagentMode.off:
+            toolsets.append((self._jobs_toolset(), None))
         if knowledge_context or knowledge.has_knowledge(agent):
             instructions.append(knowledge.KNOWLEDGE_RULES)
             if knowledge_context:
@@ -2440,12 +2541,15 @@ class Runtime:
 
     async def run_agent(self, agent: AgentDef, prompt: str, deps: RunDeps, *,
                         history: list | None = None, as_worker: bool = False, step: bool = False,
-                        think: str | None = None):
+                        think: str | None = None, carry: list | None = None, cut_to_plan: bool = False):
         """Run the agent (see _run_agent), then let go of any shared desktop this run took.
-        `think` replaces the agent's thinking level for this run (its fallback included)."""
+        `think` replaces the agent's thinking level for this run (its fallback included).
+        `carry`: the transcript of a run that was interrupted, to go on from instead of
+        starting with the prompt. `cut_to_plan`: raise Interrupted when cut off, as a step
+        does, rather than going on with the message."""
         try:
             return await self._run_agent(agent, prompt, deps, history=history, as_worker=as_worker,
-                                         step=step, think=think)
+                                         step=step, think=think, carry=carry, cut_to_plan=cut_to_plan)
         finally:
             if deps.replay is None:
                 shared = resources.shared_desktops([srv.id for srv in desktop_servers(agent)])
@@ -2457,7 +2561,7 @@ class Runtime:
 
     async def _run_agent(self, agent: AgentDef, prompt: str, deps: RunDeps, *,
                          history: list | None = None, as_worker: bool = False, step: bool = False,
-                         think: str | None = None):
+                         think: str | None = None, carry: list | None = None, cut_to_plan: bool = False):
         """Run on the agent's model; on failure or escalation, rerun on its fallback model.
 
         Every run is written to the usage ledger. Sub-agents run under their caps: a limit
@@ -2492,6 +2596,21 @@ class Runtime:
 
         async def attempt(on_fallback: bool, text: str | None, resume: list | None = None,
                           think: str | None = None, limits: UsageLimits | None = None):
+            """One run on the main or fallback model. Cut off by Send now, it carries on, on
+            the same model, with your message added; a next action, and the reply written from
+            them, leave that to the plan."""
+            while True:
+                try:
+                    return await attempt_once(on_fallback, text, resume, think, limits)
+                except interrupt.Interrupted as cut:
+                    if step or cut_to_plan:
+                        raise
+                    got = await self._take_messages(agent, deps, where="interrupted")
+                    deps.heard.extend(got)
+                    text, resume = None, self._carry_on(agent, deps, cut.messages, got)
+
+        async def attempt_once(on_fallback: bool, text: str | None, resume: list | None,
+                               think: str | None, limits: UsageLimits | None):
             nonlocal history
             think = think if think is not None else run_think
             if resume is None and text is not None and deps.heard:
@@ -2527,6 +2646,8 @@ class Runtime:
                                     deps=deps, message_history=start,
                                     conversation_id=deps.thread_id, **kw)
                 with capture_run_messages() as captured:
+                    if deps.watcher is not None:
+                        coro = deps.watcher.run(coro, captured)
                     try:
                         result = await (asyncio.wait_for(coro, minutes * 60) if minutes else coro)
                     except asyncio.TimeoutError:
@@ -2575,7 +2696,7 @@ class Runtime:
 
         try:
             try:
-                return await attempt(False, prompt)
+                return await (attempt(False, None, carry) if carry else attempt(False, prompt))
             except asyncio.CancelledError:
                 raise
             except Exception as first:
@@ -2800,14 +2921,25 @@ class Runtime:
                 f"{agent.name} broke this into {len(plan['steps'])} next actions.",
                 agent_id=agent.id, kind="next_actions", job_id=job.id, depth=deps.depth)
         try:
-            await self._work_plan(agent, plan, prompt, deps, as_worker)
-            plan["status"] = "writing"
-            await self._save_plan(plan)
-            sent = [f"{a.name} ({att.ref(a.id)}, {att.human_size(a.size)})"
-                    for a in att.made_by_job(job.id)]
-            out = await self.run_agent(agent, nextactions.final_prompt(prompt, plan, worker=as_worker,
-                                                                       files=sent),
-                                       deps, history=history, as_worker=as_worker)
+            cut: interrupt.Interrupted | None = None
+            while True:
+                said, changes = len(plan.get("messages") or []), plan.get("redirected", 0)
+                await self._work_plan(agent, plan, prompt, deps, as_worker, interrupted=cut is not None)
+                # You interrupted the reply, and no steps came of it: go on writing it.
+                carry = (self._carry_on(agent, deps, cut.messages, plan["messages"][said:] if plan.get("messages") else [])
+                         if cut is not None and plan.get("redirected", 0) == changes else None)
+                plan["status"] = "writing"
+                await self._save_plan(plan)
+                sent = [f"{a.name} ({att.ref(a.id)}, {att.human_size(a.size)})"
+                        for a in att.made_by_job(job.id)]
+                try:
+                    out = await self.run_agent(agent, nextactions.final_prompt(prompt, plan, worker=as_worker,
+                                                                               files=sent),
+                                               deps, history=history, as_worker=as_worker, carry=carry,
+                                               cut_to_plan=True)
+                    break
+                except interrupt.Interrupted as e:
+                    cut, plan["status"] = e, "working"
             if as_worker:
                 out = self._with_plan_sources(out, plan)
             plan["status"] = nextactions.outcome(plan)
@@ -2872,24 +3004,47 @@ class Runtime:
             return 1
         return max(1, min(cap, limit or cap))
 
+    def _carry_on(self, agent: AgentDef, deps: RunDeps, messages: list, got: list[dict],
+                  more: str = "") -> list:
+        """An interrupted run's transcript with the messages that interrupted it at the end."""
+        files = [a for m in got for a in m["attachments"]]
+        text = (steering.note(got, interrupted=True) if got else CARRY_ON) + more
+        return interrupt.carry_on(att.strip_images(messages), self._user_input(
+            agent, text, dataclasses.replace(deps, attachment_ids=files)))
+
     async def _work_plan(self, agent: AgentDef, plan: dict, prompt: str, deps: RunDeps,
-                         as_worker: bool) -> None:
+                         as_worker: bool, *, interrupted: bool = False) -> None:
         """Work the plan's steps, replanning when one doesn't go to plan. Steps that don't
         wait on each other run side by side, up to the model's slots (_step_width), in
         waves: every ready step starts, then their results are taken in step order. Before
-        each wave, and after the last, messages you sent meanwhile are taken into account."""
+        each wave, and after the last, messages you sent meanwhile are taken into account.
+        Send now cuts the running steps off for that; one that's kept goes on from its
+        transcript. `interrupted`: it was the reply you cut off."""
         width = self._step_width(agent, deps)
         runs = 0
-        batch: list[dict] = []
+        batch: list[dict] = []    # the steps that just finished
         results: list[WorkResult] = []
+        cuts: dict[int, interrupt.Interrupted] = {}  # and the ones cut off, by step
         while True:
-            weighed = await self._weigh_messages(agent, plan, batch, prompt, deps)
+            said = len(plan.get("messages") or [])
+            weighed = await self._weigh_messages(agent, plan, batch, prompt, deps, interrupted=interrupted)
+            interrupted = False
             if weighed == "stop":
+                for job_id in list(deps.left_working):  # what the steps were waiting for
+                    deps.left_working.discard(job_id)
+                    await self.stop_job(job_id)
                 break
             if weighed:
                 runs = 0  # you changed the work: not replanning in circles
-            elif batch and not await self._after_wave(agent, plan, batch, results, deps):
-                break
+            else:
+                nextactions.settle_cut(plan, "keep")
+                if batch and not await self._after_wave(agent, plan, batch, results, deps):
+                    break
+            got = (plan.get("messages") or [])[said:]
+            carry = {} if weighed == "steps" else {
+                n: self._carry_on(agent, deps, cut.messages, got,
+                                  "\n[The plan stands: you're still on this step. Finish it.]")
+                for n, cut in cuts.items()}
             batch = nextactions.ready_steps(plan, width)
             if not batch:
                 break
@@ -2902,13 +3057,24 @@ class Runtime:
                 step["status"], step["started_at"] = "running", nextactions._now()
             await self._save_plan(plan)
             if len(batch) == 1:
-                results = [await self._work_step(agent, plan, batch[0], prompt, deps, as_worker)]
+                ended = [await self._work_step(agent, plan, batch[0], prompt, deps, as_worker,
+                                               carry=carry.get(batch[0]["n"]))]
             else:  # a TaskGroup: an error in one step stops the others, as Stop does
                 async with asyncio.TaskGroup() as tg:
-                    tasks = [tg.create_task(self._work_step(agent, plan, step, prompt, deps, as_worker))
+                    tasks = [tg.create_task(self._work_step(agent, plan, step, prompt, deps, as_worker,
+                                                            carry=carry.get(step["n"])))
                              for step in batch]
-                results = [t.result() for t in tasks]
-            for step, res in zip(batch, results):
+                ended = [t.result() for t in tasks]
+            cuts = {}
+            for step, res in zip(batch, ended):
+                if isinstance(res, interrupt.Interrupted):
+                    cuts[step["n"]] = res
+                    step["status"] = "pending"
+                    step["restarts"] = step.get("restarts", 0) + 1  # if it has to start over
+                    step["cut_work"], step["cut"] = cut_brief(res)
+            done = [(s, r) for s, r in zip(batch, ended) if s["n"] not in cuts]
+            batch, results = [s for s, _ in done], [r for _, r in done]
+            for step, res in done:
                 step["status"] = res.status
                 step["summary"] = res.summary.strip()
                 step["details"] = nextactions._clip(res.details, nextactions.CLIP_RESULT)
@@ -2919,16 +3085,21 @@ class Runtime:
             await self._save_plan(plan)
 
     async def _weigh_messages(self, agent: AgentDef, plan: dict, batch: list[dict], prompt: str,
-                              deps: RunDeps) -> str | None:
+                              deps: RunDeps, *, interrupted: bool = False) -> str | None:
         """Between steps: take what you sent meanwhile and keep, rewrite or stop the steps
         that are left. This also covers how `batch`, the steps that just ran, went, so it
-        stands in for _after_wave. None: nothing new; "stop": the plan ends here.
+        stands in for _after_wave. None: nothing new; "keep": the steps stand; "steps": there
+        are new ones; "stop": the plan ends here.
 
         A message is on the plan before it's weighed, so a worker that dies in between
         leaves it for the one that resumes the plan."""
         ahead = nextactions.next_step(plan)
-        got = await self._take_messages(agent, deps, step=ahead["n"] if ahead else None,
-                                        where="" if ahead else "reply")
+        cut = next((s for s in plan["steps"] if s["status"] == "pending" and "cut" in s), None)
+        if cut is not None or interrupted:
+            got = await self._take_messages(agent, deps, step=cut["n"] if cut else None, where="interrupted")
+        else:
+            got = await self._take_messages(agent, deps, step=ahead["n"] if ahead else None,
+                                            where="" if ahead else "reply")
         if got:
             plan["messages"] = [*(plan.get("messages") or []), *got]
         new = [m for m in plan.get("messages") or [] if not m.get("weighed")]
@@ -2942,27 +3113,37 @@ class Runtime:
                 agent, plan, None, deps, asked=text + nextactions.STOP_CHECK.format(why=change["stop"]))
         for m in new:
             m["weighed"] = True
+        decision = "stop" if "stop" in change else "steps" if "steps" in change else "keep"
+        nextactions.settle_cut(plan, decision)
         if "stop" in change:
             plan["stopped_because"] = change["stop"]
             nextactions.skip_remaining(plan)
         elif "steps" in change:
             nextactions.replace_remaining(plan, change["steps"], asked=True)
             plan["brief"] = change.get("brief") or plan["brief"]  # later steps start from it
+            plan["stopped_because"] = ""  # if it had: it's going again
             await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
                                       agent=agent.name, agent_id=agent.id, depth=deps.depth,
                                       steps=len(plan["steps"]))
         await self._save_plan(plan)
-        return "stop" if "stop" in change else "go"
+        return decision
 
     async def _work_step(self, agent: AgentDef, plan: dict, step: dict, prompt: str,
-                         deps: RunDeps, as_worker: bool) -> WorkResult:
-        """One next action, with one harder try when it doesn't finish."""
+                         deps: RunDeps, as_worker: bool, *,
+                         carry: list | None = None) -> WorkResult | interrupt.Interrupted:
+        """One next action, with one harder try when it doesn't finish. `carry`: it was
+        interrupted and goes on from this transcript. Returns the Interrupted if you cut it
+        off again."""
         sp = nextactions.step_prompt(plan, step, prompt)
         with step_span(plan, step, sp) as span:
             ctx = span.get_span_context()
             if ctx.is_valid:  # tracing on: where to find this step in Phoenix
                 step["trace_id"] = format(ctx.trace_id, "032x")
-            res = await self._run_step(agent, plan, step, sp, deps, as_worker)
+            res = await self._run_step(agent, plan, step, sp, deps, as_worker, carry=carry,
+                                       think=step.get("harder") if carry else None)
+            if isinstance(res, interrupt.Interrupted):
+                finish_step_span(span, "interrupted", "Interrupted by a message from you")
+                return res
             # A step that didn't finish gets one more try with more room to reason (the
             # planning level) before the plan is changed around it: most steps are
             # routine and run lighter, a hard one gets the reasoning it needs.
@@ -2979,6 +3160,9 @@ class Runtime:
                     agent, plan, step, sp + nextactions.HARDER_NOTE.format(
                         status=res.status, summary=_brief(res.summary.strip() or "(no summary)", 400)),
                     deps, as_worker, think=harder)
+                if isinstance(res, interrupt.Interrupted):
+                    finish_step_span(span, "interrupted", "Interrupted by a message from you")
+                    return res
             finish_step_span(span, res.status, res.summary)
         return res
 
@@ -3027,7 +3211,8 @@ class Runtime:
         return result, rest
 
     async def _run_step(self, agent: AgentDef, plan: dict, step: dict, text: str, deps: RunDeps,
-                        as_worker: bool, think: str | None = None) -> WorkResult:
+                        as_worker: bool, think: str | None = None,
+                        carry: list | None = None) -> WorkResult | interrupt.Interrupted:
         """One next action as its own run. A tool server that can't be reached (most likely
         being recreated by a deploy) gets a wait and another try before the step fails."""
         tries = 0
@@ -3036,8 +3221,11 @@ class Runtime:
                 # Its own RunDeps (the trace, notes and loaded tools still shared): steps
                 # may run side by side, and work they delegate is marked from_step.
                 out, _ = await self.run_agent(agent, text, dataclasses.replace(deps, in_step=True),
-                                              history=None, as_worker=as_worker, step=True, think=think)
+                                              history=None, as_worker=as_worker, step=True, think=think,
+                                              carry=carry)
                 return as_work_result(out)
+            except interrupt.Interrupted as cut:
+                return cut
             except asyncio.CancelledError:
                 raise  # Stop or shutdown: run_with_plan decides what that means for the plan
             except Exception as e:  # the step failed (its fallback too, if it has one)
@@ -3836,6 +4024,10 @@ class Runtime:
             try:
                 async with released_slot():
                     got = await rt.broker.wait_handback(srv.id, timeout)
+            except asyncio.CancelledError:
+                if interrupt.being_cut() is not None:  # you wrote instead: it isn't waiting now
+                    await rt.broker.clear_request(srv.id)
+                raise
             finally:
                 workitems.clear_waiting(ctx.deps.thread_id, "handoff")
             if got is None:
@@ -4025,8 +4217,12 @@ class Runtime:
                         "be woken in this conversation with the result. Tell the user it is underway."
                         + (f" {target.name} will post the findings in the huddle." if in_huddle else "")}
 
-            async with released_slot():
-                result = await rt.broker.wait_result(job.id, settings.delegate_wait_timeout)
+            try:
+                async with released_slot():
+                    result = await rt.broker.wait_result(job.id, settings.delegate_wait_timeout)
+            except asyncio.CancelledError:
+                rt._left_working(ctx, job, target.name)
+                raise
             if result is not None:
                 return attributed(target.name, result, target.pronouns, posted=in_huddle,
                                   notes=await rt._pad_pointer(job.id, target.name))
@@ -4050,6 +4246,84 @@ class Runtime:
                     "result": job.result, "error": job.error}
 
         return FunctionToolset([delegate, job_status], id="delegation")
+
+    @staticmethod
+    def _left_working(ctx: RunContext[RunDeps], job: Job, name: str) -> None:
+        """You interrupted an agent's wait for another's work: the work goes on, and the agent
+        is told how to come back to it."""
+        run = interrupt.being_cut()
+        if run is None:
+            return  # stopped for good
+        ctx.deps.left_working.add(job.id)
+        if ctx.tool_call_id:
+            run.left[ctx.tool_call_id] = (
+                f"{name} is still working on this in the background (job {job.id}); only your wait "
+                f"was interrupted. If you still need it, call wait_for_job(\"{job.id}\") when you're "
+                f"ready for the result. If the user's message makes it pointless, or it needs doing "
+                f"differently, call stop_job(\"{job.id}\") and delegate again. Do neither, and "
+                "you'll be woken with its result after your reply.")
+
+    def _jobs_toolset(self) -> FunctionToolset:
+        """Work an agent handed out and isn't waiting for (any more)."""
+        rt = self
+
+        def mine(ctx: RunContext[RunDeps], job_id: str) -> Job | None:
+            job = load_job((job_id or "").strip())
+            return job if job is not None and job.kind == JobKind.task \
+                and job.origin_thread_id == ctx.deps.thread_id \
+                and job.requester_agent_id == ctx.deps.agent_id else None
+
+        async def wait_for_job(ctx: RunContext[RunDeps], job_id: str) -> dict:
+            """Wait for work you handed out earlier that is still going, and get its result.
+
+            Args:
+                job_id: The job ID you were given.
+            """
+            job = mine(ctx, job_id)
+            if job is None:
+                return {"error": "you handed out no such job in this conversation"}
+            who = load_agent(job.assignee_agent_id)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + settings.delegate_wait_timeout
+            try:
+                async with released_slot():
+                    # The job row is what counts, looked at between short waits: an interrupted
+                    # wait may have taken the wake-up with it.
+                    while job.status not in (JobStatus.done, JobStatus.failed) and loop.time() < deadline:
+                        await rt.broker.wait_result(job.id, JOB_LOOK_S)
+                        job = load_job(job.id)
+            except asyncio.CancelledError:
+                rt._left_working(ctx, job, who.name)
+                raise
+            if job.status not in (JobStatus.done, JobStatus.failed):
+                return {"status": "queued", "job_id": job.id,
+                        "summary": f"{who.name} is still working. You'll be woken with the result."}
+            ctx.deps.left_working.discard(job.id)
+            result = job.result or {"status": "failed", "summary": job.error or "no result"}
+            if not await rt.broker.claim_report(job.id):
+                result = {**result, "note": "You're also being woken with this result separately: "
+                                            "don't report it to the user twice."}
+            return attributed(who.name, result, who.pronouns,
+                              notes=await rt._pad_pointer(job.id, who.name))
+
+        async def stop_job(ctx: RunContext[RunDeps], job_id: str) -> dict:
+            """Stop work you handed out that isn't needed any more, and whatever was handed on
+            from it. What it did so far is lost, except files and scratch-pad notes.
+
+            Args:
+                job_id: The job ID you were given.
+            """
+            job = mine(ctx, job_id)
+            if job is None:
+                return {"error": "you handed out no such job in this conversation"}
+            ctx.deps.left_working.discard(job.id)
+            if job.status in (JobStatus.done, JobStatus.failed):
+                return {"status": "finished", "summary": "It had already finished: wait_for_job gives "
+                                                         "you its result."}
+            await rt.stop_job(job.id)
+            return {"status": "stopped", "summary": f"{load_agent(job.assignee_agent_id).name} is stopping."}
+
+        return FunctionToolset([wait_for_job, stop_job], id="jobs")
 
     # ------------------------------------------------------------ skills
 
@@ -4393,6 +4667,18 @@ class Runtime:
                                rules=dict(srv.approval_rules or {}), read_only=bool(srv.read_only),
                                eval_live=dict(srv.eval_live or {}))
 
+    async def _withdraw_approval(self, approval_id: str) -> None:
+        with db.session() as s:
+            row = s.get(ToolApproval, approval_id)
+            if row is None or row.status != "pending":
+                return
+            row.status, row.decided_at = "expired", _now()
+            s.add(row)
+            s.commit()
+            s.refresh(row)
+        await self.update_message(row.message_id, status="expired")
+        await notifications.settled("tool_approval", row.id, "expired")
+
     async def ask_approval(self, deps: RunDeps, server_id: str, server_name: str, tool: str,
                            args: dict, reason: str = "") -> dict:
         """Post an approval card and wait for your decision (or the timeout)."""
@@ -4421,6 +4707,10 @@ class Runtime:
         try:
             async with released_slot():  # don't hold a worker slot while you decide
                 got = await self.broker.r.blpop([approvals.key(row.id)], timeout=wait)
+        except asyncio.CancelledError:
+            if interrupt.being_cut() is not None:
+                await self._withdraw_approval(row.id)  # nobody is waiting for the answer now
+            raise
         finally:
             workitems.clear_waiting(deps.thread_id, "approval")
         with db.session() as s:
@@ -4647,8 +4937,12 @@ class Runtime:
                         "summary": f"Sub-agent {sub.name} is working on it. You'll be woken in "
                         "this conversation with its result."}
             wait = min(settings.delegate_wait_timeout, (minutes + _sa.GRACE_MINUTES) * 60)
-            async with released_slot():
-                result = await rt.broker.wait_result(job.id, wait)
+            try:
+                async with released_slot():
+                    result = await rt.broker.wait_result(job.id, wait)
+            except asyncio.CancelledError:
+                rt._left_working(ctx, job, sub.name)
+                raise
             if result is None:
                 job = update_job(job.id, background=True)
                 if job.status in (JobStatus.done, JobStatus.failed) and job.result:

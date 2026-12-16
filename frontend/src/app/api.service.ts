@@ -58,7 +58,7 @@ export type FromPlanMode = 'decide' | 'one_run';
 /** One step of a request's next actions (app/nextactions.py). */
 export interface PlanStep {
   n: number; title: string; details: string;
-  status: 'pending' | 'running' | 'done' | 'partial' | 'failed' | 'skipped' | 'stopped';
+  status: 'pending' | 'running' | 'done' | 'partial' | 'failed' | 'skipped' | 'stopped' | 'replaced';
   summary: string; started_at: string | null; finished_at: string | null;
 }
 /** A request broken into next actions, kept in Valkey while the job runs and a day after. */
@@ -432,6 +432,8 @@ export interface Steer {
   status: 'waiting' | 'picked_up' | 'stopped'; job_id: string; agent: string;
   /** The next action it was picked up before; null for a request worked in one go. */
   step?: number | null; where?: string; at?: string;
+  /** Send now: it interrupts what the agent is doing (backend app/interrupt.py). */
+  now?: boolean;
 }
 
 /** A file in a conversation (yours, or one an agent made or sent from its workbench). */
@@ -1271,9 +1273,14 @@ export class Api {
     return this.http.put<Thread>(`/api/threads/${threadId}/lead`, { agent_id });
   }
   messages(threadId: string) { return this.http.get<Message[]>(`/api/threads/${threadId}/messages`); }
-  send(threadId: string, content: string, attachmentIds: string[] = []) {
+  /** `now`: if the agent is working, interrupt it instead of waiting for its next action. */
+  send(threadId: string, content: string, attachmentIds: string[] = [], now = false) {
     return this.http.post<{ accepted: boolean; job_id: string; agent_id: string; thread: Thread }>(
-      `/api/threads/${threadId}/messages`, { content, attachment_ids: attachmentIds });
+      `/api/threads/${threadId}/messages`, { content, attachment_ids: attachmentIds, now });
+  }
+  /** Send now for a message that's waiting for the agent's next action. */
+  sendNow(threadId: string, messageId: string) {
+    return this.http.post<{ interrupting: boolean }>(`/api/threads/${threadId}/messages/${messageId}/now`, {});
   }
   uploadAttachments(threadId: string, files: File[]) {
     const form = new FormData();

@@ -21,7 +21,8 @@ way of working to ordinary requests, without the board or your approval:
    AHQ_PLAN_MAX_REVISIONS times per request.
    A message you send while it works is taken between steps: one short request decides
    whether to keep, stop or replace the remaining steps (MESSAGE_RULES, app/steering.py),
-   which doesn't count towards that limit.
+   which doesn't count towards that limit. With Send now (app/interrupt.py) the steps in
+   progress are cut off and weighed there and then: kept, they carry on where they were.
 4. **Restarts.** When the worker running a request shuts down (a deploy) or dies, the job
    is picked up again by a worker and carries on with the same plan: finished steps keep
    their results, the interrupted step runs again (told to check what it already made),
@@ -72,7 +73,8 @@ CLIP_RESULT = 1500     # characters of a step's details kept on the plan
 # displayed date cut short is useless to whoever has to check it. This many, at most, are
 # listed for the final reply; past that the plan keeps them all and the backstop adds them.
 MAX_SOURCES = 40
-FINISHED = ("done", "partial", "failed", "skipped", "stopped")
+# "replaced": interrupted by a message from you and not carried on with; new steps took over.
+FINISHED = ("done", "partial", "failed", "skipped", "stopped", "replaced")
 # Plans a job picked up again after a worker restart carries on with (see resume).
 UNFINISHED = ("working", "writing", "interrupted")
 RESUMABLE = UNFINISHED + ("done", "partial", "failed")  # not "stopped": that was you
@@ -386,6 +388,8 @@ def _plan_lines(plan: dict, current: int | None = None, *, results: bool = True)
     rows = []
     for s in plan["steps"]:
         tag = "now" if s["n"] == current else {"pending": "to do"}.get(s["status"], s["status"])
+        if s["status"] == "pending" and "cut" in s:
+            tag = "interrupted"
         row = f"{s['n']}. [{tag}] {s['title']}"
         if results and s.get("summary") and s["status"] in FINISHED:
             row += f"\n   Result: {_clip(s['summary'], 600)}"
@@ -413,8 +417,8 @@ def step_prompt(plan: dict, step: dict, request: str) -> str:
                       for s in done)
     again = ""
     if step.get("restarts"):
-        again = ("\n\n[This step was started before and interrupted (a worker restart or a tool "
-                 "server that couldn't be reached). Files and notes from that attempt may already "
+        again = ("\n\n[This step was started before and interrupted (a worker restart, a tool "
+                 "server that couldn't be reached, or a message from the user). Files and notes from that attempt may already "
                  "be there: check your workbench and read_notes, keep what's done and finish the rest.]")
     return (f"{STEP_HEAD}{step['n']} of {len(plan['steps'])}]\n"
             f"Request: {plan.get('brief') or _clip(request, 1500)}\n\n"
@@ -461,6 +465,11 @@ def message_prompt(plan: dict, messages: list[dict], batch: list[dict], request:
     ran = "".join(f"\n\nStep {s['n']} ({s['title']}) just finished: {s['status']}.\n"
                   f"{_clip(s.get('summary') or '', 800)}\n{_clip(s.get('details') or '', 800)}".rstrip()
                   for s in batch)
+    ran += "".join(
+        f"\n\nStep {s['n']} ({s['title']}) was interrupted by the message. What it had done:\n{_clip(s['cut'], 1500)}\n"
+        "With KEEP it carries on from there. If it should go another way, write it as a new step "
+        "that says what to use of what it had done."
+        for s in plan["steps"] if s["status"] == "pending" and "cut" in s)
     earlier = [m for m in plan.get("messages") or [] if m not in messages]
     before = ("\n\nThe user had already added:\n" + "\n\n".join(_clip(m["text"], 1000) for m in earlier)
               if earlier else "")
@@ -621,6 +630,8 @@ def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> 
     """New remaining steps. `asked`: because of a message from you, which doesn't use up the
     plan's revisions, and gets a full plan's worth of steps however many are done."""
     kept = [s for s in plan["steps"] if s["status"] != "pending"]
+    for i, s in enumerate(kept, 1):  # steps run side by side can leave a gap where one was replaced
+        s["n"] = i
     room = settings.plan_max_steps if asked else max(0, settings.plan_max_steps - len(kept))
     for i, s in enumerate(steps[:room], len(kept) + 1):
         kept.append({"n": i, "title": s["title"], "details": s.get("details", ""),
@@ -632,6 +643,21 @@ def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> 
         plan["revisions"] += 1
 
 
+def settle_cut(plan: dict, decision: str) -> None:
+    """After a message that interrupted steps was weighed ("keep", "steps" or "stop"): a kept
+    step goes on; otherwise one that had done something stays on the plan, with what it did,
+    for the steps and the reply that follow. Call before the remaining steps are replaced."""
+    for s in plan["steps"]:
+        cut = s.pop("cut", None)
+        if cut is None or s["status"] != "pending" or decision == "keep" or not s.pop("cut_work", False):
+            s.pop("cut_work", None)
+            continue
+        s["status"] = "replaced" if decision == "steps" else "stopped"
+        s["summary"] = "Interrupted by the user's message before it finished."
+        s["details"] = _clip(cut, CLIP_RESULT)
+        s["finished_at"] = _now()
+
+
 def skip_remaining(plan: dict, status: str = "skipped") -> None:
     for s in plan["steps"]:
         if s["status"] in ("pending", "running"):
@@ -639,7 +665,7 @@ def skip_remaining(plan: dict, status: str = "skipped") -> None:
 
 
 def outcome(plan: dict) -> str:
-    st = [s["status"] for s in plan["steps"]]
+    st = [s["status"] for s in plan["steps"] if s["status"] != "replaced"]
     if all(x == "done" for x in st):
         return "done"
     return "partial" if "done" in st else "failed"

@@ -31,7 +31,7 @@ const LIVE_PLAN = ['working', 'writing'];
 const PROBLEM_EVENTS = new Set(['error', 'model_fallback', 'cut_off_retry', 'context_learned', 'think_less',
   'step_retry', 'context_warning']);
 const STEP_MARK: Record<PlanStep['status'], string> = {
-  pending: '○', running: '●', done: '✓', partial: '!', failed: '✕', skipped: '–', stopped: '■' };
+  pending: '○', running: '●', done: '✓', partial: '!', failed: '✕', skipped: '–', stopped: '■', replaced: '↷' };
 /** The @huddle entry in the mention list: every member at once (app/huddles.py). */
 const EVERYONE = '__huddle__';
 
@@ -299,7 +299,11 @@ function sourcesMd(list: unknown): string {
                 }
               }
               @if (steerText(m); as note) {
-                <div class="steer-note" role="status" [class.waiting]="steerOf(m)?.status === 'waiting'">{{ note }}</div>
+                <div class="steer-note" role="status" [class.waiting]="steerOf(m)?.status === 'waiting'">{{ note }}
+                  @if (canHurry(m)) {
+                    · <button type="button" class="linklike" title="Interrupt what it's doing to read this now"
+                        (click)="hurry(m)">Send now</button>
+                  }</div>
               }
             </div>
             }
@@ -341,6 +345,11 @@ function sourcesMd(list: unknown): string {
           @if (working()) {
             <button type="button" class="danger stop" (click)="stop()" [disabled]="stopping()"
                     title="Stop this turn and everything it delegated">{{ stopping() ? 'Stopping…' : 'Stop' }}</button>
+          }
+          @if (busy()) {
+            <button type="button" class="ghost send-now" (click)="send(true)"
+                    title="Interrupt what the agent is doing to read this now (Ctrl+Enter). Work it handed to other agents goes on."
+                    [disabled]="(!draft.trim() && !pending().length) || !!uploading()">Send now</button>
           }
           <button type="submit" [title]="busy() ? 'Send: an agent that is already working picks it up at its next action, without interrupting the one in progress' : 'Send'"
                   [disabled]="(!draft.trim() && !pending().length) || !!uploading()">Send</button>
@@ -946,7 +955,9 @@ export class ChatPage implements OnInit, OnDestroy {
         this.gotPlan(p, !replay);
         break;
       }
-      case 'message_picked_up': this.log(ev, `${ev['agent']} picked up your message${ev['step'] ? ` before step ${ev['step']}` : ''}`, 'deleg'); break;
+      case 'message_picked_up': this.log(ev, ev['where'] === 'interrupted'
+        ? `${ev['agent']} was interrupted by your message${ev['step'] ? ` on step ${ev['step']}` : ''}`
+        : `${ev['agent']} picked up your message${ev['step'] ? ` before step ${ev['step']}` : ''}`, 'deleg'); break;
       case 'plan_revised': this.log(ev, `${ev['agent']} replanned: now ${ev['steps']} next actions`, 'queue'); break;
       case 'delegation_started':
         if (ev['job_id']) this.jobParents.set(String(ev['job_id']), (ev['parent_job_id'] as string) ?? null);
@@ -968,7 +979,7 @@ export class ChatPage implements OnInit, OnDestroy {
 
   onEnter(e: Event) {
     const k = e as KeyboardEvent;
-    if (!k.shiftKey) { k.preventDefault(); this.send(); }
+    if (!k.shiftKey) { k.preventDefault(); this.send(k.ctrlKey || k.metaKey); }  // Ctrl+Enter: Send now
   }
 
   // ---- huddles: several agents in one chat; @mention addresses one (app/huddles.py)
@@ -990,7 +1001,7 @@ export class ChatPage implements OnInit, OnDestroy {
   });
   addable = computed(() => this.ws.enabledAgents().filter(a => !this.isMember(a.id)));
   placeholder = computed(() => this.busy() && !this.thread()?.huddle
-    ? `Add to what ${this.agentName(this.lead())} is doing… it's picked up at the next action`
+    ? `Add to what ${this.agentName(this.lead())} is doing… it's picked up at the next action (Ctrl+Enter: now)`
     : this.thread()?.huddle
     ? `Message the huddle… @name for one agent, @huddle for everyone; otherwise ${this.agentName(this.lead())} answers`
     : 'Message…  (Enter to send, Shift+Enter for a new line, @name brings in another agent)');
@@ -1094,7 +1105,13 @@ export class ChatPage implements OnInit, OnDestroy {
     setTimeout(() => { box.value = this.draft; box.focus(); box.setSelectionRange(caret, caret); });
   }
 
-  send() {
+  /** Send now is for a message that's still waiting, and only while there's work to interrupt. */
+  canHurry(m: Message) { const s = this.steerOf(m); return this.busy() && s?.status === 'waiting' && !s.now; }
+  hurry(m: Message) {
+    this.api.sendNow(m.thread_id, m.id).subscribe({ error: e => alert(e.error?.detail ?? 'Could not send it now') });
+  }
+
+  send(now = false) {
     const id = this.threadId(); const text = this.draft.trim();
     const files = this.pending();
     if (!id || (!text && !files.length) || this.uploading()) return;
@@ -1103,7 +1120,7 @@ export class ChatPage implements OnInit, OnDestroy {
     this.uploadError.set('');
     this.busy.set(true);
     this.mentionAt.set(null);
-    this.api.send(id, text, files.map(f => f.id)).subscribe({
+    this.api.send(id, text, files.map(f => f.id), now).subscribe({
       next: r => this.applyThread(r?.thread),  // a mention may have made it a huddle
       error: e => {
         this.busy.set(false);
@@ -1146,8 +1163,10 @@ export class ChatPage implements OnInit, OnDestroy {
   steerText(m: Message): string {
     const s = this.steerOf(m);
     if (!s) return '';
+    if (s.status === 'waiting' && s.now) return `Interrupting ${s.agent}…`;
     if (s.status === 'waiting') return `Waiting for ${s.agent}'s next action`;
     if (s.status === 'stopped') return `Not picked up: you pressed Stop first`;
+    if (s.where === 'interrupted') return s.step ? `Interrupted step ${s.step}` : `Interrupted ${s.agent}`;
     if (s.step) return `Picked up before step ${s.step}`;
     return s.where === 'reply' ? 'Picked up before the reply' : `Picked up by ${s.agent}`;
   }
@@ -1169,7 +1188,7 @@ export class ChatPage implements OnInit, OnDestroy {
     this.openSteps.update(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
   }
   mark(status: PlanStep['status']) { return STEP_MARK[status] ?? '○'; }
-  doneCount(p: Plan) { return p.steps.filter(s => ['done', 'partial', 'failed', 'skipped', 'stopped'].includes(s.status)).length; }
+  doneCount(p: Plan) { return p.steps.filter(s => ['done', 'partial', 'failed', 'skipped', 'stopped', 'replaced'].includes(s.status)).length; }
   planPill(p: Plan) { return this.isLive(p) ? 'working' : p.status === 'interrupted' ? 'partial' : p.status; }
   planLabel(p: Plan) {
     return p.status === 'writing' ? 'replying' : p.status === 'interrupted' ? 'waiting for a worker' : p.status;

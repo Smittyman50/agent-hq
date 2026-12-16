@@ -287,13 +287,16 @@ def step_span(plan: dict, step: dict, prompt: str):
         _job_attrs.reset(token)
 
 
-def message_span(agent_name: str, text: str, step: int | None, waited_s: float) -> None:
+def message_span(agent_name: str, text: str, step: int | None, waited_s: float,
+                 interrupted: bool = False) -> None:
     """A message you sent mid-request, as an event of its own in the turn's trace, at the
     moment the agent picked it up (app/steering.py)."""
     where = f"before next action {step}" if step else "with the next model request"
+    if interrupted:
+        where = f"by interrupting next action {step}" if step else "by interrupting the run"
     attrs = {**(_job_attrs.get() or {}), "openinference.span.kind": "CHAIN",
              "input.value": text[:4000], "output.value": f"Picked up {where}",
-             "agent_hq.message_waited_s": round(waited_s, 1)}
+             "agent_hq.message_waited_s": round(waited_s, 1), "agent_hq.interrupted": interrupted}
     if step:
         attrs["agent_hq.step"] = step
     with trace.get_tracer(TRACER).start_as_current_span(
