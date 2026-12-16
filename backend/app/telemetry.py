@@ -334,7 +334,7 @@ def finish_launch_span(span, launch: dict | None) -> None:
     span.set_attribute("output.value", f"[{status}] " + "\n".join(said)[:4000])
     if status == "failed":
         span.set_status(trace.Status(trace.StatusCode.ERROR, said[0][:200]))
-    elif status != "unchecked":
+    elif status not in ("unchecked", "still"):
         span.set_status(trace.Status(trace.StatusCode.OK))
 
 

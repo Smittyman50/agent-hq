@@ -340,3 +340,19 @@ def test_a_workbench_call_may_take_as_long_as_the_workbench_allows(monkeypatch):
     monkeypatch.setattr(rt, "MCPToolset", lambda *a, **kw: kw)
     assert rt.mcp_toolset(ToolServer(name="w", url="http://workbench-1:8770/mcp"))["read_timeout"] > 1800
     assert "read_timeout" not in rt.mcp_toolset(ToolServer(name="web", url="http://webreader:8780/mcp"))
+
+
+STILL = {"status": "still", "program": "g", "targets": [
+    {"target": "Linux", "status": "still", "detail": "started, but opened no window", "output": ""}]}
+
+
+async def test_a_frozen_window_goes_back_once(hq, chat):
+    r = hq.broker.r
+    assert await dl.refuse(r, "jobA", "run:1", "still") and await dl.refuse(r, "jobA", "run:1", "still")  # one response
+    assert not await dl.refuse(r, "jobA", "run:2", "still")  # sent again: it's meant to be still
+    assert await dl.refuse(r, "jobA", "run:3")               # a failure is counted apart
+    back = dl.refusal("g.zip", STILL)
+    assert back["attached"] is False and "looks frozen" in back["error"] and "just send it again" in back["next"]
+    note = chat.send("g.zip", b"z", launch=STILL).result()["note"]
+    assert "Starts, but nothing moves" in note
+    assert dl.worst([{"status": "passed"}, STILL, {"status": "unchecked"}]) is STILL

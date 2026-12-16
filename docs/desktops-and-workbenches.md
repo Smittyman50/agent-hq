@@ -61,6 +61,8 @@ Tests can pass on a program that doesn't start. With **Launch check** on (Settin
 
 **How:** the program is built, then started with no arguments in a real terminal for 8 seconds (`WORKBENCH_LAUNCH_SECONDS`). Still running, finished with exit code 0, or stopped with a usage message counts as starting. A build error, a crash or any other exit code doesn't.
 
+**Frozen windows.** A program that opens a window (Go and Python libraries such as Ebitengine, Fyne, tkinter and pygame, and Windows programs that aren't console ones) runs on a virtual screen, which is watched. Once the picture has settled, the check presses Enter, Space, the arrows, Tab, A and D. When nothing on the screen changes, or no window opens, the file is marked *Starts, but nothing moves*. With **Send back to fix** it goes back to the agent once, since some programs are meant to be still: sent again, it goes through with the mark.
+
 **On which systems:** Linux, and Windows too when a Go project has code for it (a `_windows.go` file, a `windows` build tag, or a check of `runtime.GOOS`) or opens a window (Ebitengine, Fyne, SDL, raylib and the like), or the file is an `.exe`. Programs with a window get a virtual display. Windows programs run under Wine, which is in the workbench image on amd64. The first one takes a minute or so longer while Wine sets up its folder in the workbench's volume (about 700 MB in `/work/.cache/wine`).
 
 **With several programs**, the one at the top of the project or named like it is started (`cmd/galaga` in a Go module `galaga`; `tetris.py` in `tetris.zip`), and the others only have to build. When none stands out, a Go project's programs are all started, up to three.
@@ -70,7 +72,7 @@ Tests can pass on a program that doesn't start. With **Launch check** on (Settin
 **The mark** shows beside the file in the chat and in Outputs: *Starts on Linux and Windows*, *Failed launch check on Windows* (hover for the output), or *Not launch checked* with the reason. A system that couldn't be checked is always named, never hidden behind one that passed. Not checked: Rust projects, Windows behaviour of Python programs, a project with more than three programs and no clear main one, and Windows programs on an arm64 host.
 
 **Good to know:**
-- It shows that a program starts, not that it works.
+- It shows that a program starts and that its window isn't frozen, not that it works.
 - It runs the agent's code without an approval card, even when `run_shell` and `run_python` are set to ask. The program runs inside the workbench's limits, and isn't given the proxy settings that lead out of it, but it is the same container, not a second sandbox.
 - A program that needs a server or a device the workbench can't reach fails the check; with **Send back to fix** it arrives marked after three tries.
 - With the check on, `create_file` can't be used to pass a `.py` or `.go` file around it: **Send back to fix** has the agent send it from the workbench, and **Warn me** marks it as not checked.

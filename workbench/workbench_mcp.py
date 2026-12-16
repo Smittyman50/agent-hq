@@ -69,7 +69,7 @@ mcp = FastMCP("workbench", instructions=(
     "(pkill -f also matches the shell it runs in, which stops your own command: give it a "
     "run_shell call of its own and write the pattern like pkill -f '[u]vicorn'). Programs can't "
     "be run from /tmp: keep anything you execute in your workspace. Tkinter works; there is no "
-    "screen, so run a desktop program with xvfb-run -a python app.py to test it. Save scripts "
+    "screen, so run a desktop program with xvfb-run -a python app.py to test it, and press keys in it with xdotool. Save scripts "
     "you'll want again with save_script. "
     "node is installed to check JavaScript (node --check file.js) and run it; there is no npm "
     "registry access. The workspace isn't a git repository: run git init and commit a baseline "

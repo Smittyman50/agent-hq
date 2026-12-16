@@ -188,13 +188,33 @@ def fake_go(lc, monkeypatch):
             Path(argv[argv.index("-o") + 1]).write_text(Path(argv[-1]).name)
         return True, ""
 
-    def launch(argv, *a):
+    class Screen:
+        """A virtual screen on which whatever `seen` says happens."""
+        display, seen, works = ":7", "moves", True
+
+        def __init__(self, folder):
+            self.done = lc.threading.Event()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def watch(self):
+            pass
+
+        def up(self):
+            return self.works
+
+    def launch(argv, cwd, env, *a):
         name = Path(argv[-1]).read_text()
-        how = ("wine" if "wine" in argv else "linux") + ("+display" if argv[0] == "xvfb-run" else "")
+        how = ("wine" if "wine" in argv else "linux") + ("+display" if env.get("DISPLAY") == ":7" else "")
         started.append((name, how))
         return results.get(name, (None, b""))
 
     monkeypatch.setattr(lc, "build", build)
+    monkeypatch.setattr(lc, "Screen", Screen)
     monkeypatch.setattr(lc, "launch", launch)
     monkeypatch.setattr(lc.shutil, "which", lambda n: "/usr/bin/" + n)
     monkeypatch.setattr(lc.Bench, "wine_ready", lambda self: "")
@@ -214,6 +234,87 @@ async def test_a_helper_program_does_not_stop_the_check(check, fake_go, tmp_path
     r = await check({"galaga.zip": z}, "galaga.zip")
     assert r["status"] == "passed" and r["program"] == "galaga"
     assert started == [("galaga", "linux+display"), ("galaga", "wine+display")]  # a window: both systems
+
+
+@pytest.mark.parametrize("seen,status,detail", [
+    ("moves", "passed", "its screen moves"), ("reacts", "passed", "reacts to keys"),
+    ("still", "still", "pressing keys changes nothing"), ("nothing", "still", "opened no window"),
+    ("", "passed", "kept running"),  # the screen couldn't be watched: nothing is held against it
+])
+async def test_a_frozen_window_is_not_a_pass(check, lc, fake_go, monkeypatch, seen, status, detail):
+    """Regression (2026-12-16): a game whose clock never ran was one still picture, and the
+    check said it starts on Linux and Windows."""
+    monkeypatch.setattr(lc.Screen, "seen", seen)
+    r = await check({"g/go.mod": "module galaga\n", "g/cmd/galaga/main.go": WINDOW}, "g/cmd/galaga/main.go")
+    assert r["status"] == status and all(detail in t["detail"] for t in r["targets"])
+    assert len(r["targets"]) == 2
+
+
+async def test_a_broken_screen_is_not_the_programs_fault(check, lc, fake_go, monkeypatch):
+    monkeypatch.setattr(lc.Screen, "works", False)
+    r = await check({"g/go.mod": "module galaga\n", "g/cmd/galaga/main.go": WINDOW}, "g/cmd/galaga/main.go")
+    assert r["status"] == "unchecked" and "virtual screen" in r["targets"][0]["detail"]
+
+
+def test_the_screens_number_is_read_to_the_end(lc, tmp_path, monkeypatch):
+    """Regression (2026-12-16): Xvfb writes "0" and the newline apart. Reading only the first and
+    closing the pipe killed it, now and then, and working programs failed the check."""
+    fake = tmp_path / "Xvfb"
+    fake.write_text(f"#!{sys.executable}\nimport os, sys, time\nfd = int(sys.argv[2])\nos.write(fd, b'5')\n"
+                    "time.sleep(0.3)\nos.write(fd, b'\\n')\ntime.sleep(30)\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    with lc.Screen(tmp_path / "s") as s:
+        lc.time.sleep(0.3)
+        assert s.display == ":5" and s.up()
+
+
+def watched(lc, tmp_path, pictures, keys):
+    """Run the watcher over pictures given as (seconds, picture), and one more per key pressed
+    when `keys` is on. Time is simulated."""
+    clock = [0.0]
+    pressed: list[str] = []
+
+    class Done:
+        def wait(self, s):
+            clock[0] += s
+            return False
+
+        def set(self):
+            pass
+
+    s = lc.Screen(tmp_path)
+    s.done = Done()
+    s.focus = lambda: None
+    s.xdotool = lambda *a: pressed.append(a[1]) if a[0] == "keydown" else ""
+
+    def picture():
+        return hash((now(), len(pressed) if keys else 0))
+
+    def now():
+        return [p for at, p in pictures if at <= clock[0]][-1]
+
+    s.picture = picture
+    s.windows = lambda: [] if now() is None else ["1"]
+    return s, pressed, clock
+
+
+def test_watching_a_screen(lc, tmp_path, monkeypatch):
+    def look(pictures, keys=False):
+        s, pressed, clock = watched(lc, tmp_path, pictures, keys)
+        monkeypatch.setattr(lc.time, "monotonic", lambda: clock[0])
+        return s._watch(), pressed
+
+    assert look([(0, None)])[0] == "nothing"
+    assert look([(0, None), (4, "a")]) == ("still", list(lc.KEYS))     # opened late, then nothing
+    assert look([(0, None), (4, "a"), (5, "b")])[0] == "still"         # painted in two goes: not movement
+    assert look([(0, None), (2, "a")], keys=True) == ("reacts", ["Return", "space"])
+    # A late repaint while keys are pressed is one change, not a reaction
+    assert look([(0, None), (2, "a"), (4.9, "b")])[0] == "still"
+    seen, pressed = look([(0, None), *((1 + i / 5, i) for i in range(60))])
+    assert seen == "moves" and pressed == []                           # no need to press anything
+    slow = [(0, None), *((2 + 1.6 * i, i) for i in range(5))]          # a busy host painting in bits
+    assert look(slow)[0] == "still"
 
 
 async def test_with_no_main_program_each_is_started(check, fake_go):

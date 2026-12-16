@@ -14,7 +14,12 @@ What is checked is what is sent: an archive is unpacked and started from there, 
 missing from it shows. Go and Python projects and built programs (.exe, Linux binaries) are
 checked; anything else comes back as "none", and what can't be started here as "unchecked".
 
-It proves that a program starts, not that it works.
+A program with a window gets a virtual screen, and the screen is watched: once the picture
+settles, a few keys are pressed, and when nothing changes the result is "still". Seen
+2026-12-16: a game whose clock never ran opened its window and stayed one frozen picture, and
+"started and kept running" passed it.
+
+It proves that a program starts and reacts, not that it works.
 """
 
 from __future__ import annotations
@@ -32,9 +37,11 @@ import struct
 import subprocess
 import tarfile
 import termios
+import threading
 import time
 import uuid
 import zipfile
+import zlib
 from pathlib import Path
 
 SECONDS = float(os.environ.get("WORKBENCH_LAUNCH_SECONDS", "8"))
@@ -48,6 +55,15 @@ TAIL = 1500             # characters of output kept
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "target", ".pytest_cache", ".cache"}
 LINUX, WINDOWS = "Linux", "Windows"
+# The virtual screen of a program with a window (see Screen). In seconds:
+WINDOW_WAIT = 15.0      # for a window to open
+SETTLED = 2.0           # without a change, the picture has settled; then keys are pressed
+MOVING = 6.0            # changing all along for this long: it moves by itself
+MOVING_CHANGES = 12     # what "all along" is; a slow start paints a few times, a game all the time
+SCREEN_MAX = 60.0       # all of it, program start included
+# What gets pressed: starts and plays most games, and moves the focus in a form. Nothing that
+# commonly closes a program (no Escape, no Q).
+KEYS = ("Return", "space", "Left", "Right", "Up", "Down", "Tab", "a", "d")
 
 _PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_=>])")
@@ -67,6 +83,9 @@ _cache: dict[str, dict] = {}
 _lock = asyncio.Lock()
 
 
+ORDER = ("failed", "still", "unchecked", "passed")  # worst first
+
+
 def one(target: str, status: str, detail: str, output: str = "") -> dict:
     return {"target": target, "status": status, "detail": detail, "output": output}
 
@@ -75,8 +94,7 @@ def verdict(program: str, targets: list[dict]) -> dict:
     """The targets together. Passed only when every one did: a system that couldn't be
     checked is never hidden behind one that could."""
     states = {t["status"] for t in targets}
-    status = ("failed" if "failed" in states else "unchecked" if "unchecked" in states
-              else "passed" if states else "none")
+    status = next((x for x in ORDER if x in states), "none")
     return {"status": status, "program": program, "targets": targets}
 
 
@@ -89,9 +107,146 @@ def clean(raw: bytes) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()[-TAIL:]
 
 
-def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float) -> tuple[int | None, bytes]:
+class Screen:
+    """A virtual screen for one program, and what happened on it. Its picture is a file
+    (Xvfb's -fbdir), so looking at it needs no tool and doesn't disturb the program."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.display = ""
+        self.seen = ""                   # moves | reacts | still | nothing ("": didn't get that far)
+        self.done = threading.Event()    # nothing more to find out: the program can be ended
+
+    def __enter__(self) -> Screen:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        r, w = os.pipe()
+        try:
+            self.proc = subprocess.Popen(
+                ["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x1024x24", "-fbdir", str(self.folder),
+                 # -noreset: or the server starts over each time its last client leaves, which
+                 # xdotool does all the time, and a program connecting just then can't
+                 "-nolisten", "tcp", "-noreset"], pass_fds=(w,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)
+            os.close(w)
+            w = -1
+            # The whole line: the server writes the number and the newline apart, and gives up
+            # when the second can't be written because nobody reads any more.
+            said = b""
+            while not said.endswith(b"\n") and select.select([r], [], [], 20)[0]:
+                got = os.read(r, 16)
+                if not got:
+                    break
+                said += got
+            if said.endswith(b"\n"):
+                self.display = ":" + said.decode().strip()
+        finally:
+            os.close(r)
+            if w >= 0:
+                os.close(w)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.done.set()
+        try:
+            os.killpg(self.proc.pid, signal.SIGTERM)  # so it removes its lock file
+            self.proc.wait(timeout=5)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            self.proc.kill()
+            self.proc.wait()
+
+    def up(self) -> bool:
+        return bool(self.display) and self.proc.poll() is None
+
+    def picture(self) -> int:
+        """A fingerprint of what's on the screen."""
+        data = (self.folder / "Xvfb_screen0").read_bytes()
+        return zlib.crc32(memoryview(data)[int.from_bytes(data[:4], "big"):])  # after the XWD header
+
+    def xdotool(self, *args: str) -> str:
+        try:
+            return subprocess.run(["xdotool", *args], env={**os.environ, "DISPLAY": self.display}, timeout=5,
+                                  capture_output=True, text=True).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    def windows(self) -> list[str]:
+        """The windows showing on it. By class as well as name: many have no title."""
+        return self.xdotool("search", "--onlyvisible", ".").split()
+
+    def focus(self) -> None:
+        """Point at the program's window and give it the keyboard: there's no window manager to."""
+        for win in self.windows()[-3:]:
+            self.xdotool("mousemove", "--window", win, "40", "40")
+            self.xdotool("windowfocus", win)
+
+    def watch(self) -> None:
+        try:
+            self.seen = self._watch()
+        except OSError:
+            pass  # the picture can't be read: say nothing about it
+        self.done.set()
+
+    def _watch(self) -> str:
+        end = time.monotonic() + WINDOW_WAIT
+        # Not until there's a window: Wine takes a while to open one, and its opening would
+        # look like a reaction to the keys.
+        while not self.windows():
+            if time.monotonic() > end:
+                return "nothing"
+            if self.done.wait(0.25):
+                return ""
+        self.focus()
+        begun = changed = time.monotonic()
+        changes = 0
+        last = self.picture()
+        while time.monotonic() - changed < SETTLED:
+            if self.done.wait(0.2):
+                return ""
+            now = self.picture()
+            if now != last:
+                last, changed, changes = now, time.monotonic(), changes + 1
+                if changed - begun > MOVING * (1 if changes >= MOVING_CHANGES else 2):
+                    return "moves"
+        # One change isn't a reaction: a window can finish painting late, whatever was pressed.
+        # It has to happen again.
+        self.focus()
+        hits = 0
+        while True:
+            before = hits
+            for key in (*KEYS, ""):
+                if key:
+                    self.xdotool("keydown", key)
+                if self.done.wait(0.2 if key else 1):
+                    return ""
+                if key:
+                    self.xdotool("keyup", key)
+                if self.picture() != last:
+                    hits += 1
+                    calm = self._calm()
+                    if hits > 1 or calm is None:
+                        return "reacts"
+                    last = calm
+            if hits == before:
+                return "still"
+
+    def _calm(self) -> int | None:
+        """The picture once it stops changing, or None when it goes on for a few seconds."""
+        last, same = self.picture(), 0
+        for _ in range(15):
+            self.done.wait(0.2)
+            now = self.picture()
+            same = same + 1 if now == last else 0
+            last = now
+            if same >= 3:
+                return last
+        return None
+
+
+def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float,
+           done: threading.Event | None = None) -> tuple[int | None, bytes]:
     """Start a program in its own terminal, 100 by 30, and watch it: (exit code, or None when
-    it was still running; the last of its output). Nothing is typed into it."""
+    it was still running; the last of its output). Nothing is typed into it. `done`: stop
+    watching when it's set."""
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
@@ -124,7 +279,7 @@ def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float) -> t
                         break
                 elif rc is not None:
                     break
-                if left <= 0:
+                if left <= 0 or (done is not None and done.is_set() and rc is None):
                     break
         finally:
             try:
@@ -137,12 +292,17 @@ def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float) -> t
         os.close(master)
 
 
-def judge(target: str, rc: int | None, raw: bytes) -> dict:
+def judge(target: str, rc: int | None, raw: bytes, seen: str = "") -> dict:
     out = clean(raw)
     if target == WINDOWS and "wine: Unhandled" in out:
         return one(target, "failed", "crashed", out)
+    if rc is None and seen == "still":
+        return one(target, "still", "started, but nothing on its screen moves, and pressing keys changes nothing", out)
+    if rc is None and seen == "nothing":
+        return one(target, "still", "started, but opened no window", out)
     if rc is None:
-        return one(target, "passed", "started and kept running")
+        return one(target, "passed", {"moves": "started, and its screen moves",
+                                      "reacts": "started, and reacts to keys"}.get(seen, "started and kept running"))
     if rc == 0:
         return one(target, "passed", "ran and finished")
     if rc in (1, 2, 64) and _USAGE.search(out):
@@ -173,7 +333,8 @@ def build(argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[bool, str]:
 class Bench:
     """Where and with what programs are started."""
 
-    def __init__(self, env: dict[str, str], python: Path, cache: Path, seconds: float) -> None:
+    def __init__(self, env: dict[str, str], python: Path, cache: Path, seconds: float, scratch: Path) -> None:
+        self.scratch = scratch
         self.build_env = dict(env)
         # The program itself gets no way out: the proxy is for downloading what it needs.
         self.env = {k: v for k, v in env.items() if k not in _PROXIES} | {"TERM": "xterm-256color"}
@@ -181,13 +342,25 @@ class Bench:
         self.wine_home = cache / "wine"
         self.seconds = seconds
 
-    def screen(self, argv: list[str], gui: bool) -> list[str]:
-        return ["xvfb-run", "-a", *argv] if gui and shutil.which("xvfb-run") else argv
+    def run(self, target: str, argv: list[str], cwd: Path, env: dict[str, str], seconds: float, gui: bool) -> dict:
+        """Start it, on a virtual screen that's watched when it has a window, and judge it."""
+        if not gui or not shutil.which("Xvfb") or not shutil.which("xdotool"):
+            return judge(target, *launch(argv, cwd, env, seconds))
+        no_screen = one(target, "unchecked", "it has a window, and the virtual screen for it didn't work")
+        with Screen(self.scratch / f"screen-{uuid.uuid4().hex[:6]}") as screen:
+            if not screen.up():
+                return no_screen
+            watcher = threading.Thread(target=screen.watch, daemon=True)
+            watcher.start()
+            rc, out = launch(argv, cwd, env | {"DISPLAY": screen.display}, SCREEN_MAX, screen.done)
+            screen.done.set()
+            watcher.join(timeout=10)
+            if not screen.up():  # whatever the program did then isn't its fault
+                return no_screen
+            return judge(target, rc, out, screen.seen)
 
     def linux(self, argv: list[str], cwd: Path, gui: bool = False) -> dict:
-        # xvfb-run waits a few seconds for its display before it starts the program
-        rc, out = launch(self.screen(argv, gui), cwd, self.env, self.seconds + (4 if gui else 0))
-        return judge(LINUX, rc, out)
+        return self.run(LINUX, argv, cwd, self.env, self.seconds, gui)
 
     def wine_env(self) -> dict[str, str]:
         keep = {k: v for k, v in self.env.items() if not k.startswith("MALLOC_")}  # upsets Wine
@@ -227,11 +400,10 @@ class Bench:
         if why := self.wine_ready():
             return one(WINDOWS, "unchecked", why)
         try:
-            rc, out = launch(self.screen(["wine", str(exe)], gui or windows_gui(exe)), cwd, self.wine_env(),
-                             self.seconds + 4)
+            return self.run(WINDOWS, ["wine", str(exe)], cwd, self.wine_env(), self.seconds + 4,
+                            gui or windows_gui(exe))
         finally:
             self.wine_stop()
-        return judge(WINDOWS, rc, out)
 
 
 # --------------------------------------------------------------------------- what it is
@@ -306,8 +478,7 @@ def together(target: str, runs: list[tuple[str, dict]]) -> dict:
     """Several programs on one system as one result: the worst, naming the program."""
     if len(runs) == 1:
         return runs[0][1]
-    order = {"failed": 0, "unchecked": 1, "passed": 2}
-    name, worst = min(runs, key=lambda r: order[r[1]["status"]])
+    name, worst = min(runs, key=lambda r: ORDER.index(r[1]["status"]))
     if worst["status"] == "passed":
         return one(target, "passed", "started: " + ", ".join(n for n, _ in runs))
     return one(target, worst["status"], f"{name}: {worst['detail']}", worst["output"])
@@ -536,6 +707,6 @@ async def check(path: Path, *, workspace: Path, work: Path, env: dict[str, str],
     scratch = work / ".launch" / uuid.uuid4().hex[:12]
     async with _lock:
         try:
-            return await asyncio.to_thread(_check, path, workspace, scratch, Bench(env, python, cache, seconds))
+            return await asyncio.to_thread(_check, path, workspace, scratch, Bench(env, python, cache, seconds, scratch))
         finally:
             await asyncio.to_thread(shutil.rmtree, scratch, True)

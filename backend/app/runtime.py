@@ -3780,9 +3780,9 @@ class Runtime:
                 launch = None
                 if where == "workbench" and me.launch_check in ("flag", "block"):
                     launch = await deliveries.launch_check(srv, path, ctx.deps.thread_id)
-                    if (launch and launch["status"] == "failed" and me.launch_check == "block"
+                    if (launch and launch["status"] in ("failed", "still") and me.launch_check == "block"
                             and await deliveries.refuse(self.broker.r, ctx.deps.job_id,
-                                                        f"{ctx.run_id}:{ctx.run_step}")):
+                                                        f"{ctx.run_id}:{ctx.run_step}", launch["status"])):
                         return deliveries.refusal(name or fname, launch)
                 # Files from a desktop have no project folder to keep
                 return await deliver(ctx, name or fname, data, source=where, launch=launch,

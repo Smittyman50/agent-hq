@@ -18,7 +18,8 @@ FROM python:3.13-slim
 # are installed by the agent with pip_install, into /work/.venv.
 # Everyday tools agents reach for: zip and unzip to package files, file to identify them,
 # ps and pkill (procps) to find and stop the servers they start.
-# Tk for tkinter, and a virtual display (xvfb-run) to open and test desktop windows in.
+# Tk for tkinter, and a virtual display (xvfb-run) to open and test desktop windows in, with
+# xdotool to press keys there (launch_check.py does, to see whether a program reacts).
 # Wine (amd64 only) starts Windows programs for the launch check (launch_check.py), about
 # 650 MB. Without it, programs for Windows are sent marked as not checked there.
 # build-essential also gives Rust its linker (cc) and Go its C compiler for cgo.
@@ -27,7 +28,7 @@ RUN apt-get update \
       libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgdk-pixbuf-2.0-0 \
       shared-mime-info fontconfig fonts-dejavu-core fonts-liberation \
       librsvg2-bin poppler-utils chromium-headless-shell \
-      zip unzip file procps libtk8.6 xvfb xauth \
+      zip unzip file procps libtk8.6 xvfb xauth xdotool \
  && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       apt-get install -y --no-install-recommends wine wine64; fi \
  && rm -rf /var/lib/apt/lists/* \

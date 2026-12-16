@@ -515,7 +515,7 @@ export class AgentsPage implements OnInit {
     const how = 'Before a Go or Python program or a built one is sent, its workbench builds and starts it, without an ' +
       'approval card. Go code for Windows is also started under Wine. ';
     if (mode === 'flag') return how + 'You get it either way, marked with the result.';
-    return how + 'One that doesn\'t start goes back to the agent with the error, to fix. After three failed tries you get it, marked as failed.';
+    return how + 'One that doesn\'t start goes back to the agent with the error, to fix. After three failed tries you get it, marked as failed. A program with a window that never moves or reacts goes back once.';
   }
 
   /** The model that looks at things for it: its vision model, or its own; '' when it has none. */

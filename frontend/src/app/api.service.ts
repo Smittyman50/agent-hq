@@ -450,8 +450,8 @@ export interface Attachment {
 }
 
 export interface LaunchCheck {
-  status: 'passed' | 'failed' | 'unchecked'; program: string; detail?: string;
-  targets: { target: string; status: 'passed' | 'failed' | 'unchecked'; detail: string; output: string }[];
+  status: 'passed' | 'failed' | 'still' | 'unchecked'; program: string; detail?: string;
+  targets: { target: string; status: 'passed' | 'failed' | 'still' | 'unchecked'; detail: string; output: string }[];
 }
 
 export function attachmentUrl(id: string, download = false) {

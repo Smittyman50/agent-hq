@@ -5,7 +5,9 @@ of it depends on the agent's instructions or judgement.
    and Send back to fix). A program sent from a workbench
    is built and started there first (workbench/launch_check.py). With block, one that doesn't
    start goes back to the agent with the error and isn't attached; after MAX_REFUSALS tries it
-   goes through, marked. With flag it always goes through, marked. The mark is
+   goes through, marked. With flag it always goes through, marked. A program whose window
+   stays one still picture is sent back once with block, since some are meant to be still:
+   sent again, it goes through, marked. The mark is
    Attachment.launch, set here, never by the agent.
 2. **Names** (unique_name). A name agents already gave a file in this conversation isn't used
    again: the next galactica.zip arrives as galactica-v2.zip. The very same bytes aren't
@@ -136,6 +138,10 @@ class Delivery:
         if a.launch and a.launch.get("status") == "failed":
             note += (" It's marked 'Failed launch check' for the user: tell them it didn't start, and "
                      "with what error.")
+        elif a.launch and a.launch.get("status") == "still":
+            note += (" It's marked 'Starts, but nothing moves' for the user: " + launch_text(a.launch)
+                     + ". Unless it's meant to be a still picture, it's frozen: find out why and send it "
+                       "again. Either way, tell the user.")
         elif a.launch and a.launch.get("status") == "unchecked":
             note += (" It's marked as not fully launch checked: " + launch_text(a.launch)
                      + ". Tell the user what wasn't tried.")
@@ -304,7 +310,7 @@ def fold(thread_id: str, job_id: str | None) -> Attachment | None:
 
 def worst(checks: list[dict | None]) -> dict | None:
     """The launch check of several files together: the worst one's."""
-    order = {"failed": 0, "unchecked": 1, "passed": 2}
+    order = {"failed": 0, "still": 1, "unchecked": 2, "passed": 3}
     real = [c for c in checks if c and c.get("status") in order]
     return min(real, key=lambda c: order[c["status"]]) if real else None
 
@@ -342,18 +348,31 @@ async def _launch_check(srv, path: str, chat: str | None) -> dict | None:
     return {k: r.get(k) for k in ("status", "program", "targets")}
 
 
-async def refuse(r, job_id: str | None, step: str) -> bool:
-    """Count a failed launch check; True while the file should go back to the agent. Files
-    sent in the same response count once: six files of one broken project are one try."""
+async def refuse(r, job_id: str | None, step: str, status: str = "failed") -> bool:
+    """Count a launch check that went wrong; True while the file should go back to the agent:
+    MAX_REFUSALS times when it failed, once when its window stays still. Files sent in the
+    same response count once: six files of one broken project are one try."""
     if not job_id:
         return False
-    key = f"ahq:launch:{job_id}"
+    key = f"ahq:launch:{job_id}" + (":still" if status == "still" else "")
     await r.sadd(key, step)
     await r.expire(key, 7 * 24 * 3600)
-    return int(await r.scard(key)) <= MAX_REFUSALS
+    return int(await r.scard(key)) <= (1 if status == "still" else MAX_REFUSALS)
 
 
 def refusal(name: str, launch: dict) -> dict[str, Any]:
+    if launch.get("status") == "still":
+        still = [t for t in launch.get("targets") or [] if t["status"] == "still"]
+        return {"attached": False, "launch_check": "still", "program": launch.get("program"),
+                "error": f"{name} was not sent: the program in it looks frozen. "
+                         + " ".join(f"On {t['target']} it {t['detail']}." for t in still),
+                "output": {t["target"]: t["output"] for t in still if t.get("output")},
+                "next": "Agent HQ started it on a virtual screen, let the picture settle, then pressed "
+                        + "Enter, Space, the arrows, Tab, A and D. If it should move or react, find out why it "
+                        "doesn't: start with your own code (does its update loop run, does its clock advance, "
+                        "is a key read at all), and test what you suspect by running it rather than reasoning "
+                        "about it. Then send it again. If it's meant to be a still picture, just send it "
+                        "again: it goes through the second time."}
     bad = [t for t in launch.get("targets") or [] if t["status"] == "failed"]
     return {"attached": False, "launch_check": "failed", "program": launch.get("program"),
             "error": f"{name} was not sent: the program in it doesn't start. "
