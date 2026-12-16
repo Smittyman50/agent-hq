@@ -181,6 +181,9 @@ next attempt needs. Be honest about what was tested. "Tested" means you ran some
 looked something up, whose result could have shown it to be wrong. Reading code or text and
 concluding "this looks fine" or "this can't be it" is REASONED, however sure you were.
 
+Long thoughts, calls and results are cut short in this log (" … ") to make it fit. You saw them
+in full at the time, so a cut here doesn't mean you never read something.
+
 Reply in exactly this format and nothing else, one line each, without repeating yourself:
 FACT: <something you established, with the file and line, command or source it rests on>
 IDEA: <a possible cause, answer or approach> | TESTED | <how, and what came out>

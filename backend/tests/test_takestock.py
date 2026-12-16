@@ -136,6 +136,12 @@ def test_a_list_in_another_shape_is_passed_on_as_written():
     assert "- did" in takestock.note(9, "x", "- did", "")  # nothing to be had: what it did
 
 
+def test_the_agent_is_told_the_log_is_shortened():
+    # 2026-12-16: qwen4 took a result cut short in the log for one it had never read.
+    cut = takestock.digest([ModelRequest(parts=[ToolReturnPart("read", "x" * 5000, tool_call_id="r")])], 9000)
+    assert " … " in cut and '" … "' in takestock.RULES.format(name="A", n=1, why="x")
+
+
 # -- end to end (needs Valkey) --------------------------------------------------------------
 
 SEEN: dict = {}
