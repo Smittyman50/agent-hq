@@ -308,3 +308,35 @@ async def test_a_check_that_cannot_run_never_blocks(monkeypatch):
     monkeypatch.setattr(att, "_call", broken)
     r = await dl.launch_check(None, "a.py", None)
     assert r["status"] == "unchecked" and "Recreate" in r["detail"]
+
+
+async def test_the_check_shows_in_the_trace(monkeypatch):
+    """Regression (2026-12-16): nothing in Phoenix said that the check had run."""
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from app import telemetry
+
+    out, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(out))
+    monkeypatch.setattr(telemetry.trace, "get_tracer", lambda *a, **k: provider.get_tracer("t"))
+
+    async def call(*a, **k):
+        return {"status": "failed", "program": "g", "targets": [
+            {"target": "Windows", "status": "failed", "detail": "stopped with exit code 1", "output": "boom"}]}
+    monkeypatch.setattr(att, "_call", call)
+    await dl.launch_check(None, "out/g.zip", None)
+    (span,) = out.get_finished_spans()
+    assert span.name == "launch check" and span.attributes["agent_hq.launch_status"] == "failed"
+    assert "Windows: failed, stopped with exit code 1" in span.attributes["output.value"]
+    assert not span.status.is_ok
+
+
+def test_a_workbench_call_may_take_as_long_as_the_workbench_allows(monkeypatch):
+    from app import runtime as rt
+    from app.models import ToolServer
+
+    monkeypatch.setattr(rt, "MCPToolset", lambda *a, **kw: kw)
+    assert rt.mcp_toolset(ToolServer(name="w", url="http://workbench-1:8770/mcp"))["read_timeout"] > 1800
+    assert "read_timeout" not in rt.mcp_toolset(ToolServer(name="web", url="http://webreader:8780/mcp"))

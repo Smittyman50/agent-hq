@@ -43,6 +43,7 @@ WINE_SETUP_TIMEOUT = 180
 MAX_UNPACKED = 500 * 1024 * 1024
 MAX_ENTRIES = 20_000
 MAX_BUILT = 3           # built programs started from one archive
+MAX_PROGRAMS = 3        # programs of one project started when none is clearly the main one
 TAIL = 1500             # characters of output kept
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "target", ".pytest_cache", ".cache"}
@@ -53,6 +54,10 @@ _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@
 _USAGE = re.compile(r"^\s*usage\b", re.I | re.M)
 _MAIN_GUARD = re.compile(r"^if\s+__name__\s*==\s*['\"]__main__['\"]", re.M)
 _GUI = re.compile(r"^\s*(?:import|from)\s+(?:tkinter|pygame|PyQt[56]|PySide[26]|pyglet|wx|kivy)\b", re.M)
+# Go libraries that open a window, so the program needs a display to start.
+_GO_GUI = re.compile(r"""^\s*(?:import\s+)?(?:[\w.]+\s+)?"(?:github\.com/(?:hajimehoshi/ebiten|go-gl/glfw|veandco/go-sdl2"""
+                     r"""|gen2brain/raylib-go|gopxl/pixel|faiface/pixel|wailsapp/wails|AllenDang/giu|lxn/walk)"""
+                     r"""|fyne\.io/fyne|gioui\.org/app)""", re.M)
 _WINDOWS_MODULES = r"(?:msvcrt|winreg|winsound|_winapi|win32\w*|pywintypes)"
 _NO_WINDOWS_MODULE = re.compile(rf"No module named '{_WINDOWS_MODULES}")
 _WINDOWS_PY = re.compile(rf"^\s*(?:import|from)\s+{_WINDOWS_MODULES}\b|\bctypes\.(?:windll|WinDLL)\b", re.M)
@@ -218,11 +223,11 @@ class Bench:
         except (OSError, subprocess.TimeoutExpired):
             pass
 
-    def windows(self, exe: Path, cwd: Path) -> dict:
+    def windows(self, exe: Path, cwd: Path, gui: bool = False) -> dict:
         if why := self.wine_ready():
             return one(WINDOWS, "unchecked", why)
         try:
-            rc, out = launch(self.screen(["wine", str(exe)], windows_gui(exe)), cwd, self.wine_env(),
+            rc, out = launch(self.screen(["wine", str(exe)], gui or windows_gui(exe)), cwd, self.wine_env(),
                              self.seconds + 4)
         finally:
             self.wine_stop()
@@ -297,52 +302,84 @@ def fingerprint(root: Path) -> str:
 # --------------------------------------------------------------------------- the checks
 
 
+def together(target: str, runs: list[tuple[str, dict]]) -> dict:
+    """Several programs on one system as one result: the worst, naming the program."""
+    if len(runs) == 1:
+        return runs[0][1]
+    order = {"failed": 0, "unchecked": 1, "passed": 2}
+    name, worst = min(runs, key=lambda r: order[r[1]["status"]])
+    if worst["status"] == "passed":
+        return one(target, "passed", "started: " + ", ".join(n for n, _ in runs))
+    return one(target, worst["status"], f"{name}: {worst['detail']}", worst["output"])
+
+
+def go_programs(root: Path, mains: list[Path]) -> list[Path]:
+    """Which of a Go project's programs to start: the one at its top or named like the project
+    (cmd/galaga of module galaga), since the others are helpers; else all of them.
+
+    Seen 2026-12-16: a game came with cmd/galaga and a render check, cmd/paintest, and with
+    two programs the check started neither."""
+    if len(mains) < 2 or root in mains:
+        return [root] if root in mains else mains
+    m = re.search(r"^module\s+(\S+)", text(root / "go.mod"), re.M)
+    parts = [x for x in (m.group(1) if m else "").strip('"').split("/") if not re.fullmatch(r"v\d+", x)]
+    named = [d for d in mains if parts and d.name.lower() == parts[-1].lower()]
+    return named or mains
+
+
 def check_go(root: Path, bench: Bench, scratch: Path) -> dict:
     files = tree(root, "*.go")
+    gui = any(_GO_GUI.search(text(f)) for f in files)
+    own_windows = go_wants_windows(files)
     targets: list[dict] = []
-    program = ""
+    names: list[str] = []
     module = (root / "go.mod").exists()
     for target, goos in ((LINUX, "linux"), (WINDOWS, "windows")):
-        if target == WINDOWS and not go_wants_windows(files):
+        # A program with a window is one people run on their own computer, so it's started on
+        # both. Anything else only where its code says it belongs.
+        if target == WINDOWS and not (own_windows or gui):
             continue
         env = bench.build_env | {"GOOS": goos}
         if target == WINDOWS:
             env |= {"GOARCH": "amd64", "CGO_ENABLED": "0"}
         if module:
             ok, out = build(["go", "list", "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}{{end}}", "./..."], root, env)
-            mains = [ln for ln in out.splitlines() if ln.startswith(str(root))] if ok else []
+            mains = [Path(ln) for ln in out.splitlines() if ln.startswith(str(root))] if ok else []
             if not ok and _NEWER_GO.search(out):
                 targets.append(one(target, "unchecked", "it asks for a newer Go than the workbench has", out))
                 continue
-            if not mains:
-                if ok and not targets and target == LINUX and go_wants_windows(files):
-                    continue  # a Windows-only program
+            if not mains and ok and target == LINUX and own_windows:
+                continue  # a Windows-only program
+            if len(mains) != 1:  # the helpers have to build too
                 ok, out = build(["go", "build", "-buildvcs=false", "./..."], root, env)
-                targets.append(one(target, "unchecked", "it builds, but has no program to start") if ok
-                               else one(target, "failed", "doesn't build", out))
+                if not ok:
+                    targets.append(one(target, "failed", "doesn't build", out))
+                    continue
+            if not mains:
+                targets.append(one(target, "unchecked", "it builds, but has no program to start"))
                 continue
-            what = mains
+            todo = [(d.name if d != root else root.name, [str(d)]) for d in go_programs(root, mains)]
         else:
-            what = [f.name for f in files if f.parent == root and not f.name.endswith("_test.go")]
-            mains = [str(root)]
-        if len(mains) > 1:
-            ok, out = build(["go", "build", "-buildvcs=false", "./..."], root, env)
-            targets.append(one(target, "unchecked", f"it builds, but has {len(mains)} programs: which one to start isn't clear")
-                           if ok else one(target, "failed", "doesn't build", out))
+            todo = [(root.name, [f.name for f in files if f.parent == root and not f.name.endswith("_test.go")])]
+        if len(todo) > MAX_PROGRAMS:
+            targets.append(one(target, "unchecked", f"it builds, but has {len(todo)} programs and none is clearly the main one"))
             continue
-        program = Path(mains[0]).name if Path(mains[0]) != root else root.name
-        exe = scratch / f"launch-{goos}{'.exe' if target == WINDOWS else ''}"
-        ok, out = build(["go", "build", "-buildvcs=false", "-o", str(exe), *what], root, env)
-        if not ok:
-            targets.append(one(target, "failed", "doesn't build", out))
-        elif target == WINDOWS:
-            targets.append(bench.windows(exe, root))
-        else:
-            targets.append(bench.linux([str(exe)], root))
-    return verdict(program or "the Go project", targets)
+        runs = []
+        for n, (name, what) in enumerate(todo):
+            exe = scratch / f"launch-{goos}-{n}{'.exe' if target == WINDOWS else ''}"
+            ok, out = build(["go", "build", "-buildvcs=false", "-o", str(exe), *what], root, env)
+            if not ok:
+                runs.append((name, one(target, "failed", "doesn't build", out)))
+            elif target == WINDOWS:
+                runs.append((name, bench.windows(exe, root, gui)))
+            else:
+                runs.append((name, bench.linux([str(exe)], root, gui)))
+        names += [n for n, _ in todo if n not in names]
+        targets.append(together(target, runs))
+    return verdict(", ".join(names) or "the Go project", targets)
 
 
-def python_entry(root: Path) -> tuple[Path | None, str]:
+def python_entry(root: Path, project: str = "") -> tuple[Path | None, str]:
     """The program to start in a Python project, or why there's no clear one."""
     tops = [p for p in sorted(root.glob("*.py"))
             if not p.name.startswith("test_") and p.name not in ("setup.py", "conftest.py")]
@@ -352,6 +389,9 @@ def python_entry(root: Path) -> tuple[Path | None, str]:
     guarded = [p for p in tops if _MAIN_GUARD.search(text(p))]
     if len(guarded) == 1:
         return guarded[0], ""
+    # game/game.py beside a helper or two: the one named like its project
+    if named := [p for p in guarded if p.stem.lower() in (root.name.lower(), project.lower())]:
+        return named[0], ""
     if len(guarded) > 1:
         return None, f"{len(guarded)} programs ({', '.join(p.name for p in guarded[:4])}): which one to start isn't clear"
     if len(tops) == 1:
@@ -398,7 +438,7 @@ def unpack(src: Path, dest: Path) -> str:
     return ""
 
 
-def check_folder(root: Path, bench: Bench, scratch: Path) -> dict:
+def check_folder(root: Path, bench: Bench, scratch: Path, project: str = "") -> dict:
     """Everything in an unpacked archive that can be started."""
     found: list[dict] = []
     built = [p for p in tree(root, "*") if magic(p)]
@@ -415,7 +455,7 @@ def check_folder(root: Path, bench: Bench, scratch: Path) -> dict:
         found.append(verdict("the Rust project", [one(LINUX, "unchecked", "Rust projects aren't started yet")]))
     elif pys and not built:
         top = pys[0].parent
-        entry, why = python_entry(top)
+        entry, why = python_entry(top, project)
         found.append(check_python(entry, top, bench) if entry
                      else verdict("the Python files", [one(LINUX, "unchecked", why)]))
     return verdict(", ".join(f["program"] for f in found), [t for f in found for t in f["targets"]])
@@ -456,7 +496,7 @@ def _check(path: Path, workspace: Path, scratch: Path, bench: Bench) -> dict:
     if low.endswith(ARCHIVES):
         if why := unpack(path, copy):
             return verdict(path.name, [one(LINUX, "failed" if "opened" in why else "unchecked", why)])
-        run = lambda: check_folder(copy, bench, scratch)  # noqa: E731
+        run = lambda: check_folder(copy, bench, scratch, re.split(r"[-_.]?v?\d*\.", low)[0])  # noqa: E731
         what = "archive"
     elif low.endswith(".go"):
         if low.endswith("_test.go"):

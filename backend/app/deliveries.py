@@ -321,6 +321,15 @@ def unchecked(why: str) -> dict:
 async def launch_check(srv, path: str, chat: str | None) -> dict | None:
     """Ask the workbench whether the program in a file starts. None: nothing to start.
     When the check itself can't run, the file is sent marked as not checked."""
+    from .telemetry import finish_launch_span, launch_span
+
+    with launch_span(path) as span:
+        found = await _launch_check(srv, path, chat)
+        finish_launch_span(span, found)
+        return found
+
+
+async def _launch_check(srv, path: str, chat: str | None) -> dict | None:
     try:
         r = await asyncio.wait_for(att._call(srv, "ahq_launch_check", {"path": path}, chat), LAUNCH_TIMEOUT)
     except Exception as e:

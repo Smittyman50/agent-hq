@@ -317,6 +317,28 @@ def finish_step_span(span, status: str, summary: str) -> None:
 
 
 @contextlib.contextmanager
+def launch_span(path: str):
+    """The launch check of one file (app/deliveries.py), inside the tool call that sent it, so
+    a trace shows that it ran and what it found. Pass the result to finish_launch_span."""
+    with trace.get_tracer(TRACER).start_as_current_span(
+            "launch check", attributes={**(_job_attrs.get() or {}), "openinference.span.kind": "CHAIN",
+                                        "input.value": path}) as span:
+        yield span
+
+
+def finish_launch_span(span, launch: dict | None) -> None:
+    status = (launch or {}).get("status") or "nothing to start"
+    said = [f"{t['target']}: {t['status']}, {t['detail']}" + (f"\n{t['output']}" if t.get("output") else "")
+            for t in (launch or {}).get("targets") or []] or [(launch or {}).get("detail") or ""]
+    span.set_attribute("agent_hq.launch_status", status)
+    span.set_attribute("output.value", f"[{status}] " + "\n".join(said)[:4000])
+    if status == "failed":
+        span.set_status(trace.Status(trace.StatusCode.ERROR, said[0][:200]))
+    elif status != "unchecked":
+        span.set_status(trace.Status(trace.StatusCode.OK))
+
+
+@contextlib.contextmanager
 def delivery_span(hook: str, ip: str):
     """A span for one webhook delivery. Jobs it queues continue this trace (they store the
     current traceparent), so Phoenix shows delivery -> turn -> delegations as one trace."""

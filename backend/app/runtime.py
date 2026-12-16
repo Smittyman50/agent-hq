@@ -355,6 +355,10 @@ def find_delegate(agent: AgentDef, name: str) -> AgentDef | None:
 # Names the chat a call belongs to. A workbench gives each chat its own folder with it,
 # so a new chat starts with an empty workspace (see workbench/workbench_mcp.py).
 CHAT_HEADER = "X-AgentHQ-Chat"
+# How long to wait for a workbench call. The workbench ends a run at its own limit (30
+# minutes, WORKBENCH_MAX_TIMEOUT), so this only has to be longer. Seen 2026-12-16: every call
+# was cut off at pydantic-ai's 5 minutes, whatever timeout the agent had asked for.
+WORKBENCH_READ_TIMEOUT = 1860.0
 
 
 def mcp_toolset(srv: ToolServer, chat: str | None = None) -> MCPToolset:
@@ -375,8 +379,10 @@ def mcp_toolset(srv: ToolServer, chat: str | None = None) -> MCPToolset:
             headers = {k: unseal(v) for k, v in srv.headers.items()}
         if chat and not srv.desktop:
             headers[CHAT_HEADER] = chat
+        patient = ({"read_timeout": WORKBENCH_READ_TIMEOUT}
+                   if not srv.desktop and f":{resources.WORKBENCH_MCP_PORT}/" in srv.url + "/" else {})
         return MCPToolset(srv.url, id=srv.name, headers=headers or None, tool_error_behavior="failed",
-                          include_instructions=own)
+                          include_instructions=own, **patient)
     if not srv.command:
         raise ValueError(f"tool server {srv.name} has no command")
     config = {"mcpServers": {srv.name: {"command": srv.command, "args": srv.args, "env": srv.env}}}

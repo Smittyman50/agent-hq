@@ -19,7 +19,9 @@ export function launchLabel(f: Attachment): { text: string; state: string; title
   if (l.status === 'failed') return { text: `Failed launch check${on('failed') ? ' on ' + on('failed') : ''}`, state: 'failed', title };
   if (l.status === 'passed') return { text: `Starts on ${on('passed')}`, state: 'passed', title };
   const ok = on('passed');
-  return { text: ok ? `Starts on ${ok}, not checked on ${on('unchecked')}` : 'Not launch checked', state: 'unchecked', title };
+  if (ok) return { text: `Starts on ${ok}, not checked on ${on('unchecked')}`, state: 'unchecked', title };
+  const built = l.targets.length > 0 && l.targets.every(t => t.detail.startsWith('it builds'));
+  return { text: built ? 'Builds, but wasn\'t started' : 'Not launch checked', state: 'unchecked', title };
 }
 
 /** The launch check's result beside a file. */

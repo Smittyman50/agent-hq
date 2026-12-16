@@ -174,6 +174,67 @@ async def test_go_is_started_on_every_system_it_is_for(check, lc, monkeypatch):
     assert r["status"] == "unchecked"  # a Linux pass doesn't hide it
 
 
+@pytest.fixture
+def fake_go(lc, monkeypatch):
+    """Go and Wine stood in for: every folder under cmd/ is a program. started: what ran, and
+    in which way ("linux", "wine", with "display" for a virtual one)."""
+    started: list[tuple[str, str]] = []
+    results: dict[str, tuple[int | None, bytes]] = {}
+
+    def build(argv, cwd, env):
+        if argv[1] == "list":
+            return True, "\n".join(str(d) for d in sorted((cwd / "cmd").iterdir()))
+        if "-o" in argv:
+            Path(argv[argv.index("-o") + 1]).write_text(Path(argv[-1]).name)
+        return True, ""
+
+    def launch(argv, *a):
+        name = Path(argv[-1]).read_text()
+        how = ("wine" if "wine" in argv else "linux") + ("+display" if argv[0] == "xvfb-run" else "")
+        started.append((name, how))
+        return results.get(name, (None, b""))
+
+    monkeypatch.setattr(lc, "build", build)
+    monkeypatch.setattr(lc, "launch", launch)
+    monkeypatch.setattr(lc.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(lc.Bench, "wine_ready", lambda self: "")
+    monkeypatch.setattr(lc.Bench, "wine_stop", lambda self: None)
+    return started, results
+
+
+MAIN = "package main\n"
+WINDOW = 'package main\n\nimport (\n\t"log"\n\n\t"github.com/hajimehoshi/ebiten/v2"\n)\n'
+
+
+async def test_a_helper_program_does_not_stop_the_check(check, fake_go, tmp_path):
+    """Regression (2026-12-16): a windowed game with cmd/galaga and a render check,
+    cmd/paintest, was sent without being started: "which one to start isn't clear"."""
+    started, _ = fake_go
+    z = zipped(tmp_path, {"go.mod": "module galaga\n", "cmd/galaga/main.go": WINDOW, "cmd/paintest/main.go": MAIN})
+    r = await check({"galaga.zip": z}, "galaga.zip")
+    assert r["status"] == "passed" and r["program"] == "galaga"
+    assert started == [("galaga", "linux+display"), ("galaga", "wine+display")]  # a window: both systems
+
+
+async def test_with_no_main_program_each_is_started(check, fake_go):
+    started, results = fake_go
+    results["b"] = (1, b"boom")
+    files = {"p/go.mod": "module example.com/tools/v2\n", "p/cmd/a/main.go": MAIN, "p/cmd/b/main.go": MAIN}
+    r = await check(files, "p/cmd/a/main.go")
+    (t,) = r["targets"]
+    assert [n for n, _ in started] == ["a", "b"] and r["status"] == "failed"
+    assert t["detail"] == "b: stopped with exit code 1" and t["output"] == "boom"
+    many = {f"p/cmd/{c}/main.go": MAIN + "// more\n" for c in "abcd"}
+    r = await check(many, "p/cmd/a/main.go")
+    assert r["status"] == "unchecked" and "4 programs" in r["targets"][0]["detail"]
+
+
+async def test_a_python_project_with_helpers_starts_its_namesake(check, tmp_path):
+    z = zipped(tmp_path, {"tetris.py": "def main(): pass" + GUARD, "make_levels.py": "def main(): 1/0" + GUARD})
+    r = await check({"tetris-v2.zip": z}, "tetris-v2.zip")
+    assert r["status"] == "passed" and r["program"] == "tetris.py"
+
+
 @pytest.mark.skipif(shutil.which("go") is None, reason="Go isn't installed (it is in the workbench image)")
 async def test_a_real_go_build(check):
     good = {"g/go.mod": "module g\n\ngo 1.21\n", "g/main.go": "package main\nfunc main() { select {} }\n"}
