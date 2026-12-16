@@ -18,3 +18,5 @@ deploy/lab/inventory.yaml
 .pytest_cache/
 .audit/
 deploy/sentry/sentry.env
+# Files the Claude desktop app saves beside the project
+Claude outputs/
