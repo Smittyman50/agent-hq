@@ -469,8 +469,8 @@ export class AgentsPage implements OnInit {
   ] as const;
   launchModes = [
     { value: 'off', label: 'Off' },
-    { value: 'flag', label: 'Flag' },
-    { value: 'block', label: 'Block' },
+    { value: 'flag', label: 'Warn me' },
+    { value: 'block', label: 'Send back to fix' },
   ] as const;
   addProvider: string | null = null;
   addModel = '';
@@ -494,11 +494,11 @@ export class AgentsPage implements OnInit {
   }
 
   launchHint(mode: string) {
-    if (mode === 'off') return 'Programs it sends from its workbench go out as they are.';
+    if (mode === 'off') return 'Programs it sends from its workbench are not checked: you get them as they are.';
     const how = 'Before a Go or Python program or a built one is sent, its workbench builds and starts it, without an ' +
       'approval card. Go code for Windows is also started under Wine. ';
-    if (mode === 'flag') return how + 'It is sent either way, marked with the result.';
-    return how + 'One that doesn\'t start goes back to the agent with the error. After three tries it is sent, marked as failed.';
+    if (mode === 'flag') return how + 'You get it either way, marked with the result.';
+    return how + 'One that doesn\'t start goes back to the agent with the error, to fix. After three failed tries you get it, marked as failed.';
   }
 
   learningHint(mode: string) {

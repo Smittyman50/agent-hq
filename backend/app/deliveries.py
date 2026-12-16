@@ -1,7 +1,8 @@
 """What happens to a file between an agent's tool call and your chat. All of it is code: none
 of it depends on the agent's instructions or judgement.
 
-1. **Launch check** (AgentDef.launch_check: off, flag, block). A program sent from a workbench
+1. **Launch check** (AgentDef.launch_check: off, flag, block; the UI calls the last two Warn me
+   and Send back to fix). A program sent from a workbench
    is built and started there first (workbench/launch_check.py). With block, one that doesn't
    start goes back to the agent with the error and isn't attached; after MAX_REFUSALS tries it
    goes through, marked. With flag it always goes through, marked. The mark is

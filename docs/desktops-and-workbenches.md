@@ -54,8 +54,8 @@ Tests can pass on a program that doesn't start. With **Launch check** on (Settin
 | Setting | What happens |
 |---|---|
 | **Off** (the default) | Programs are sent as they are |
-| **Flag** | The file is always sent, marked with the result |
-| **Block** | A program that doesn't start isn't sent: the agent gets the error and its output, to fix and send again. After three tries it is sent, marked **Failed launch check** |
+| **Warn me** | The file is always sent, marked with the result |
+| **Send back to fix** | A program that doesn't start isn't sent: the agent gets the error and its output, to fix and send again. After three tries it is sent, marked **Failed launch check** |
 
 **What is checked:** Go projects, Python programs, and built programs (`.exe` and Linux binaries), sent as files or inside a `.zip` or `.tar`. An archive is unpacked into an empty folder and started from there, so a file missing from it shows. Other files are sent as before, with no mark.
 
@@ -68,8 +68,8 @@ Tests can pass on a program that doesn't start. With **Launch check** on (Settin
 **Good to know:**
 - It shows that a program starts, not that it works.
 - It runs the agent's code without an approval card, even when `run_shell` and `run_python` are set to ask. The program runs inside the workbench's limits, and isn't given the proxy settings that lead out of it, but it is the same container, not a second sandbox.
-- A program that needs a server or a device the workbench can't reach fails the check; with Block it arrives marked after three tries.
-- With the check on, `create_file` can't be used to pass a `.py` or `.go` file around it: Block has the agent send it from the workbench, and Flag marks it as not checked.
+- A program that needs a server or a device the workbench can't reach fails the check; with **Send back to fix** it arrives marked after three tries.
+- With the check on, `create_file` can't be used to pass a `.py` or `.go` file around it: **Send back to fix** has the agent send it from the workbench, and **Warn me** marks it as not checked.
 - Sub-agents follow the setting of the agent that made them.
 - A workbench on an older image can't check; files are marked as not checked until it moves to the new image ([Automatic recreate](#automatic-recreate-after-a-rebuild)).
 
