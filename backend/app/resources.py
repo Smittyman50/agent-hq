@@ -881,6 +881,22 @@ def check_agent_tools(s: Session, agent_id: str | None, tool_server_ids: list[st
     return ids
 
 
+def is_workbench(srv: ToolServer, kinds: dict[str, str]) -> bool:
+    """Whether a tool server is a workbench. `kinds`: resource ID -> kind (see kinds). One
+    Agent HQ runs says so itself; one you run and registered by hand is known by "workbench"
+    in its name, address or command, or by the workbench's port."""
+    if srv.desktop:
+        return False
+    if srv.resource_id:
+        return kinds.get(srv.resource_id) == "workbench"
+    said = " ".join([srv.name, srv.url or "", srv.command or "", *(srv.args or [])]).lower()
+    return "workbench" in said or f":{WORKBENCH_MCP_PORT}/" in said + "/"
+
+
+def kinds(s: Session) -> dict[str, str]:
+    return {r.id: r.kind for r in s.exec(select(Resource)).all()}
+
+
 def desktop_url_for(s: Session, tool_server_ids: list[str], current: str | None) -> str | None:
     """The agent's viewer URL: kept if set, else its (first) desktop resource's viewer.
 

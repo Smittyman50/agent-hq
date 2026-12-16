@@ -151,7 +151,7 @@ Set a **Vision model** on an agent, for example `qwen3-vl:8b` from your Ollama p
 
 The vision model does the looking. Screenshot tools on that agent's desktop servers are hidden from the main model.
 
-Two settings tune it for the vision model you pick:
+Two settings tune it for the vision model you pick (on the agent's page under **Workspaces → Desktop settings**, once it has a desktop and a vision model):
 - **Coordinates:** *0–1000 scale* for the Qwen-VL family and Holo models; *pixels* for UI-TARS.
 - **Zoom in to double-check clicks:** after a first guess, the area around it is cropped, enlarged and checked again. That takes one more vision call, but small local models land much more accurately with it.
 

@@ -882,10 +882,13 @@ def test_following_one_item_through_is_one_run():
 
 def test_planners_and_delegators_know_who_can_make_files(hq, monkeypatch):
     from app import runtime as rt_mod
-    bench = SimpleNamespace(resource_id="res1", desktop=False)
+    bench = SimpleNamespace(resource_id="res1", desktop=False, name="workbench-1", description="")
     desk = SimpleNamespace(resource_id="res2", desktop=True)
-    mqtt = SimpleNamespace(resource_id=None, desktop=False, name="mqtt", description="")
-    servers = {"coder": [bench, mqtt], "browser": [desk], "lead": [mqtt]}
+    mqtt = SimpleNamespace(resource_id=None, desktop=False, name="mqtt", description="",
+                           url="http://mqtt:8780/mcp", command=None, args=[])
+    lab = SimpleNamespace(resource_id="res3", desktop=False, name="lab", description="")  # no files there
+    monkeypatch.setattr(rt_mod.resources, "kinds", lambda s: {"res1": "workbench", "res2": "desktop", "res3": "lab"})
+    servers = {"coder": [bench, mqtt], "browser": [desk], "lead": [mqtt, lab]}
     monkeypatch.setattr(rt_mod, "agent_tool_servers", lambda a: servers[a.id])
     coder = SimpleNamespace(id="coder", name="Hi-Tech", description="writes code", pronouns="")
     browser = SimpleNamespace(id="browser", name="Snake Eyes", description="browses", pronouns="")

@@ -49,7 +49,7 @@ The proxy carries HTTPS (CONNECT) and plain HTTP, which covers tools that use `H
 
 ### Launch check
 
-Tests can pass on a program that doesn't start. With **Launch check** on (Settings → Agents, under the agent's workspaces), a program the agent sends with `send_from_workbench` is first built and started on its workbench. No model is involved in the verdict.
+Tests can pass on a program that doesn't start. With **Launch check** on (Settings → Agents → Workspaces, under **Workbench settings**), a program the agent sends with `send_from_workbench` is first built and started on its workbench. No model is involved in the verdict.
 
 | Setting | What happens |
 |---|---|
@@ -118,6 +118,8 @@ Desktops and workbenches are **resources**: one container each, plus the tool se
 - **Shared:** any number of agents. A shared workbench is shared files. A shared desktop is used by **one conversation at a time**. The first desktop call takes it. Calls from other conversations wait up to `AHQ_DESKTOP_LEASE_WAIT` seconds (600) and then report it busy. It's let go when that run ends, or `AHQ_DESKTOP_LEASE_TTL` seconds (300) after its last desktop call. Agents delegating within the same conversation share it without waiting. **Take control** pauses the desktop for every agent that has it.
 
 On an agent's page, **Workspaces** lists its possible desktops and workbenches, and **Tool servers** lists everything it can call, lab tools instances and package servers included. Tick one to give it to the agent (all of a resource's servers go together); dedicated ones belonging to someone else are greyed out.
+
+Settings that only matter with a workspace show under **Workspaces** once one is ticked: **Workbench settings** (Scripts with tools, Launch check) and **Desktop settings** (the viewer URL and, with a vision model, how it clicks). Untick it and they're hidden and have no effect; their values are kept for when the agent gets one again. A workbench you run yourself and registered as a tool server counts when its name, address or command has `workbench` in it, or it's on port 8770.
 
 **Running them.** The resource's page has **Start**, **Stop**, **Restart**, **Recreate** (a new container from the current image, same data, e.g. after `docker compose --profile images build`) and **Delete**. Delete takes it from its agents and removes its tool servers and container. Its data volume goes only if you say so. Otherwise a new desktop with the same name picks it up again.
 

@@ -177,18 +177,44 @@ import { Avatar } from './avatar';
           </div>
           <p class="hint inline-hint">@if (!d.id) { Save the agent first to give it its own. }
             Shared ones and containers are on <a routerLink="/settings/resources">Resources</a>.</p>
-          <label class="check"><input type="checkbox" name="scriptstools" [(ngModel)]="d.scripts_with_tools">
-            Scripts with tools <small>let it run a script on its workbench that calls its other tools, so a job
-            of many tool calls takes one step and only the script's output comes back. Each call still needs
-            the approvals it would need directly; the script itself follows the workbench's rule for run_python.</small></label>
-          <div class="sub-setting">Launch check</div>
-          <div class="seg">
-            @for (m of launchModes; track m.value) {
-              <label class="seg-opt" [class.on]="(d.launch_check ?? 'off') === m.value">
-                <input type="radio" name="launchcheck" [value]="m.value" [(ngModel)]="d.launch_check"> {{ m.label }}</label>
-            }
-          </div>
-          <p class="hint inline-hint">{{ launchHint(d.launch_check ?? 'off') }}</p>
+          @if (hasKind(d, 'workbench')) {
+            <section class="sub-section">
+              <h3>Workbench settings</h3>
+              <label class="check"><input type="checkbox" name="scriptstools" [(ngModel)]="d.scripts_with_tools">
+                Scripts with tools</label>
+              <p class="hint inline-hint">Lets it run a script on its workbench that calls its other tools, so a job
+                of many tool calls takes one step and only the script's output comes back. Each call still needs
+                the approvals it would need directly; the script itself follows the workbench's rule for run_python.</p>
+              <div class="sub-setting">Launch check</div>
+              <div class="seg">
+                @for (m of launchModes; track m.value) {
+                  <label class="seg-opt" [class.on]="(d.launch_check ?? 'off') === m.value">
+                    <input type="radio" name="launchcheck" [value]="m.value" [(ngModel)]="d.launch_check"> {{ m.label }}</label>
+                }
+              </div>
+              <p class="hint inline-hint">{{ launchHint(d.launch_check ?? 'off') }}</p>
+            </section>
+          }
+          @if (hasKind(d, 'desktop')) {
+            <section class="sub-section">
+              <h3>Desktop settings</h3>
+              <label>Desktop viewer URL <small>where you watch and take over its desktop; filled in for desktops Agent HQ runs</small>
+                <input name="desktop_url" [(ngModel)]="d.desktop_url" placeholder="/desktops/desktop-1/"></label>
+              @if (d.vision_model) {
+                <label class="narrow">Coordinates its vision model returns
+                  <select name="vcoords" [(ngModel)]="d.vision_coords">
+                    <option value="relative_1000">0–1000 scale (Qwen-VL family, Holo)</option>
+                    <option value="pixels">Pixels (UI-TARS)</option>
+                  </select></label>
+                <label class="check"><input type="checkbox" name="vzoom" [(ngModel)]="d.vision_zoom">
+                  Zoom in to double-check clicks</label>
+                <p class="hint inline-hint">How {{ d.vision_model }} finds things to click on the screen.</p>
+              } @else {
+                <p class="hint inline-hint">With a vision model (below), it finds things to click on the screen by
+                  description, and its settings for that show here.</p>
+              }
+            </section>
+          }
         </fieldset>
 
         <fieldset>
@@ -318,17 +344,6 @@ import { Avatar } from './avatar';
             A small local vision model (e.g. qwen3-vl:8b, Holo2) keeps the main model text-only.</p>
           <hq-model-picker label="Vision model" [providers]="providers()" [optional]="true" noneLabel="No vision model"
             [(providerId)]="d.vision_provider_id" [(modelName)]="d.vision_model" />
-          @if (d.vision_model) {
-            <div class="inline">
-              <label>Coordinates the model returns
-                <select name="vcoords" [(ngModel)]="d.vision_coords">
-                  <option value="relative_1000">0–1000 scale (Qwen-VL family, Holo)</option>
-                  <option value="pixels">Pixels (UI-TARS)</option>
-                </select></label>
-              <label class="check"><input type="checkbox" name="vzoom" [(ngModel)]="d.vision_zoom">
-                Zoom in to double-check clicks</label>
-            </div>
-          }
           <label class="check"><input type="checkbox" name="seesimg" [(ngModel)]="d.sees_images">
             Model sees images: send image attachments straight to this agent's own model (it must be multimodal)</label>
           <p class="hint inline-hint">Off: the agent asks its vision model about attached images with look_at_attachment.
@@ -343,8 +358,6 @@ import { Avatar } from './avatar';
             [(providerId)]="d.fallback_provider_id" [(modelName)]="d.fallback_model" />
         </fieldset>
 
-        <label>Desktop viewer URL <small>optional KasmVNC/noVNC address for this agent's desktop</small>
-          <input name="desktop_url" [(ngModel)]="d.desktop_url" placeholder="/desktops/desktop-1/"></label>
         <div class="inline">
           <label class="check"><input type="checkbox" name="is_default" [(ngModel)]="d.is_default"> Default chat agent</label>
           <label class="check"><input type="checkbox" name="enabled" [(ngModel)]="d.enabled"> Enabled</label>
@@ -549,6 +562,13 @@ export class AgentsPage implements OnInit {
   ].sort((a, b) => a.name.localeCompare(b.name)));
   resBusy = signal(false);
 
+  /** Whether it has a desktop or workbench ticked: one Agent HQ runs, or one you registered as a
+   *  tool server. Its settings show only then, and keep their values for when it gets one again. */
+  hasKind(d: AgentDef, kind: 'desktop' | 'workbench') {
+    return this.workspaces().some(r => r.kind === kind && this.hasRes(d, r))
+      || this.servers().some(t => d.tool_server_ids.includes(t.id!) && t[kind])
+      || (kind === 'desktop' && !!d.desktop_url);  // a viewer set by hand, with no tool server
+  }
   hasRes(d: AgentDef, r: Resource) { return r.servers.some(t => d.tool_server_ids.includes(t.id)); }
   /** The other agent a dedicated resource belongs to, if any. */
   takenBy(d: AgentDef, r: Resource) {

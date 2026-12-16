@@ -277,6 +277,20 @@ async def test_create_file_is_no_way_around_it(bench):
     assert files == [] and "send_from_workbench" in reply
 
 
+async def test_the_setting_rests_without_a_workbench(hq):
+    """Its workbench was taken away: the page hides the setting, so it mustn't go on refusing
+    files with advice to use a workbench the agent doesn't have."""
+    await hq.start_worker()
+    web = (await hq.http.post("/api/tool-servers", json={"name": "web", "transport": "stdio", "command": sys.executable,
+           "args": [str(Path(__file__).parent / "demo_mcp_server.py")]})).json()
+    a = await hq.agent(name="Hi-Tech", model="fake:dl-straight", tool_server_ids=[web["id"]], launch_check="block")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "Write me a script")
+    await hq.wait_agent_replies(t["id"], 1, timeout=60)
+    (sent,) = next(m for m in hq.messages(t["id"]) if m.role == Role.agent).meta["attachments"]
+    assert sent["name"] == "game.py" and sent["launch"] is None
+
+
 async def test_flag_marks_what_create_file_wrote(bench):
     _, (sent,) = await bench("dl-straight", "flag")
     assert sent["launch"]["status"] == "unchecked"

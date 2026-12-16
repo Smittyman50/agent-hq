@@ -309,6 +309,7 @@ export interface ToolServer {
   read_only?: boolean;
   all_agents?: boolean;                      // every agent gets it without ticking it
   resource_id?: string | null;               // belongs to a desktop/workbench resource
+  workbench?: boolean;                       // it is a workbench (the list says so)
 }
 
 export type ResourceKind = 'desktop' | 'workbench' | 'package' | 'lab';

@@ -51,9 +51,12 @@ def _check_rules(rules: dict[str, str] | None) -> None:
             raise HTTPException(422, f"approval for {tool} must be one of {', '.join(approvals.MODES)}")
 
 
-@router.get("", response_model=list[ToolServer])
-def list_servers(s: Session = Depends(get_session)):
-    return s.exec(select(ToolServer).order_by(ToolServer.name)).all()
+@router.get("")
+def list_servers(s: Session = Depends(get_session)) -> list[dict]:
+    """Every tool server. `workbench`: it is one, so an agent with it gets the workbench settings."""
+    kinds = resources.kinds(s)
+    return [{**t.model_dump(mode="json"), "workbench": resources.is_workbench(t, kinds)}
+            for t in s.exec(select(ToolServer).order_by(ToolServer.name)).all()]
 
 
 @router.get("/tokens")

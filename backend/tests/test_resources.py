@@ -412,3 +412,34 @@ async def test_egress_defaults_and_blocked_requests(hq, docker):
     r = await hq.http.post(f"/api/resources/{res['id']}/allow", json={"rule": "gitea.home.arpa:3000"})
     assert r.json()["egress_rules"] == ["gitea.home.arpa:3000"]
     assert (await _egress(hq))["workbenches"]["workbench-1"]["rules"] == ["gitea.home.arpa:3000"]
+
+
+async def test_which_agents_have_a_workbench(hq, docker):
+    """The agent's page shows the workbench settings only for these, and the settings only
+    count for them. Lab tools and package servers are resources too, but not workbenches."""
+    from app.models import Resource
+    from app.runtime import files_note, keeps_files
+
+    bench = (await hq.http.post("/api/resources", json={"kind": "workbench"})).json()
+    desk = (await hq.http.post("/api/resources", json={"kind": "desktop"})).json()
+    with db.session() as s:
+        lab = Resource(name="lab-systems", kind="lab")
+        s.add(lab)
+        s.add(ToolServer(name="lab-systems", url="http://ahq-lab-systems:8820/mcp", resource_id=lab.id))
+        s.commit()
+    for body in ({"name": "web", "url": "http://webreader:8790/mcp"},
+                 {"name": "workbench-9", "url": "http://elsewhere:9000/mcp"},
+                 {"name": "mine", "url": "http://10.0.0.5:8770/mcp"},
+                 {"name": "workbench-screen", "url": "http://x:1/mcp", "desktop": True}):
+        assert (await hq.http.post("/api/tool-servers", json=body)).status_code == 201
+    listed = {t["name"]: t for t in (await hq.http.get("/api/tool-servers")).json()}
+    assert {n for n, t in listed.items() if t["workbench"]} == {"workbench-1", "workbench-9", "mine"}
+
+    async def agent(name, *servers):
+        return _agent((await hq.agent(name=name, model="fake:echo", tool_server_ids=list(servers)))["id"])
+
+    assert keeps_files(await agent("Hi-Tech", bench["servers"][0]["id"]))
+    for name, sid in (("Mainframe", listed["lab-systems"]["id"]), ("Snake Eyes", desk["servers"][0]["id"]),
+                      ("Scarlett", listed["web"]["id"])):
+        a = await agent(name, sid)
+        assert not keeps_files(a) and files_note(a).startswith("no workbench")

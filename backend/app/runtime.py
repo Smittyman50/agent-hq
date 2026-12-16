@@ -1232,9 +1232,13 @@ def attributed(name: str, result: dict, pronouns: str = "", *, posted: bool = Fa
 
 
 def keeps_files(agent: AgentDef) -> bool:
-    """Whether the agent has a workbench (a resource's server that isn't a desktop), so it
-    can make and keep files. A desktop alone only downloads; agents without either can't."""
-    return any(srv.resource_id and not srv.desktop for srv in agent_tool_servers(agent))
+    """Whether the agent has a workbench, so it can make and keep files. A desktop alone only
+    downloads; lab tools and package servers don't make files either. The workbench settings
+    (launch check, scripts with tools) count only while it has one: the agent's page hides
+    them otherwise, so they mustn't go on working unseen."""
+    with db.session() as s:
+        kinds = resources.kinds(s)
+    return any(resources.is_workbench(srv, kinds) for srv in agent_tool_servers(agent))
 
 
 def files_note(agent: AgentDef) -> str:
@@ -2410,7 +2414,7 @@ class Runtime:
         toolsets.append((self._attachments_toolset(files_here, workbench, on_desktop), None))
         toolsets.append((self._scratchpad_toolset(), None))
         script_targets: list = []  # filled once the toolsets are wrapped, below
-        if agent.scripts_with_tools and workbench:
+        if agent.scripts_with_tools and keeps_files(agent):
             instructions.append(SCRIPT_RULES)
             toolsets.append((self._script_toolset(script_targets), None))
         mode = subagents.mode_of(agent)
@@ -3744,7 +3748,8 @@ class Runtime:
             launch = None
             if workbench and name.lower().endswith(deliveries.PROGRAM_EXT):
                 # The launch check runs on the workbench, so this would be a way around it.
-                mode = load_agent(ctx.deps.agent_id).launch_check
+                me = load_agent(ctx.deps.agent_id)
+                mode = me.launch_check if keeps_files(me) else "off"
                 if mode == "block":
                     return {"error": "programs are checked before they're sent: write this file to your "
                                      "workbench and send it from there with send_from_workbench"}
