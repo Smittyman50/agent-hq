@@ -208,7 +208,8 @@ import { Avatar } from './avatar';
                   </select></label>
                 <label class="check"><input type="checkbox" name="vzoom" [(ngModel)]="d.vision_zoom">
                   Zoom in to double-check clicks</label>
-                <p class="hint inline-hint">How {{ vm }} finds things to click on the screen.</p>
+                <p class="hint inline-hint">Used by this agent's vision model (currently {{ vm }}, set under Vision below) to
+                  find things to click on the screen.</p>
               } @else {
                 <p class="hint inline-hint">With a vision model (below), it finds things to click on the screen by
                   description, and its settings for that show here.</p>
