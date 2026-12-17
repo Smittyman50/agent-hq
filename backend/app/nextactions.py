@@ -107,6 +107,12 @@ finds or makes can run alongside the others: end its line with | after: none. On
 needs only particular earlier steps: end it with | after: 1, 3 (their numbers). Steps that
 change the same files must not run alongside each other."""
 
+# The same for replans, which used to lose it: every replaced step ran in turn (seen 2026-12-17,
+# a supervisor's added research waited 18 minutes for a step that was waiting for a delegate).
+PARALLEL_REPLAN = PARALLEL_RULE + """ The numbers are the ones in
+your new list; finished steps needn't be named. A step that only waits for another agent's
+result needn't hold up one that doesn't use it."""
+
 DIRECT_AUTO = """\
 Answer DIRECT (that one word) when one focused run handles it: a question, a quick lookup,
 a short answer or message, one small change, chit-chat, or a follow-up to the last reply.
@@ -142,7 +148,7 @@ STOP <why, in one sentence>
   (the request can't be finished: a step it depends on failed and can't be worked around)
 or the new remaining steps, numbered from 1, in this format (they replace all remaining steps):
 1. <short step title> | <what to do, and what done looks like>
-At most {max_steps} steps. Don't repeat steps that are done."""
+At most {max_steps} steps. Don't repeat steps that are done.{parallel_rule}"""
 
 # When a message from you arrived while the agent worked (app/steering.py).
 MESSAGE_RULES = """\
@@ -162,7 +168,7 @@ steps, so include the ones that stay, reworded to fit the message:
 BRIEF: <the request as it now stands, in one or two sentences>
 1. <short step title> | <what to do, and what done looks like>
 2. <short step title> | <what to do, and what done looks like>
-At most {max_steps} steps. Leave out steps that are done and still fit.
+At most {max_steps} steps. Leave out steps that are done and still fit.{parallel_rule}
 
 KEEP
 when every remaining step is still right exactly as written, or none are left and the reply
@@ -468,8 +474,11 @@ def message_prompt(plan: dict, messages: list[dict], batch: list[dict], request:
                   for s in batch)
     ran += "".join(
         f"\n\nStep {s['n']} ({s['title']}) was interrupted by the message. What it had done:\n{_clip(s['cut'], 1500)}\n"
-        "With KEEP it carries on from there. If it should go another way, write it as a new step "
-        "that says what to use of what it had done."
+        f"With KEEP it carries on from there. If it still stands but other steps change, put it in "
+        f"your list as: CONTINUE {s['n']}\nIt then carries on from where it was too, with everything it "
+        f"has found and made; only if it should do something more as well, write: CONTINUE {s['n']} | "
+        "<what to add>. Write a new step in its place only if it should go another way, and say "
+        "there what to use of what it had done."
         for s in plan["steps"] if s["status"] == "pending" and "cut" in s)
     earlier = [m for m in plan.get("messages") or [] if m not in messages]
     before = ("\n\nThe user had already added:\n" + "\n\n".join(_clip(m["text"], 1000) for m in earlier)
@@ -628,16 +637,79 @@ def ready_steps(plan: dict, width: int) -> list[dict]:
     return out
 
 
+def active(plan: dict) -> list[dict]:
+    """The plan's steps, without the ones that were replaced: what "3 next actions" counts."""
+    return [s for s in plan["steps"] if s["status"] != "replaced"]
+
+
+def change_note(agent: str, plan: dict, why: str, *, replaced: int = 0) -> str:
+    """What the chat says when a plan's remaining steps change."""
+    n, left = len(active(plan)), sum(1 for s in plan["steps"] if s["status"] == "pending")
+    note = f"{agent} adjusted the plan {why}: now {n} next action{'' if n == 1 else 's'}, {left} still to do."
+    if replaced:
+        note += (" The interrupted one was replaced." if replaced == 1
+                 else f" The {replaced} interrupted ones were replaced.")
+    return note
+
+
+_CONTINUE = re.compile(r"^continue\b\W*(?:(?:step\s*)?(\d+)\b|$)", re.I)
+
+
+def resolve(plan: dict, steps: list[dict]) -> list[dict]:
+    """The planner's new list with each "CONTINUE <n>" turned into the remaining step it
+    names ("goes_on": that step, "extra": what it should do as well). One that names a step
+    that isn't waiting is dropped, and the `after` numbers follow."""
+    pending = {s["n"]: s for s in plan["steps"] if s["status"] == "pending"}
+    cut = [n for n, s in pending.items() if "cut" in s]
+    out: list[dict] = []
+    place: dict[int, int] = {}  # position in the planner's list -> in ours
+    for i, s in enumerate(steps, 1):
+        m = _CONTINUE.match(s["title"])
+        if m:
+            # Without a number it can only mean the interrupted step, if there's just one.
+            n = int(m.group(1)) if m.group(1) else cut[0] if len(cut) == 1 else 0
+            old = pending.pop(n, None)
+            if old is None:
+                continue
+            extra = (s.get("details") or "").strip()
+            # It may name the step again, or repeat it, rather than only say what to add.
+            extra = re.sub(rf"^{re.escape(old['title'])}(?:\W+|$)", "", extra, flags=re.I)
+            if extra == (old.get("details") or "").strip():
+                extra = ""
+            s = {"goes_on": old, "extra": extra, "after": s.get("after")}
+        if s.get("after"):
+            s = {**s, "after": [place[k] for k in s["after"] if k in place]}
+        out.append(s)
+        place[i] = len(out)
+    return out
+
+
 def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> None:
     """New remaining steps. `asked`: because of a message from you, which doesn't use up the
     plan's revisions, and gets a full plan's worth of steps however many are done."""
+    steps = [s if "goes_on" in s else dict(s) for s in steps]
     kept = [s for s in plan["steps"] if s["status"] != "pending"]
     for i, s in enumerate(kept, 1):  # steps run side by side can leave a gap where one was replaced
         s["n"] = i
     room = settings.plan_max_steps if asked else max(0, settings.plan_max_steps - len(kept))
-    for i, s in enumerate(steps[:room], len(kept) + 1):
-        kept.append({"n": i, "title": s["title"], "details": s.get("details", ""),
-                     "status": "pending", "summary": "", "started_at": None, "finished_at": None})
+    base = len(kept)
+    # What a step that waits for nothing new still gets the details of: the last finished step,
+    # as any next step does, and the interrupted ones it takes over from.
+    before = sorted({base, *(s["n"] for s in kept if s["status"] == "replaced")}) if base else []
+    for i, s in enumerate(steps[:room], 1):
+        step = s.get("goes_on") or {
+            "title": s["title"], "details": s.get("details", ""), "status": "pending", "summary": "",
+            "started_at": None, "finished_at": None}
+        step["n"] = base + i
+        step.pop("after", None)  # a step that goes on: its old numbers mean nothing now
+        after = s.get("after")
+        if after:
+            step["after"] = [base + k for k in after]
+        elif after is not None or (i == 1 and len(before) > 1):
+            step["after"] = before
+        if s.get("extra"):
+            step["details"] = f"{step.get('details') or ''}\nAlso: {s['extra']}".strip()
+        kept.append(step)
     plan["steps"] = kept
     if asked:
         plan["redirected"] = plan.get("redirected", 0) + 1
@@ -645,19 +717,24 @@ def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> 
         plan["revisions"] += 1
 
 
-def settle_cut(plan: dict, decision: str) -> None:
+def settle_cut(plan: dict, decision: str, going_on: list[dict] | None = None) -> int:
     """After a message that interrupted steps was weighed ("keep", "steps" or "stop"): a kept
     step goes on; otherwise one that had done something stays on the plan, with what it did,
-    for the steps and the reply that follow. Call before the remaining steps are replaced."""
+    for the steps and the reply that follow. `going_on`: the ones new steps were put around.
+    Returns how many were replaced. Call before the remaining steps are replaced."""
+    replaced = 0
     for s in plan["steps"]:
         cut = s.pop("cut", None)
-        if cut is None or s["status"] != "pending" or decision == "keep" or not s.pop("cut_work", False):
+        stays = decision == "keep" or any(s is g for g in going_on or [])
+        if cut is None or s["status"] != "pending" or stays or not s.pop("cut_work", False):
             s.pop("cut_work", None)
             continue
         s["status"] = "replaced" if decision == "steps" else "stopped"
+        replaced += decision == "steps"
         s["summary"] = "Interrupted by the user's message before it finished."
         s["details"] = _clip(cut, CLIP_RESULT)
         s["finished_at"] = _now()
+    return replaced
 
 
 def skip_remaining(plan: dict, status: str = "skipped") -> None:

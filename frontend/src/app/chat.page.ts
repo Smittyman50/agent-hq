@@ -107,7 +107,7 @@ function sourcesMd(list: unknown): string {
           <button type="button" class="ghost outputs-toggle" [class.on]="showPlans()" (click)="togglePlans()"
                   [title]="showPlans() ? 'Hide the Next actions panel' : 'Show the steps the agents broke your requests into'">
             <hq-icon name="board" [size]="15" /> Next actions
-            @if (livePlan(); as lp) { <span class="count">{{ doneCount(lp) }}/{{ lp.steps.length }}</span> }
+            @if (livePlan(); as lp) { <span class="count">{{ doneCount(lp) }}/{{ stepCount(lp) }}</span> }
           </button>
           <hq-icon name="monitor" [size]="16" class="muted" />
           <select [ngModel]="desktopAgentId()" (ngModelChange)="desktopAgentId.set($event)" name="desk">
@@ -442,7 +442,7 @@ function sourcesMd(list: unknown): string {
       <section class="plans" aria-label="Next actions">
         <header class="conv-head">
           <hq-icon name="board" [size]="16" class="muted" /><strong>Next actions</strong>
-          @if (livePlan(); as lp) { <span class="pill working">{{ doneCount(lp) }}/{{ lp.steps.length }}</span> }
+          @if (livePlan(); as lp) { <span class="pill working">{{ doneCount(lp) }}/{{ stepCount(lp) }}</span> }
           <span class="spacer"></span>
           <button type="button" class="icon-btn" title="Hide Next actions" (click)="togglePlans()"><hq-icon name="x" [size]="14" /></button>
         </header>
@@ -453,7 +453,7 @@ function sourcesMd(list: unknown): string {
                 <span class="plan-who">{{ p.agent }}</span>
                 @if (p.kind === 'task') { <span class="muted plan-for">delegated</span> }
                 <span class="pill {{ planPill(p) }}">{{ planLabel(p) }}</span>
-                <span class="muted plan-count">{{ doneCount(p) }}/{{ p.steps.length }}@if (p.revisions) { · replanned {{ p.revisions }}× }@if (p.redirected) { · changed by you {{ p.redirected }}× }@if (p.resumed) { · resumed {{ p.resumed }}× }</span>
+                <span class="muted plan-count">{{ doneCount(p) }}/{{ stepCount(p) }}@if (p.revisions) { · replanned {{ p.revisions }}× }@if (p.redirected) { · changed by you {{ p.redirected }}× }@if (p.resumed) { · resumed {{ p.resumed }}× }</span>
               </summary>
               @if (p.brief) { <div class="plan-brief muted">{{ p.brief }}</div> }
               <ol class="plan-steps">
@@ -952,7 +952,7 @@ export class ChatPage implements OnInit, OnDestroy {
       case 'plan': {
         const p = ev['plan'] as Plan;
         if (!p || p.thread_id !== this.threadId()) break;
-        if (!this.plans()[p.job_id]) this.log(ev, `${p.agent} broke it into ${p.steps.length} next actions`, 'deleg');
+        if (!this.plans()[p.job_id]) this.log(ev, `${p.agent} broke it into ${this.stepCount(p)} next actions`, 'deleg');
         const before = this.plans()[p.job_id];
         for (const st of p.steps) {
           const was = before?.steps.find(x => x.n === st.n)?.status;
@@ -1196,7 +1196,9 @@ export class ChatPage implements OnInit, OnDestroy {
     this.openSteps.update(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
   }
   mark(status: PlanStep['status']) { return STEP_MARK[status] ?? '○'; }
-  doneCount(p: Plan) { return p.steps.filter(s => ['done', 'partial', 'failed', 'skipped', 'stopped', 'replaced'].includes(s.status)).length; }
+  /** An interrupted step that was replaced stays on the list, but isn't one of the next actions any more. */
+  stepCount(p: Plan) { return p.steps.filter(s => s.status !== 'replaced').length; }
+  doneCount(p: Plan) { return p.steps.filter(s => ['done', 'partial', 'failed', 'skipped', 'stopped'].includes(s.status)).length; }
   planPill(p: Plan) { return this.isLive(p) ? 'working' : p.status === 'interrupted' ? 'partial' : p.status; }
   planLabel(p: Plan) {
     return p.status === 'writing' ? 'replying' : p.status === 'interrupted' ? 'waiting for a worker' : p.status;

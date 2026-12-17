@@ -585,10 +585,20 @@ _PROMISE = re.compile(
     r"\b(i'?ll|i will|i'?m going to|i am going to|let me|i'?m (?:now )?(?:starting|beginning|about to)"
     r"|i am (?:now )?(?:starting|beginning)|next,? i|now i'?ll|starting with)\b", re.I)
 _OFFER = re.compile(r"\b(if you(?:'d)? (?:like|want|prefer)|let me know|want me to|shall i|should i)\b", re.I)
+# An offer that waits on the user, however it's put: "If anything looks off, tell me and I'll
+# tune it" (seen 2026-12-17: a finished reply was sent back for it).
+_WAITS_ON_USER = re.compile(r"\b(if|once you|when you|whenever you|should you|tell me|say the word|just ask|just say)\b",
+                            re.I)
+# A reply that's sent back stays in the history the model sees, so it takes it as delivered:
+# the next one began "the last validation message appears to be automated noise. Here is the
+# final delivery again". What it writes next is all the user gets.
+UNSEEN = (" That reply was not sent: nobody has seen it. What you write next is the whole reply, so "
+          "write it in full, as if for the first time, and don't mention this check.")
 CONTINUE_NUDGE = (
     "You said what you are going to do but made no tool call, so none of it has happened and "
     "the turn would end here. Do the work now by calling your tools. Reply in text only when "
-    "it is finished, you are blocked, or you need the user to answer a question.")
+    "it is finished, you are blocked, or you need the user to answer a question. If it is "
+    "finished already, reply again without announcing more work." + UNSEEN)
 # The cut-off reply stays in the history the model sees on the retry. Told only to be
 # "shorter", models took it as already delivered and wrote just the rest: a delegate's
 # WorkResult then held only its last sections, and the first ones were lost.
@@ -608,10 +618,11 @@ _DEAD_LINK = re.compile(r"\[[^\]]*\]\(\s*<?(?!(?:https?|mailto):|#)([^)\s>]+)")
 FILE_LINK_NUDGE = (
     "Your reply links to files by path ({links}). The user can't open those: they only get files "
     "you send. Send each one with send_from_workbench (or create_file for text you write), then "
-    "reply again without links to file paths; name the files instead.")
+    "reply again without links to file paths; name the files instead." + UNSEEN)
 SENT_LINK_NUDGE = (
     "Your reply links to files you already sent ({links}). They already appear with your reply, "
-    "so don't send them again: reply once more without those links, and name the files instead.")
+    "so don't send them again: reply once more without those links, and name the files instead."
+    + UNSEEN)
 _SENDS_FILES = ("send_from_workbench", "send_from_desktop", "create_file")
 
 
@@ -667,7 +678,7 @@ UNTESTED_NUDGE = (
     "You changed {files} since you last ran anything, so this reply would report work you "
     "haven't checked. Run the code or its tests now (run_shell or run_python), read the "
     "result and fix what fails. If it can't run in the workbench, say so plainly in your "
-    "reply and tell the user how to test it.")
+    "reply and tell the user how to test it." + UNSEEN)
 
 
 def untested_changes(messages: list[ModelMessage]) -> list[str]:
@@ -704,7 +715,13 @@ def announces_unstarted_work(text: str) -> bool:
     if not body or body.endswith("?"):
         return False
     last = re.split(r"\n\s*\n", body)[-1]
-    return bool(_PROMISE.search(last)) and not _OFFER.search(last)
+    if _OFFER.search(last):
+        return False
+    for sentence in re.split(r"(?<=[.!?])\s+", last):
+        promise = _PROMISE.search(sentence)
+        if promise and not _WAITS_ON_USER.search(sentence[:promise.start()]):
+            return True
+    return False
 
 
 def _resume_point(messages: list) -> list:
@@ -3103,7 +3120,7 @@ class Runtime:
         runs = 0
         batch: list[dict] = []    # the steps that just finished
         results: list[WorkResult] = []
-        cuts: dict[int, interrupt.Interrupted] = {}  # and the ones cut off, by step
+        cuts: list[tuple[dict, interrupt.Interrupted]] = []  # and the ones cut off
         while True:
             said = len(plan.get("messages") or [])
             weighed = await self._weigh_messages(agent, plan, batch, prompt, deps, interrupted=interrupted)
@@ -3120,10 +3137,13 @@ class Runtime:
                 if batch and not await self._after_wave(agent, plan, batch, results, deps):
                     break
             got = (plan.get("messages") or [])[said:]
-            carry = {} if weighed == "steps" else {
-                n: self._carry_on(agent, deps, cut.messages, got,
-                                  "\n[The plan stands: you're still on this step. Finish it.]")
-                for n, cut in cuts.items()}
+            carry: dict[int, list] = {}  # the cut-off steps that go on, by number, from their transcripts
+            for step, cut in cuts:
+                if step["status"] == "pending" and any(step is s for s in plan["steps"]):
+                    carry[step["n"]] = self._carry_on(
+                        agent, deps, cut.messages, got,
+                        f"\n[You're still on this step, {step['n']}. {step['title']}: finish it, as the plan "
+                        f"now has it. Later steps see to the rest.\n{step.get('details') or ''}]")
             batch = nextactions.ready_steps(plan, width)
             if not batch:
                 break
@@ -3144,14 +3164,14 @@ class Runtime:
                                                             carry=carry.get(step["n"])))
                              for step in batch]
                 ended = [t.result() for t in tasks]
-            cuts = {}
+            cuts = []
             for step, res in zip(batch, ended):
                 if isinstance(res, interrupt.Interrupted):
-                    cuts[step["n"]] = res
+                    cuts.append((step, res))
                     step["status"] = "pending"
                     step["restarts"] = step.get("restarts", 0) + 1  # if it has to start over
                     step["cut_work"], step["cut"] = cut_brief(res)
-            done = [(s, r) for s, r in zip(batch, ended) if s["n"] not in cuts]
+            done = [(s, r) for s, r in zip(batch, ended) if not isinstance(r, interrupt.Interrupted)]
             batch, results = [s for s, _ in done], [r for _, r in done]
             for step, res in done:
                 step["status"] = res.status
@@ -3192,20 +3212,32 @@ class Runtime:
                 agent, plan, None, deps, asked=text + nextactions.STOP_CHECK.format(why=change["stop"]))
         for m in new:
             m["weighed"] = True
-        decision = "stop" if "stop" in change else "steps" if "steps" in change else "keep"
-        nextactions.settle_cut(plan, decision)
-        if "stop" in change:
+        steps = nextactions.resolve(plan, change.get("steps") or [])
+        decision = "stop" if "stop" in change else "steps" if steps else "keep"
+        replaced = nextactions.settle_cut(plan, decision, [s["goes_on"] for s in steps if "goes_on" in s])
+        if decision == "stop":
             plan["stopped_because"] = change["stop"]
             nextactions.skip_remaining(plan)
-        elif "steps" in change:
-            nextactions.replace_remaining(plan, change["steps"], asked=True)
+            await self._plan_changed(agent, plan, deps, f"{agent.name} ended the plan after your message: "
+                                                        f"{change['stop']}")
+        elif decision == "steps":
+            nextactions.replace_remaining(plan, steps, asked=True)
             plan["brief"] = change.get("brief") or plan["brief"]  # later steps start from it
             plan["stopped_because"] = ""  # if it had: it's going again
-            await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
-                                      agent=agent.name, agent_id=agent.id, depth=deps.depth,
-                                      steps=len(plan["steps"]))
+            await self._plan_changed(agent, plan, deps, nextactions.change_note(
+                agent.name, plan, "after your message", replaced=replaced))
         await self._save_plan(plan)
         return decision
+
+    async def _plan_changed(self, agent: AgentDef, plan: dict, deps: RunDeps, note: str) -> None:
+        """Say in the conversation that a plan's remaining steps changed, as it says when the
+        plan is made."""
+        await self._save_plan(plan)
+        await self.save_message(deps.thread_id, Role.event, note, agent_id=agent.id,
+                                kind="next_actions_changed", job_id=plan["job_id"], depth=deps.depth)
+        await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
+                                  agent=agent.name, agent_id=agent.id, depth=deps.depth,
+                                  steps=len(nextactions.active(plan)))
 
     async def _work_step(self, agent: AgentDef, plan: dict, step: dict, prompt: str,
                          deps: RunDeps, as_worker: bool, *,
@@ -3257,20 +3289,23 @@ class Runtime:
                     plan["stopped_because"] = (f"step {step['n']} failed and the plan was already "
                                                f"revised {plan['revisions']} times")
                     nextactions.skip_remaining(plan)
+                    await self._plan_changed(agent, plan, deps, f"{agent.name} stopped the plan: "
+                                                                f"{plan['stopped_because']}.")
                     return False
                 continue
+            after = f"after step {step['n']}, {step['title']}" + (
+                "" if res.status == "done" else f", ended {res.status}")
             change = await self._revise_plan(agent, plan, step, deps)
             if "stop" in change:
                 plan["stopped_because"] = change["stop"]
                 plan["revisions"] += 1
                 nextactions.skip_remaining(plan)
+                await self._plan_changed(agent, plan, deps,
+                                         f"{agent.name} stopped the plan {after}: {change['stop']}")
                 return False
-            if "steps" in change:
-                nextactions.replace_remaining(plan, change["steps"])
-                await self._save_plan(plan)
-                await self.broker.publish(deps.thread_id, "plan_revised", job_id=plan["job_id"],
-                                          agent=agent.name, agent_id=agent.id, depth=deps.depth,
-                                          steps=len(plan["steps"]))
+            if steps := nextactions.resolve(plan, change.get("steps") or []):
+                nextactions.replace_remaining(plan, steps)
+                await self._plan_changed(agent, plan, deps, nextactions.change_note(agent.name, plan, after))
         return True
 
     @staticmethod
@@ -3393,7 +3428,8 @@ class Runtime:
         """What to do with the steps that are left, after `step` didn't go to plan or, with
         `asked` (nextactions.message_prompt), after a message from you."""
         rules = (nextactions.MESSAGE_RULES if asked else nextactions.REVISE_RULES).format(
-            name=agent.name, max_steps=settings.plan_max_steps)
+            name=agent.name, max_steps=settings.plan_max_steps,
+            parallel_rule=nextactions.PARALLEL_REPLAN if self._step_width(agent, deps) > 1 else "")
         text = asked or nextactions.revise_prompt(plan, step)
         try:
             return nextactions.parse_revision(await self._ask_planner(

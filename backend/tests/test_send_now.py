@@ -408,6 +408,134 @@ async def test_an_approval_it_was_waiting_for_is_withdrawn(hq, monkeypatch):
     assert status() == ["expired"]
 
 
+# --------------------------------------------------------------------------- how the plan changes
+
+
+ADDS_README = """BRIEF: The game, with a README, in Go.
+1. CONTINUE 1
+2. Write the parser | parser.py
+3. Write the README | how to play"""
+SIDE_BY_SIDE = """BRIEF: Both, in Go.
+1. CONTINUE 1 | after: none
+2. Look into the cyber side | advisories | after: none
+3. Put it together | both | after: 1, 2"""
+SCRIPTS["now-adds"] = planner(ADDS_README)
+SCRIPTS["now-beside"] = planner(SIDE_BY_SIDE)
+
+
+def said(hq, t) -> list[str]:
+    return [m.content for m in hq.messages(t) if (m.meta or {}).get("kind") == "next_actions_changed"]
+
+
+async def test_an_interrupted_step_goes_on_while_others_change(hq, planning_on):  # noqa: F811
+    """2026-12-17: "make a README" replaced the step it interrupted, which then started over."""
+    t = await begin(hq, "now-adds")
+    await until(lambda: SEEN.get("hung"))
+    await now(hq, t, "add a README, in Go")
+    await hq.wait_agent_replies(t, 1)
+    plan = hq.jobs()[0].plan
+    assert statuses(plan) == [("Write the room map", "done"), ("Write the parser", "done"), ("Write the README", "done")]
+    assert "CONTINUE 1" in SEEN["weighed"][0]  # it's told how
+    before, after = [s for s in SEEN["steps"] if s[0] == 1]
+    assert before[2] == after[2] == 1  # from its transcript: the note it made wasn't made again
+    assert "add a README" in after[1] and "still on this step, 1. Write the room map" in after[1]
+    assert said(hq, t) == ["Hi-Tech adjusted the plan after your message: now 3 next actions, 3 still to do."]
+
+
+async def test_the_chat_says_when_a_step_was_replaced(hq, planning_on):  # noqa: F811
+    t = await begin(hq, "now-go")
+    await until(lambda: SEEN.get("hung"))
+    await now(hq, t, "make it in Go")
+    await hq.wait_agent_replies(t, 1)
+    assert said(hq, t) == ["Hi-Tech adjusted the plan after your message: now 2 next actions, 2 still to do. "
+                           "The interrupted one was replaced."]
+
+
+async def test_the_chat_says_when_the_plan_ends(hq, planning_on):  # noqa: F811
+    t = await begin(hq, "now-stop")
+    await until(lambda: SEEN.get("hung"))
+    await now(hq, t, "never mind")
+    await hq.wait_agent_replies(t, 1)
+    assert said(hq, t) == ["Hi-Tech ended the plan after your message: called off"]
+
+
+async def test_a_plan_that_stands_isnt_announced(hq, planning_on):  # noqa: F811
+    t = await begin(hq, "now-keep")
+    await until(lambda: SEEN.get("hung"))
+    await now(hq, t, "still in Go")
+    await hq.wait_agent_replies(t, 1)
+    assert said(hq, t) == []
+
+
+async def test_replanned_steps_can_run_side_by_side(hq, planning_on):  # noqa: F811
+    """2026-12-17: research you asked for mid-request waited for a step that was itself only
+    waiting for a delegate."""
+    t = await begin(hq, "now-beside")
+    await until(lambda: SEEN.get("hung"))
+    await now(hq, t, "also the cyber side, in Go")
+    await hq.wait_agent_replies(t, 1)
+    plan = hq.jobs()[0].plan
+    assert [(s["n"], s.get("after")) for s in plan["steps"]] == [(1, []), (2, []), (3, [1, 2])]
+    one, two, _ = plan["steps"]
+    assert two["started_at"] < one["finished_at"] and one["started_at"] < two["finished_at"]
+
+
+async def test_replans_only_offer_side_by_side_where_it_can_happen(hq, planning_on, monkeypatch):  # noqa: F811
+    from app.runtime import RunDeps, Runtime, load_agent
+
+    a = await hq.agent(name="Hi-Tech", model="fake:echo")
+    t = await hq.thread(a["id"])
+    rules = []
+
+    async def ask(self, agent, text, *rest):
+        rules.append(text)
+        return "KEEP"
+    monkeypatch.setattr(Runtime, "_ask_planner", ask)
+    plan = {"brief": "b", "job_id": "j", "steps": [{"n": 1, "title": "Map", "details": "", "status": "failed"}]}
+    deps = RunDeps(thread_id=t["id"], agent_id=a["id"])
+    for width in (4, 1):
+        monkeypatch.setattr(Runtime, "_step_width", lambda *_a, width=width: width)
+        await hq.runtime._revise_plan(load_agent(a["id"]), plan, plan["steps"][0], deps)
+        await hq.runtime._revise_plan(load_agent(a["id"]), plan, None, deps, asked="make it in Go")
+    assert ["| after: none" in r for r in rules] == [True, True, False, False]
+
+
+def _plan(*steps) -> dict:
+    return {"revisions": 0, "steps": [{"n": i, "title": t, "details": f"do {t}", "status": st, "summary": "", **kw}
+                                      for i, (t, st, kw) in enumerate(steps, 1)]}
+
+
+def test_the_numbers_in_a_replan_follow_the_steps():
+    plan = _plan(("A", "done", {}), ("B", "replaced", {}), ("C", "done", {}), ("D", "pending", {"after": [1]}))
+    steps = nextactions.resolve(plan, [
+        {"title": "CONTINUE 1", "details": ""},                    # finished already: dropped
+        {"title": "New", "details": "x", "after": []},
+        {"title": "Continue step 4", "details": "log it too", "after": [2]},
+        {"title": "Last", "details": "y", "after": [1, 2, 3]}])
+    nextactions.replace_remaining(plan, steps, asked=True)
+    assert [(s["n"], s["title"], s.get("after")) for s in plan["steps"][3:]] == [
+        (4, "New", [2, 3]), (5, "D", [4]), (6, "Last", [4, 5])]  # what B did still reaches New
+    assert plan["steps"][4]["details"] == "do D\nAlso: log it too"
+    assert [s["n"] for s in nextactions.ready_steps(plan, 4)] == [4]
+
+
+def test_continue_is_read_however_it_is_put():
+    for title, details, extra in (("CONTINUE 1", "", ""), ("Continue", "", ""), ("CONTINUE step 1", "do A", ""),
+                                  ("CONTINUE 1", "A", ""), ("CONTINUE 1", "A: and log it", "and log it"), ("CONTINUE 1", "add a log", "add a log")):
+        plan = _plan(("A", "pending", {"cut": "half"}), ("B", "pending", {}))
+        got, = nextactions.resolve(plan, [{"title": title, "details": details}])
+        assert got["goes_on"] is plan["steps"][0] and got["extra"] == extra, title
+    plan = _plan(("A", "pending", {"cut": "half"}))
+    assert "goes_on" not in nextactions.resolve(plan, [{"title": "Continue the port", "details": ""}])[0]
+
+
+def test_what_the_chat_says_about_a_changed_plan():
+    plan = _plan(("A", "done", {}), ("B", "replaced", {}), ("C", "pending", {}))
+    assert nextactions.change_note("Duke", plan, "after step 1, A, ended partial") == (
+        "Duke adjusted the plan after step 1, A, ended partial: now 2 next actions, 1 still to do.")
+    assert len(nextactions.active(plan)) == 2
+
+
 def test_a_replaced_step_doesnt_count_against_the_plan():
     def steps(*st):
         return {"steps": [{"status": s} for s in st]}

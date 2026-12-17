@@ -177,6 +177,19 @@ def test_announcement_detection():
     assert not a("Summary: done.\n\nIf you want, I'll add a save command.")
     assert not a("Done. Let me know if you want more rooms.")
     assert not a("All tests pass.")
+    # 2026-12-17: a finished reply was sent back for this, and the next one began with "the
+    # last validation message appears to be automated noise".
+    assert not a("**Follow-up:** none, beyond copying the folder and building with Rust on your PC. If "
+                 "anything looks off in the window, tell me and I'll tune it.")
+    assert not a("Once you've tried it, I'll fix whatever is left.")
+    assert a("Done with the map. If that's fine, tell me. Now I'll write the parser.")  # still a promise
+    assert a("Let me check if the file exists.")
+
+
+def test_a_reply_sent_back_is_rewritten_as_if_for_the_first_time():
+    from app import runtime as rt
+    for nudge in (rt.CONTINUE_NUDGE, rt.FILE_LINK_NUDGE, rt.SENT_LINK_NUDGE, rt.UNTESTED_NUDGE):
+        assert nudge.endswith(rt.UNSEEN), nudge
 
 
 def test_file_path_links_are_caught():
