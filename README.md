@@ -123,17 +123,23 @@ flowchart LR
 
 ## Quick start
 
-On one Docker host:
+On one Docker host, from the latest [release](CHANGELOG.md):
 
 ```bash
+git clone https://github.com/Smittyman50/agent-hq.git && cd agent-hq
+git checkout "$(git tag -l 'v*' --sort=-v:refname | head -n 1)"   # the latest release
 cd deploy/infra && cp .env.example .env    # set the passwords
 docker compose up -d                       # Postgres and Valkey (MQTT is optional)
-cd ../.. && cp .env.example .env           # point AHQ_* at your infra
+cd ../.. && cp .env.example .env           # set AHQ_DB_URL, AHQ_REDIS_URL and AHQ_SECRET_KEY
 docker compose --profile images build      # desktop and workbench images
 docker compose up -d --build
 ```
 
-Set up HTTPS before the last step (see [Deployment](docs/deployment.md#sign-in-and-https)). On the first visit you'll create your account with a one-time setup code that the `hq` service prints to its log. Then add a model provider under **Settings → Model providers** and create your agents, or import the example crew from `examples/agents.example.json`.
+Set up HTTPS before the last step (see [Deployment](docs/deployment.md#sign-in-and-https)). The certificates come from your own [step-ca](https://smallstep.com/docs/step-ca/). Without one, set `AHQ_HTTP_BIND=8000` in `.env` and browse to `http://<host>:8000`, on a network you trust only. The `caddy` service then keeps restarting, which is harmless, but the desktop viewers need it.
+
+On the first visit you'll create your account with a one-time setup code that the `hq` service prints to its log. Then add a model provider under **Settings → Model providers** and create your agents, or import the example crew from `examples/agents.example.json`.
+
+`main` is the development version: it has the newest features and fixes, but they haven't been released yet. To move to a newer release later, see [Upgrading](docs/deployment.md#upgrading).
 
 To run it from source for development instead, see [Getting started](docs/getting-started.md).
 
@@ -157,7 +163,8 @@ To run it from source for development instead, see [Getting started](docs/gettin
 | [Sentry](docs/sentry.md) | The independent watcher: its rules, alerts, separation of duty, setup |
 | [Budgets](docs/budgets.md) | Where the work ran, estimated API cost, per-goal totals, budgets that warn |
 | [Schema migrations](docs/schema-migrations.md) | How the database schema is upgraded |
-| [Development](docs/development.md) | Running the tests, the code layout |
+| [Development](docs/development.md) | Running the tests, the code layout, making a release |
+| [Changelog](CHANGELOG.md) | What changed in each release |
 | [Example homelab crew](docs/examples/homelab-crew.md) | A worked example of a lab crew |
 
 ## License

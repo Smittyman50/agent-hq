@@ -614,7 +614,7 @@ export function blankWebhook(): Webhook {
 
 export interface WorkerInfo { name: string; pools: string[]; concurrency: number; busy: number; seen: string; }
 export interface QueueInfo { pool: string; entries: number; in_progress: number; }
-export interface SystemStatus { valkey: boolean; mqtt: boolean | null; embedded_worker: boolean; }
+export interface SystemStatus { version: string; valkey: boolean; mqtt: boolean | null; embedded_worker: boolean; }
 
 export interface Job {
   id: string; kind: 'turn' | 'task'; status: string; task: string; background: boolean;

@@ -13,6 +13,7 @@ import { ModelPicker } from './model-picker';
     <h2>System</h2>
     @if (status(); as s) {
       <div class="cards">
+        <div class="card"><span class="k">Version</span><span>{{ s.version }}</span></div>
         <div class="card"><span class="k">Valkey</span><span [class]="s.valkey ? 'ok' : 'bad'">{{ s.valkey ? 'connected' : 'unreachable' }}</span></div>
         <div class="card"><span class="k">MQTT bridge</span>
           <span [class]="s.mqtt === null ? 'muted' : s.mqtt ? 'ok' : 'bad'">{{ s.mqtt === null ? 'disabled' : s.mqtt ? 'connected' : 'reconnecting' }}</span></div>

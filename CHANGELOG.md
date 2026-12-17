@@ -1,0 +1,23 @@
+# Changelog
+
+What changed in each release of Agent HQ. [Releases](docs/development.md#releases) explains the version numbers, and [Upgrading](docs/deployment.md#upgrading) how to move to a newer one.
+
+## Unreleased
+
+Nothing yet.
+
+## 1.0.0 (2026-12-17)
+
+The first release. The [README](README.md#what-it-can-do) describes each part, with links to its guide. In short:
+
+- **Agents:** created in the web UI with their own instructions, model, tools and worker pool. They delegate to each other, work together in huddles, break big requests into next actions, and can be steered while they work.
+- **Standing goals:** a Kanban board per agent with WIP limits and teams. You approve what agents propose and confirm what they say is done.
+- **Scheduled and event-driven work:** plain-language or cron schedules, MQTT events and inbound webhooks.
+- **Models:** Ollama, OpenAI, Anthropic, any OpenAI-compatible server, and ChatGPT or SuperGrok plans by sign-in, with a fallback model per agent.
+- **Tools:** any MCP server, a catalog to install them from, a web reader, an MQTT publisher and homelab tools, with approvals per tool.
+- **Desktops and workbenches:** a browser an agent drives and you can take over, and an isolated coding environment with Python, Go and Rust. Programs agents send can be checked to see that they start.
+- **Memory and knowledge:** long-term memory, scratch pads, file attachments, and a library of documents, Git repositories, Obsidian vaults and NAS shares, with an optional local embedder.
+- **Learning:** skills in the Agent Skills (SKILL.md) format, ratings, corrections and reflections, and evals that test a change before it's applied.
+- **Notifications:** Telegram, Discord and MQTT, with decisions and chat from your phone.
+- **Operations:** sign-in with 2FA, HTTPS, the sentry, usage reports and budgets, tracing, automatic schema migrations, and automatic deploys behind the test suite.
+- **Version:** shown on **Settings → System** and in the API. A build of anything other than a release also names its commit, like `1.0.0+ee1f6e6`.

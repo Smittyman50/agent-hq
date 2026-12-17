@@ -123,6 +123,8 @@ branch="$(git symbolic-ref --short -q HEAD || true)"
 before="$(git rev-parse HEAD)"
 log "Fetching origin/$BRANCH"
 git fetch --quiet --prune origin "$BRANCH"
+# Release tags, so a build of a release shows as 1.0.0 rather than 1.0.0+<commit>.
+git fetch --quiet --tags origin || echo "couldn't fetch the tags; carrying on without them"
 target="${TARGET:-origin/$BRANCH}"
 git cat-file -e "$target^{commit}" 2>/dev/null || die "commit $target isn't in origin/$BRANCH"
 git merge-base --is-ancestor "$target" "origin/$BRANCH" || die "$target isn't on origin/$BRANCH"

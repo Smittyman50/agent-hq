@@ -1,6 +1,6 @@
 # Development
 
-Running the tests and finding your way around the code. Back to the [overview](../README.md).
+Running the tests, making a release and finding your way around the code. Back to the [overview](../README.md).
 
 ## Tests
 
@@ -83,6 +83,34 @@ Commit the new `uv.lock`; the deploy tests check the upgrade like any other chan
 
 The tool server images (`webreader/`, `mqttpublisher/`, `labtools/`, `desktop/`, `workbench/`) aren't locked yet: they install their few libraries at build time.
 
+## Releases
+
+Work goes to `main`. A release is a tag on one of its commits, named after the version: `v1.0.0`.
+
+| The release has | Next version, from 1.0.0 |
+|---|---|
+| only fixes | 1.0.1 |
+| new features, and upgrading is still only a rebuild | 1.1.0 |
+| anything that needs work by hand to upgrade: changed settings, or a migration that isn't `additive` | 2.0.0 |
+
+While you work, add a line under **Unreleased** in `CHANGELOG.md` for each change users will notice. Say so when a change adds a schema revision.
+
+To make a release:
+
+1. Set the version in `backend/pyproject.toml`, the only place it's written by hand, then run `uv lock` in `backend/`.
+2. In `CHANGELOG.md`, rename **Unreleased** to the version and date, and start a new, empty **Unreleased** above it. A test checks that the changelog, the lock and `pyproject.toml` agree.
+3. Commit, push to `main`, and wait for the tests to pass.
+4. When the installation steps or the compose files changed, follow the [Quick start](../README.md#quick-start) on a clean machine.
+5. Tag that commit and push the tag:
+
+   ```bash
+   git tag -a v1.1.0 -m "Agent HQ 1.1.0"
+   git push origin v1.1.0
+   ```
+6. Create a release from the tag wherever the repository is published, with that version's changelog section as its notes. Mirroring a repository copies its tags, not its release pages.
+
+For an urgent fix while `main` isn't ready to release, branch from the tag, commit the fix there, release it from the branch, and bring the fix back to `main`.
+
 ## Layout
 
 ```
@@ -93,6 +121,7 @@ backend/app/
   huddles.py         huddles: members, lead, @mentions, per-agent checkpoints, catch-up
   scratchpad.py      scratch pads: per-job notes in Valkey, outside the context window
   nextactions.py     next actions: big requests planned and worked one step at a time
+  version.py         the version shown in the API and on Settings → System
   clock.py           the current date and time every agent is told (AHQ_TIMEZONE)
   worker.py          stream consumer: concurrency, heartbeats, reclaiming, registry
   broker.py          all Valkey access: job streams, results, live-event log, locks, cooldowns, stop flags

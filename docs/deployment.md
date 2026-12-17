@@ -17,14 +17,33 @@ Deploy Agent HQ with Docker: infrastructure, the application, more machines, upg
 
 **Deploying on every push.** A Gitea Actions workflow can do the upgrade for you whenever `main` changes: pull, build, a `pg_dump` if schema migrations are pending, restart, health check. It runs on a Gitea runner on the server itself and does nothing until you set it up. See [docs/auto-deploy.md](auto-deploy.md).
 
-**Upgrading.** Pull, `docker compose up -d --build`. Each process brings the database schema up to date on startup (Alembic revisions, one process at a time). Before upgrading a Postgres install, `docker compose exec hq python -m app.migrate status` shows the pending revisions; take a `pg_dump` if there are any. Workers on other machines need the new image too: an older one refuses to start against a database a newer version has migrated. See [docs/schema-migrations.md](schema-migrations.md).
-
 **Worker names.** In Docker, each worker is named `<service>-<host>-<last 4 of its container ID>`, for example `worker-docker1-7090` and `worker-docker1-1c2e`. You can tell which machine and which replica it is, and scaled replicas never share a name. The host name comes from the host's `/etc/hostname`, which the compose file mounts read-only. Where that file doesn't exist (Docker Desktop), set `AHQ_HOST_NAME` in `.env`. Set `AHQ_WORKER_NAME` for a fixed name, as `worker-desktop` does, but only on a service you won't scale. A recreated container (after `up --build`) gets a new ID and so a new suffix. Its old entry drops off the System page once its heartbeat stops, and any job it left unfinished is picked up as usual.
 
 Valkey settings that matter (already set in the infra compose file):
 - `appendonly yes`: queued jobs survive a Valkey restart.
 - `maxmemory-policy noeviction`: Valkey never quietly discards stream entries.
 - `requirepass`: a password, which goes in `AHQ_REDIS_URL` as `redis://:password@host:6379/0`.
+
+### Upgrading
+
+Releases are Git tags named after their version, such as `v1.0.0`. `main` is the development version. **Settings → System** shows which version is running; a build of anything other than a release also names its commit, like `1.0.0+ee1f6e6`.
+
+1. Read the [changelog](../CHANGELOG.md) for every release after yours. It says when an upgrade changes the database, and when it needs anything done by hand.
+2. Get the release and build it:
+
+   ```bash
+   git fetch --tags
+   git checkout v1.1.0                        # the release you're moving to
+   docker compose --profile images build      # desktop, workbench, package-server and lab tools images
+   docker compose build
+   docker compose run --rm --no-deps hq python -m app.migrate status   # pending schema revisions
+   ```
+3. If any schema revisions are pending and you use Postgres, take a `pg_dump` first. SQLite databases are backed up for you.
+4. `docker compose up -d`. Each process brings the database schema up to date on startup (Alembic revisions, one process at a time).
+
+Workers on other machines need the new image too: an older one refuses to start against a database a newer version has migrated. See [Schema migrations](schema-migrations.md).
+
+**Going back** to an older release works the same way, as long as the newer one didn't change the database. If it did, restore the backup you took first, because the older version refuses the newer schema.
 
 ### Sign-in and HTTPS
 

@@ -33,6 +33,9 @@ server that hosts Agent HQ and redeploys it with `deploy/autodeploy/deploy.sh`:
    deployed, checks that it still embeds properly (`AHQ_DEPLOY_EMBEDDER_WAIT`, 300 seconds by
    default) and fails the deploy, with its log, if it doesn't.
 
+Automatic deploys follow `main`, the development version, not releases. Pushing a release tag
+doesn't deploy anything. To run releases only, [upgrade by hand](deployment.md#upgrading) instead.
+
 Pushes that only change Markdown or `docs/` don't deploy. **Actions → Deploy → Run workflow**
 deploys on demand, and rebuilds even if the server is already at the latest commit.
 

@@ -7,6 +7,7 @@ from sqlmodel import select
 
 from .. import db
 from ..models import AgentDef
+from ..version import VERSION
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -38,7 +39,8 @@ async def status(request: Request):
         await app.state.broker.r.ping()
     except Exception:
         ok = False
-    return {"valkey": ok,
+    return {"version": VERSION,
+            "valkey": ok,
             "mqtt": None if bridge is None else bridge.connected.is_set(),
             "embedded_worker": getattr(app.state, "worker", None) is not None,
             "embedder": _embedder_status()}

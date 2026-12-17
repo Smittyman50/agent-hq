@@ -40,6 +40,7 @@ from .config import settings
 from .db import init_db
 from .runtime import Runtime, open_checkpointer
 from .telemetry import setup_telemetry
+from .version import VERSION
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("agent_hq")
@@ -178,7 +179,7 @@ def spa_file(static_dir: Path, path: str) -> Path:
 
 
 def create_app(lifespan_=lifespan, static_dir: Path = STATIC_DIR) -> FastAPI:
-    app = FastAPI(title="Agent HQ", lifespan=lifespan_, **_fastapi_kwargs())
+    app = FastAPI(title="Agent HQ", version=VERSION, lifespan=lifespan_, **_fastapi_kwargs())
     # Sign-in is required for /api and /ws (see app/auth.py). Added before CORS so CORS
     # wraps it and even 401s carry CORS headers for the dev server.
     app.add_middleware(auth_api.AuthMiddleware)

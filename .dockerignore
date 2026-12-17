@@ -1,0 +1,18 @@
+# What image builds leave out of the checkout: secrets, local data and build output.
+# The bundled Postgres keeps its folder private, so without this a build by anyone but root
+# stops at it. .git stays in: the app image reads its commit and release tag from it.
+**/.env
+deploy/infra/postgres
+deploy/infra/valkey
+deploy/infra/mosquitto/data
+deploy/infra/mosquitto/config/passwd
+deploy/sentry/sentry.env
+data
+backend/data
+desktops
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+frontend/.angular
