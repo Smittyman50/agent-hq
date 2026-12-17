@@ -521,8 +521,8 @@ export class AgentsPage implements OnInit {
 
   launchHint(mode: string) {
     if (mode === 'off') return 'Programs it sends from its workbench are not checked: you get them as they are.';
-    const how = 'Before a Go or Python program or a built one is sent, its workbench builds and starts it, without an ' +
-      'approval card. Go code for Windows is also started under Wine. ';
+    const how = 'Before a Go, Rust or Python program or a built one is sent, its workbench builds and starts it, without an ' +
+      'approval card. Rust programs, and Go ones with a window or code for Windows, are also started under Wine. ';
     if (mode === 'flag') return how + 'You get it either way, marked with the result.';
     return how + 'One that doesn\'t start goes back to the agent with the error, to fix. After three failed tries you get it, marked as failed. A program with a window that never moves or reacts goes back once.';
   }

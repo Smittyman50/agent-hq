@@ -11,8 +11,11 @@ broken file was only compiled for Windows. So a Go project with Windows code is 
 for Windows and started under Wine.
 
 What is checked is what is sent: an archive is unpacked and started from there, so a file
-missing from it shows. Go and Python projects and built programs (.exe, Linux binaries) are
-checked; anything else comes back as "none", and what can't be started here as "unchecked".
+missing from it shows. Go, Rust and Python projects and built programs (.exe, Linux binaries)
+are checked; anything else comes back as "none", and what can't be started here as "unchecked".
+
+Rust projects are always built and started on both Linux and Windows, unless their Cargo.toml
+names the one system they're for (see rust_systems).
 
 A program with a window gets a virtual screen, and the screen is watched: once the picture
 settles, a few keys are pressed, and when nothing changes the result is "still". Seen
@@ -27,7 +30,9 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import hashlib
+import json
 import os
+import platform
 import pty
 import re
 import select
@@ -46,6 +51,8 @@ from pathlib import Path
 
 SECONDS = float(os.environ.get("WORKBENCH_LAUNCH_SECONDS", "8"))
 BUILD_TIMEOUT = 300
+RUST_BUILD_TIMEOUT = 600   # per system; the first build compiles every crate
+RUST_CACHE_MAX = 5 * 1024 ** 3  # bytes of compiled crates kept between checks
 WINE_SETUP_TIMEOUT = 180
 MAX_UNPACKED = 500 * 1024 * 1024
 MAX_ENTRIES = 20_000
@@ -74,6 +81,23 @@ _GUI = re.compile(r"^\s*(?:import|from)\s+(?:tkinter|pygame|PyQt[56]|PySide[26]|
 _GO_GUI = re.compile(r"""^\s*(?:import\s+)?(?:[\w.]+\s+)?"(?:github\.com/(?:hajimehoshi/ebiten|go-gl/glfw|veandco/go-sdl2"""
                      r"""|gen2brain/raylib-go|gopxl/pixel|faiface/pixel|wailsapp/wails|AllenDang/giu|lxn/walk)"""
                      r"""|fyne\.io/fyne|gioui\.org/app)""", re.M)
+# Crates that open a window, by the name they have in Cargo.toml.
+_RUST_GUI = {"macroquad", "miniquad", "bevy", "winit", "eframe", "egui_glow", "iced", "ggez", "sdl2", "sdl3", "minifb",
+             "pixels", "glutin", "glium", "glfw", "raylib", "slint", "druid", "gtk", "gtk4", "fltk", "tauri", "wry",
+             "tao", "piston", "piston_window", "speedy2d", "notan", "nannou", "tetra", "show-image", "kiss3d",
+             "three-d", "fyrox", "floem", "gpui", "vizia", "xilem", "freya", "native-windows-gui", "softbuffer"}
+RUST_WINDOWS = "x86_64-pc-windows-gnu"
+# What the workbench lacks, not the program: such a build or start is unchecked, never failed.
+_RUST_CANT_BUILD = re.compile(
+    r"^.*(?:system library `[^`]+` required by|pkg-config has not been configured to support cross|could not run "
+    r"`?\"?[^\n]*pkg-config|cannot find -l|unable to find library -l|Could not find directory of OpenSSL|Unable to find "
+    r"libclang|failed to find tool|is `[\w.+-]+` not installed|requires rustc \d|may not be used on the stable release"
+    r"|failed to download|download of [^\n]* failed|Could(?:n't| not) resolve host|CONNECT tunnel failed|Unable to update "
+    r"https?://).*$", re.I | re.M)
+_RUST_CANT_START = re.compile(
+    r"^.*(?:no suitable (?:graphics )?adapter|NoSuitableAdapter|RequestAdapterError|Unable to find a GPU|failed to find an "
+    r"appropriate adapter|ERROR_INCOMPATIBLE_DRIVER|NoAvailablePixelFormat|cannot open shared object file|NoDevice\b|DeviceNotAvailable|no (?:default )?"
+    r"(?:audio |output )+device).*$", re.I | re.M)
 _WINDOWS_MODULES = r"(?:msvcrt|winreg|winsound|_winapi|win32\w*|pywintypes)"
 _NO_WINDOWS_MODULE = re.compile(rf"No module named '{_WINDOWS_MODULES}")
 _WINDOWS_PY = re.compile(rf"^\s*(?:import|from)\s+{_WINDOWS_MODULES}\b|\bctypes\.(?:windll|WinDLL)\b", re.M)
@@ -339,6 +363,7 @@ class Bench:
         # The program itself gets no way out: the proxy is for downloading what it needs.
         self.env = {k: v for k, v in env.items() if k not in _PROXIES} | {"TERM": "xterm-256color"}
         self.python = python
+        self.cache = cache
         self.wine_home = cache / "wine"
         self.seconds = seconds
 
@@ -550,6 +575,145 @@ def check_go(root: Path, bench: Bench, scratch: Path) -> dict:
     return verdict(", ".join(names) or "the Go project", targets)
 
 
+def rust_host() -> str:
+    return f"{'aarch64' if platform.machine() in ('aarch64', 'arm64') else 'x86_64'}-unknown-linux-gnu"
+
+
+def cargo(args: list[str], root: Path, env: dict[str, str]) -> tuple[int | None, list[dict], str]:
+    """Run cargo: (exit code, or None when it took too long; its JSON messages; the rest)."""
+    proc = subprocess.Popen(["cargo", *args], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=RUST_BUILD_TIMEOUT)
+        rc: int | None = proc.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, err = proc.communicate()
+        rc = None
+    said = []
+    for line in out.decode(errors="replace").splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:  # a build script's own output, or half a line
+            continue
+        if isinstance(msg, dict):
+            said.append(msg)
+    return rc, said, _ANSI.sub("", err.decode(errors="replace")).strip()
+
+
+def rust_systems(packages: list[dict]) -> tuple[str, ...]:
+    """The systems a Rust project is for: both, unless its Cargo.toml names one.
+
+        [package.metadata.launch-check]
+        systems = ["linux"]
+
+    The other one then shows as not checked, with that reason: it's never left out."""
+    for p in packages:
+        meta = p.get("metadata")
+        wants = meta.get("launch-check") if isinstance(meta, dict) else None
+        names = wants.get("systems") if isinstance(wants, dict) else None
+        if isinstance(names, list):
+            if found := tuple(t for t in (LINUX, WINDOWS) if t.lower() in [str(n).lower() for n in names]):
+                return found
+    return LINUX, WINDOWS
+
+
+def rust_programs(built: list[dict], packages: list[dict], project: str) -> list[dict]:
+    """Which of the programs cargo built to start: the project's default or the one named like
+    it, else all of them."""
+    if len(built) < 2:
+        return built
+    main = {p["default_run"] for p in packages if p.get("default_run")}
+    if not main and len(packages) == 1:
+        main = {packages[0]["name"]}
+    main = main or {project}
+    same = lambda n: n.lower().replace("-", "_")  # noqa: E731
+    return [b for b in built if same(b["target"]["name"]) in {same(m) for m in main}] or built
+
+
+def check_rust(root: Path, bench: Bench, project: str = "") -> dict:
+    """Build and start a Rust project on Linux and on Windows.
+
+    Seen 2026-12-17: a game in Rust was sent as "Not launch checked", and the agent took a Linux
+    build for all that could be done. Windows builds use the GNU toolchain (MinGW) and run under
+    Wine. They're debug builds: quicker, and they also catch an integer overflow."""
+    cache = bench.cache / "launch-rust"
+    env = bench.build_env | {
+        # Compiled crates are kept between checks, so the second check takes seconds.
+        "CARGO_TARGET_DIR": str(cache), "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0",
+        # A rust-toolchain file would have rustup download another one, which it can't here.
+        "RUSTUP_TOOLCHAIN": "stable"}
+    rc, said, out = cargo(["metadata", "--no-deps", "--format-version", "1"], root, env)
+    if rc != 0 or not said:
+        return verdict("the Rust project", [one(LINUX, "failed", "its Cargo.toml can't be read", out[-TAIL:])])
+    packages = said[0]["packages"]
+    gui = any(d["name"] in _RUST_GUI and d.get("kind") != "dev" for p in packages for d in p["dependencies"])
+    systems = rust_systems(packages)
+    targets: list[dict] = []
+    names: list[str] = []
+    try:
+        for target, triple in ((LINUX, rust_host()), (WINDOWS, RUST_WINDOWS)):
+            if target not in systems:
+                targets.append(one(target, "unchecked", f"its Cargo.toml says it's only for {systems[0]}"))
+                continue
+            if target == WINDOWS and not shutil.which("x86_64-w64-mingw32-gcc"):
+                targets.append(one(target, "unchecked", "this workbench's image can't build Rust for Windows"))
+                continue
+            rc, said, out = cargo(["build", "--quiet", "--target", triple, "--message-format",
+                                   "json-render-diagnostics"], root, env)
+            if rc != 0:
+                targets.append(rust_unbuilt(target, rc, out))
+                continue
+            built = [m for m in said if m.get("reason") == "compiler-artifact" and m.get("executable")]
+            todo = rust_programs(built, packages, project)
+            if not todo:
+                targets.append(one(target, "unchecked", "it builds, but has no program to start"))
+                continue
+            if len(todo) > MAX_PROGRAMS:
+                targets.append(one(target, "unchecked",
+                                   f"it builds, but has {len(todo)} programs and none is clearly the main one"))
+                continue
+            runs = []
+            for m in todo:
+                exe, name = Path(m["executable"]), m["target"]["name"]
+                # As cargo run does: some libraries find the program's assets with it.
+                bench.env["CARGO_MANIFEST_DIR"] = str(Path(m["manifest_path"]).parent)
+                r = bench.windows(exe, root, gui) if target == WINDOWS else bench.linux([str(exe)], root, gui)
+                if r["status"] == "failed" and (why := _RUST_CANT_START.search(r["output"])):
+                    r = one(target, "unchecked", f"it needs something the workbench doesn't have: {why[0].strip()[:200]}",
+                            r["output"])
+                runs.append((name, r))
+                names += [name] if name not in names else []
+            targets.append(together(target, runs))
+    finally:
+        tidy_rust(cache, [p["name"] for p in packages], root, env)
+    return verdict(", ".join(names) or "the Rust project", targets)
+
+
+def rust_unbuilt(target: str, rc: int | None, out: str) -> dict:
+    """A build that didn't work, as the program's fault or the workbench's."""
+    if rc is None:
+        return one(target, "unchecked", f"building it took longer than {RUST_BUILD_TIMEOUT // 60} minutes (what was "
+                                        "compiled is kept, so sending it again gets further)")
+    if why := _RUST_CANT_BUILD.search(out):
+        return one(target, "unchecked", f"the workbench can't build it: {why[0].strip()[:200]}", out[-TAIL:])
+    # From the first error on: warnings come before it, and what follows is often caused by it.
+    first = re.search(r"^error", out, re.M)
+    return one(target, "failed", "doesn't build", out[first.start():][:TAIL] if first else out[-TAIL:])
+
+
+def tidy_rust(cache: Path, packages: list[str], root: Path, env: dict[str, str]) -> None:
+    """Keep the compiled crates and drop the project's own programs: each check builds it in a
+    new folder, so they would pile up."""
+    if not cache.exists():
+        return
+    cargo(["clean", "--target", rust_host(), "--target", RUST_WINDOWS,
+           *(a for p in packages for a in ("-p", p))], root, env)
+    size = sum(p.lstat().st_size for p in cache.rglob("*") if p.is_file())
+    if size > RUST_CACHE_MAX:
+        shutil.rmtree(cache, ignore_errors=True)
+
+
 def python_entry(root: Path, project: str = "") -> tuple[Path | None, str]:
     """The program to start in a Python project, or why there's no clear one."""
     tops = [p for p in sorted(root.glob("*.py"))
@@ -622,9 +786,10 @@ def check_folder(root: Path, bench: Bench, scratch: Path, project: str = "") -> 
         found.append(check_go(mods[0].parent, bench, scratch))
     elif gos and any(re.search(r"^package main\b", text(p), re.M) for p in gos):
         found.append(check_go(gos[0].parent, bench, scratch))
-    elif tree(root, "Cargo.toml"):
-        found.append(verdict("the Rust project", [one(LINUX, "unchecked", "Rust projects aren't started yet")]))
-    elif pys and not built:
+    crates = tree(root, "Cargo.toml")
+    if crates:
+        found.append(check_rust(crates[0].parent, bench, project))
+    if pys and not built and not found:
         top = pys[0].parent
         entry, why = python_entry(top, project)
         found.append(check_python(entry, top, bench) if entry
@@ -640,6 +805,18 @@ def project_of(file: Path, workspace: Path) -> Path:
         if d == workspace:
             break
     return file.parent
+
+
+def crate_of(file: Path, workspace: Path) -> Path | None:
+    """The Rust project a file is in: the furthest folder up with a Cargo.toml, since a crate of
+    a Cargo workspace doesn't build without the rest of it. None: it isn't in one."""
+    found = None
+    for d in (file.parent, *file.parent.parents):
+        if (d / "Cargo.toml").exists():
+            found = d
+        if d == workspace:
+            break
+    return found
 
 
 def copy_tree(src: Path, dest: Path) -> str:
@@ -676,6 +853,13 @@ def _check(path: Path, workspace: Path, scratch: Path, bench: Bench) -> dict:
             return verdict(path.name, [one(LINUX, "unchecked", why)])
         run = lambda: check_go(copy, bench, scratch)  # noqa: E731
         what = "go"
+    elif low.endswith(".rs"):
+        if not (crate := crate_of(path, workspace)):
+            return none
+        if why := copy_tree(crate, copy):
+            return verdict(path.name, [one(LINUX, "unchecked", why)])
+        run = lambda: check_rust(copy, bench, crate.name)  # noqa: E731
+        what = "rust"
     elif low.endswith(".py"):
         alone = len(list(path.parent.glob("*.py"))) == 1
         if low.startswith("test_") or not (alone or _MAIN_GUARD.search(text(path))):

@@ -45,8 +45,8 @@ log = logging.getLogger("agent_hq.deliveries")
 
 LAUNCH_MODES = ("off", "flag", "block")
 MAX_REFUSALS = 3
-LAUNCH_TIMEOUT = 900        # two builds, Wine's first setup and the runs
-PROGRAM_EXT = (".py", ".go")  # source the launch check starts
+LAUNCH_TIMEOUT = 1800       # two builds (Rust's may take 10 minutes each), Wine's first setup and the runs
+PROGRAM_EXT = (".py", ".go", ".rs")  # source the launch check starts
 # A zip of these with pictures beside them is a project that needs its pictures.
 CODE_EXT = {".html", ".htm", ".css", ".js", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".c", ".cpp", ".h",
             ".cs", ".java", ".kt", ".rb", ".php", ".lua", ".swift", ".dart", ".sh", ".ps1"}

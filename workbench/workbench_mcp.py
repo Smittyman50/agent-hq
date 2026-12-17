@@ -87,6 +87,11 @@ mcp = FastMCP("workbench", instructions=(
     "crates and modules and the build caches are shared by every chat, so they download once. "
     "A first build that compiles many crates can take minutes: pass run_shell a longer "
     "timeout (600) for it. "
+    "Rust also builds for Windows here: cargo build --target x86_64-pc-windows-gnu makes the "
+    ".exe. When the launch check is on, a Rust program you send is built and started on both "
+    "Linux and Windows (under Wine), so write it to work on both. Only when the user wants it "
+    "for one system, say so in its Cargo.toml: [package.metadata.launch-check] with "
+    "systems = [\"linux\"] or [\"windows\"]. "
     "There is no internet access unless the user has turned it on; PyPI, crates.io and the "
     "Go module proxy work for installs."))
 

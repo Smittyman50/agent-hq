@@ -336,6 +336,127 @@ async def test_a_python_project_with_helpers_starts_its_namesake(check, tmp_path
     assert r["status"] == "passed" and r["program"] == "tetris.py"
 
 
+@pytest.fixture
+def fake_cargo(lc, fake_go, monkeypatch):
+    """Cargo stood in for, on fake_go's virtual screen and Wine. project: what its Cargo.toml
+    says; builds: how the build for a system goes, when not well."""
+    started, results = fake_go
+    project = {"name": "game", "dependencies": [], "metadata": None, "default_run": None, "bins": ["game"]}
+    builds: dict[str, tuple[int | None, str]] = {}
+
+    def cargo(args, root, env):
+        if args[0] == "metadata":
+            return 0, [{"packages": [{k: v for k, v in project.items() if k != "bins"}]}], ""
+        if args[0] == "clean":
+            return 0, [], ""
+        windows = args[args.index("--target") + 1] == lc.RUST_WINDOWS
+        if bad := builds.get("Windows" if windows else "Linux"):
+            return bad[0], [], bad[1]
+        said = [{"reason": "compiler-artifact", "target": {"name": "somelib"}, "executable": None}]
+        for b in project["bins"]:
+            exe = root.parent / (b + (".exe" if windows else ""))
+            exe.write_text(b)
+            said.append({"reason": "compiler-artifact", "target": {"name": b}, "executable": str(exe),
+                         "manifest_path": str(root / "Cargo.toml")})
+        return 0, said, ""
+
+    monkeypatch.setattr(lc, "cargo", cargo)
+    return project, builds, started, results
+
+
+CRATE = {"g/Cargo.toml": "[package]\nname = 'game'\n", "g/src/main.rs": "fn main() {}\n"}
+
+
+async def test_rust_is_started_on_linux_and_windows(check, fake_cargo, tmp_path):
+    """Regression (2026-12-17): a game in Rust was sent "Not launch checked"."""
+    project, _, started, results = fake_cargo
+    r = await check({"g.zip": zipped(tmp_path, CRATE)}, "g.zip")
+    assert r["status"] == "passed" and r["program"] == "game"
+    assert started == [("game", "linux"), ("game", "wine")]
+    started.clear()
+    project["dependencies"] = [{"name": "macroquad", "kind": None}]
+    r = await check(CRATE, "g/src/main.rs")  # sent as a source file: its project is checked
+    assert started == [("game", "linux+display"), ("game", "wine+display")] and r["status"] == "passed"
+
+
+async def test_rust_that_only_works_on_linux_fails(check, lc, fake_cargo):
+    _, builds, _, _ = fake_cargo
+    builds["Windows"] = (101, "warning: unused\n\nerror[E0433]: cannot find `unix` in `os`\n")
+    r = await check(CRATE, "g/src/main.rs")
+    linux, windows = r["targets"]
+    assert r["status"] == "failed" and linux["status"] == "passed"
+    assert windows["detail"] == "doesn't build" and windows["output"].startswith("error[E0433]")
+
+
+async def test_rust_meant_for_one_system_says_so(check, fake_cargo):
+    project, _, started, _ = fake_cargo
+    project["metadata"] = {"launch-check": {"systems": ["linux"]}}
+    r = await check(CRATE, "g/src/main.rs")
+    assert r["status"] == "unchecked" and [n for _, n in started] == ["linux"]  # never hidden
+    assert r["targets"][1] == {"target": "Windows", "status": "unchecked", "output": "",
+                               "detail": "its Cargo.toml says it's only for Linux"}
+
+
+@pytest.mark.parametrize("rc,said,status", [
+    (101, "  The system library `foo` required by crate `foo-sys` was not found.", "unchecked"),
+    (101, "error: failed to download `rand v0.9.0`", "unchecked"),
+    (101, "error: package `x v1` cannot be built because it requires rustc 1.999 or newer", "unchecked"),
+    (None, "", "unchecked"),  # took too long
+    (101, "error: no matching package named `nope` found", "failed"),
+    (101, "error: failed to load source for dependency `engine`\n  Unable to update /work/engine", "failed"),
+])
+def test_what_the_workbench_lacks_is_not_the_programs_fault(lc, rc, said, status):
+    assert lc.rust_unbuilt("Linux", rc, said)["status"] == status
+
+
+async def test_rust_that_needs_a_device_is_unchecked(check, fake_cargo):
+    results = fake_cargo[3]
+    results["game"] = (101, b"called `Result::unwrap()` on an `Err` value: NoDevice")
+    r = await check(CRATE, "g/src/main.rs")
+    assert r["status"] == "unchecked" and "NoDevice" in r["targets"][0]["detail"]
+    results["game"] = (101, b"panicked: index out of bounds")
+    r = await check({**CRATE, "g/src/main.rs": "fn main() { }\n"}, "g/src/main.rs")
+    assert r["status"] == "failed"
+
+
+async def test_which_rust_program_is_started(check, fake_cargo):
+    project, _, started, _ = fake_cargo
+    project["bins"] = ["game", "make_levels"]
+    await check(CRATE, "g/src/main.rs")
+    assert {n for n, _ in started} == {"game"}
+    started.clear()
+    project["default_run"] = "make_levels"
+    await check({**CRATE, "g/src/main.rs": "// two\n"}, "g/src/main.rs")
+    assert {n for n, _ in started} == {"make_levels"}
+    project["bins"] = []
+    r = await check({**CRATE, "g/src/main.rs": "// three\n"}, "g/src/main.rs")
+    assert r["status"] == "unchecked" and "no program to start" in r["targets"][0]["detail"]
+
+
+def test_a_crate_is_checked_with_its_workspace(lc, tmp_path):
+    main = tmp_path / "g" / "crates" / "app" / "src" / "main.rs"
+    main.parent.mkdir(parents=True)
+    main.touch()
+    assert lc.crate_of(main, tmp_path) is None
+    (tmp_path / "g" / "crates" / "app" / "Cargo.toml").touch()
+    (tmp_path / "g" / "Cargo.toml").touch()
+    assert lc.crate_of(main, tmp_path) == tmp_path / "g"
+
+
+async def test_a_loose_rust_file_is_not_a_program(check):
+    assert (await check({"notes/a.rs": "fn f() {}"}, "notes/a.rs"))["status"] == "none"
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="Rust isn't installed (it is in the workbench image)")
+async def test_a_real_rust_build(check, tmp_path):
+    toml = "[package]\nname = 'g'\nversion = '0.1.0'\nedition = '2021'\n"
+    r = await check({"g/Cargo.toml": toml, "g/src/main.rs": "fn main() { println!(\"hi\"); }\n"}, "g/src/main.rs")
+    assert r["targets"][0] == {"target": "Linux", "status": "passed", "detail": "ran and finished", "output": ""}
+    assert not [p for p in (tmp_path / "cache" / "launch-rust").rglob("g") if p.is_file()]  # tidied up
+    r = await check({"g/src/main.rs": "fn main() { nope(); }\n"}, "g/src/main.rs")
+    assert r["status"] == "failed" and "nope" in r["targets"][0]["output"]
+
+
 @pytest.mark.skipif(shutil.which("go") is None, reason="Go isn't installed (it is in the workbench image)")
 async def test_a_real_go_build(check):
     good = {"g/go.mod": "module g\n\ngo 1.21\n", "g/main.go": "package main\nfunc main() { select {} }\n"}

@@ -22,15 +22,21 @@ FROM python:3.13-slim
 # xdotool to press keys there (launch_check.py does, to see whether a program reacts).
 # Wine (amd64 only) starts Windows programs for the launch check (launch_check.py), about
 # 650 MB. Without it, programs for Windows are sent marked as not checked there.
-# build-essential also gives Rust its linker (cc) and Go its C compiler for cgo.
+# build-essential also gives Rust its linker (cc) and Go its C compiler for cgo. MinGW
+# (amd64 only, about 570 MB with Rust's Windows target) links Rust programs for Windows.
+# pkg-config and the ALSA and udev headers are what Rust's sound and gamepad crates build
+# against on Linux, and the X11 and EGL libraries what its window crates (winit and those on
+# top of it) load when they start.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential git curl jq ca-certificates nodejs \
       libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgdk-pixbuf-2.0-0 \
       shared-mime-info fontconfig fonts-dejavu-core fonts-liberation \
       librsvg2-bin poppler-utils chromium-headless-shell \
       zip unzip file procps libtk8.6 xvfb xauth xdotool \
+      pkg-config libasound2-dev libudev-dev \
+      libxcursor1 libxrandr2 libxinerama1 libxkbcommon-x11-0 libegl1 \
  && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
-      apt-get install -y --no-install-recommends wine wine64; fi \
+      apt-get install -y --no-install-recommends wine wine64 gcc-mingw-w64-x86-64-win32; fi \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "fastmcp>=2" \
  && pip download --no-cache-dir -d /opt/workbench/wheels pytest \
@@ -52,11 +58,14 @@ RUN arch="$(dpkg --print-architecture)" \
 # Rust: the stable toolchain through rustup (minimal profile, plus rustfmt and clippy).
 # The toolchain stays in the image (/usr/local/rustup, /usr/local/cargo/bin), read-only at
 # run time; downloaded crates and build caches go under /work (workbench_mcp.py sets
-# CARGO_HOME, GOPATH, GOMODCACHE and GOCACHE there).
+# CARGO_HOME, GOPATH, GOMODCACHE and GOCACHE there). On amd64 it can also build for Windows
+# (--target x86_64-pc-windows-gnu), which the launch check does.
 ENV RUSTUP_HOME=/usr/local/rustup
 RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
  && CARGO_HOME=/usr/local/cargo sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
       --default-toolchain stable --component rustfmt,clippy \
+ && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+      CARGO_HOME=/usr/local/cargo /usr/local/cargo/bin/rustup target add x86_64-pc-windows-gnu; fi \
  && rm /tmp/rustup-init.sh \
  && chmod -R a+rX /usr/local/rustup /usr/local/cargo \
  && /usr/local/cargo/bin/rustc --version && /usr/local/cargo/bin/cargo --version
