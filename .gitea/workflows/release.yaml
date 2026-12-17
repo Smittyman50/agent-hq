@@ -1,0 +1,43 @@
+# Publishes the release page when you push a version tag: on this Gitea and, if you set it up,
+# on GitHub, with that version's section of CHANGELOG.md as the notes.
+# See docs/auto-deploy.md, "Release pages".
+#
+# Uses the same runner and AHQ_DEPLOY_DIR variable as deploy.yaml and does nothing without
+# them. It only reads from the checkout there (git fetch, git show): nothing is deployed.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:   # Actions -> Release -> Run workflow: publishes or updates one tag's pages
+    inputs:
+      tag:
+        description: The release tag, for example v1.0.0
+        required: true
+
+jobs:
+  release:
+    if: ${{ vars.AHQ_DEPLOY_DIR != '' }}
+    runs-on: agent-hq-deploy
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release pages
+        env:
+          AHQ_DEPLOY_DIR: ${{ vars.AHQ_DEPLOY_DIR }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          GITEA_URL: ${{ github.server_url }}
+          GITEA_REPO: ${{ github.repository }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}            # made by Gitea for this job
+          GITHUB_REPO: ${{ vars.RELEASE_GITHUB_REPO }}       # owner/name; empty = Gitea only
+          GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+        # Runs the script as it is in the commit this workflow came from, like deploy.yaml.
+        run: |
+          set -euo pipefail
+          git -C "$AHQ_DEPLOY_DIR" fetch --quiet origin main
+          git -C "$AHQ_DEPLOY_DIR" fetch --quiet origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          script="$(mktemp)"
+          trap 'rm -f "$script"' EXIT
+          git -C "$AHQ_DEPLOY_DIR" show "$GITHUB_SHA:deploy/release/publish_release.py" > "$script"
+          python3 "$script" --repo-dir "$AHQ_DEPLOY_DIR"

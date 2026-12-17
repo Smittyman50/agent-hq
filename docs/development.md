@@ -107,7 +107,9 @@ To make a release:
    git tag -a v1.1.0 -m "Agent HQ 1.1.0"
    git push origin v1.1.0
    ```
-6. Create a release from the tag wherever the repository is published, with that version's changelog section as its notes. Mirroring a repository copies its tags, not its release pages.
+6. Check the release pages. With [release pages](auto-deploy.md#release-pages) set up, pushing the tag publishes them, on Gitea and on GitHub, with that version's changelog section as the notes. Without it, create them by hand: mirroring a repository copies its tags, not its release pages.
+
+In the changelog, link to files in the repository with relative links, such as `[Upgrading](docs/deployment.md#upgrading)`. Each release page turns them into links to that file, at that version, on its own platform.
 
 For an urgent fix while `main` isn't ready to release, branch from the tag, commit the fix there, release it from the branch, and bring the fix back to `main`.
 
@@ -194,5 +196,7 @@ workbench/           an agent's workbench: Python venv, files, shell, saved scri
 deploy/searxng/      a private SearXNG for the web reader's search (JSON on, limiter off)
 deploy/autodeploy/   deploy.sh (pull, build, back up, restart, health check), the runner's config and
                      systemd unit; .gitea/workflows/deploy.yaml runs it on push (docs/auto-deploy.md)
+deploy/release/      publish_release.py: release pages on Gitea and GitHub from the changelog;
+                     .gitea/workflows/release.yaml runs it when a version tag is pushed
 examples/            example crew (providers, agents, pools, tools, subscriptions) as importable JSON; homelab-crew.json (a worked example)
 ```

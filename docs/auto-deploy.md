@@ -161,6 +161,30 @@ path of the checkout on the server, for example `/home/<user>/agent-hq`.
 **Actions → Deploy → Run workflow** on `main`. The job log shows each step: fetch, build, the
 schema status, any backup, start, health. After that, every push to `main` deploys by itself.
 
+## Release pages
+
+A second workflow, `.gitea/workflows/release.yaml`, publishes a release page when you push a
+version tag such as `v1.1.0`. The notes are that version's section of `CHANGELOG.md`, and their
+links to files go to the platform the page is on. It uses the runner and the `AHQ_DEPLOY_DIR`
+variable from the setup above, needs `python3` on the server, and deploys nothing.
+
+Gitea needs no setup. To publish on GitHub too, when Gitea mirrors the repository there:
+
+1. On GitHub, create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
+   for only that repository, with the repository permission **Contents: Read and write**.
+2. In Gitea, in the repository: **Settings → Actions → Secrets → Add secret**, named
+   `RELEASE_GITHUB_TOKEN`, with the token as its value.
+3. **Settings → Actions → Variables → Add variable**, named `RELEASE_GITHUB_REPO`, with the GitHub
+   repository as its value, for example `your-name/agent-hq`.
+
+The GitHub page waits up to 15 minutes for the mirror to bring the tag over, because GitHub
+would otherwise make a tag of its own on the wrong commit. If the tag, `backend/pyproject.toml`
+and the changelog don't agree on the version, nothing is published, and the job log says why.
+
+**Actions → Release → Run workflow** publishes the pages for a tag you name, or updates them if
+they exist. Use it after fixing a failed run, or for a tag from before you set this up. GitHub
+tokens expire: when that step starts failing, replace the secret and run the workflow again.
+
 ## Settings
 
 `deploy.sh` reads these environment variables. Set them in the workflow step's `env:` (or
