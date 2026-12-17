@@ -523,16 +523,20 @@ function sourcesMd(list: unknown): string {
       @for (f of fs.texts; track f.id) {
         <button type="button" class="to-outputs" (click)="reveal([f], true)" [title]="'View ' + f.name + ' in Outputs'">
           <hq-icon name="file" [size]="14" />
-          <span class="file-name">{{ f.name }}</span>
-          <hq-launch-mark [file]="f" />
+          <span class="to-outputs-text">
+            <span class="file-name">{{ f.name }}</span>
+            <hq-launch-mark [file]="f" />
+          </span>
           <span class="muted">view →</span>
         </button>
       }
       @if (fs.others.length) {
         <button type="button" class="to-outputs" (click)="reveal(fs.others)" [title]="'Find in Outputs: ' + names(fs.others)">
           <hq-icon name="package" [size]="14" />
-          <span class="file-name">{{ fs.others.length === 1 ? fs.others[0].name : fs.others.length + ' files' }}</span>
-          @for (f of fs.others; track f.id) { <hq-launch-mark [file]="f" /> }
+          <span class="to-outputs-text">
+            <span class="file-name">{{ fs.others.length === 1 ? fs.others[0].name : fs.others.length + ' files' }}</span>
+            @for (f of fs.others; track f.id) { <hq-launch-mark [file]="f" /> }
+          </span>
           <span class="muted">in Outputs →</span>
         </button>
       }
