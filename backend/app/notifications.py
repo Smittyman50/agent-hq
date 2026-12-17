@@ -70,12 +70,15 @@ TYPES: dict[str, dict[str, str]] = {
     "agent_alert": {"label": "Agent alerts", "group": "alert"},
     "budget_warning": {"label": "Budget warnings", "group": "alert"},
     "goal_blocked": {"label": "Blocked goals", "group": "info"},
+    "delegation": {"label": "Work handed to another agent (reply to steer it)", "group": "info"},
     "skill_applied": {"label": "Skills applied (auto learning)", "group": "info"},
     "tool_approval_decision": {"label": "Tool approval decisions", "group": "decision"},
     "subagent_decision": {"label": "Sub-agent decisions", "group": "decision"},
 }
 # What a new Telegram or Discord channel gets: everything but the decision echoes.
-DEFAULT_CHAT_TYPES = [t for t, v in TYPES.items() if v["group"] != "decision"]
+# Frequent, so only for a rule that ticks them: a rule with no types ticked means all the others.
+ON_REQUEST = {"delegation"}
+DEFAULT_CHAT_TYPES = [t for t, v in TYPES.items() if v["group"] != "decision" and t not in ON_REQUEST]
 SEVERITIES = ("info", "warning", "critical")
 SEVERITY_ICON = {"info": "ℹ️", "warning": "⚠️", "critical": "🚨"}
 
@@ -250,6 +253,10 @@ def describe(event: dict[str, Any]) -> Notice:
         n.ref_kind, n.ref_id = t, event.get("budget_id", "")
         n.title = f"{SEVERITY_ICON[n.severity]} Budget: {event.get('target')} at {float(event.get('pct') or 0):.0f}%"
         n.body = _cut(event.get("text"), 1500)
+    elif t == "delegation":
+        n.ref_kind, n.ref_id = "job", event.get("job_id", "")
+        n.title = f"{event.get('from') or 'An agent'} handed work to {agent}"
+        n.body = _cut(event.get("task"), 800) + f"\n\nReply to this message to steer {agent} while it works."
     elif t == "skill_applied":
         n.title = f"{agent} added the skill {event.get('skill')} (v{event.get('version')})"
     elif t == "tool_approval_decision":
@@ -274,7 +281,7 @@ def _rank(sev: str) -> int:
 def matches(route: NotificationRoute, notice: Notice, agent_names: dict[str, str]) -> bool:
     if not route.enabled:
         return False
-    if route.types and notice.type not in route.types:
+    if notice.type not in route.types if route.types else notice.type in ON_REQUEST:
         return False
     if route.agent_ids:
         names = {agent_names.get(a) for a in route.agent_ids}
@@ -680,6 +687,11 @@ class Inbox:
             topic = None  # its agent was turned off: the default agent answers there for now
         if cmd == "/agent":
             return self._agent_cmd(ch, sender, arg)
+        now = cmd == "/now"
+        if now:
+            text = arg.strip()
+            if not text:
+                return Reply("Write the message after it: /now use the staging server instead.")
         if cmd == "/topics":
             return Reply(await self._make_topics(ch, sender))
         if cmd == "/new" and topic is not None:
@@ -697,22 +709,22 @@ class Inbox:
         if reply_to:
             _, n = _delivery(channel_id, sender.where, reply_to)
             if n is not None:
-                return await self._reply_to_notice(ch, sender, n, text, message_id)
+                return await self._reply_to_notice(ch, sender, n, text, message_id, now=now)
         if topic is not None:
             tid = topic.get("thread_id") if _thread_live(topic.get("thread_id")) else self.new_topic_chat(ch, topic)
-            await self._post(ch, sender, tid, text, message_id)
+            await self._post(ch, sender, tid, text, message_id, now=now)
             _log_in(channel_id, "chat", sender, _cut(text, 300), thread_id=tid)
             return Reply(ack=True)
         if not ch.default_agent_id or _agent_name(ch.default_agent_id) is None:
             return Reply("Reply to a notice to answer it. To chat with an agent from here, set a "
                          "default agent for this channel in Settings → Notifications.")
         tid = ch.chat_thread_id if _thread_live(ch.chat_thread_id) else self.new_chat(ch)
-        await self._post(ch, sender, tid, text, message_id)
+        await self._post(ch, sender, tid, text, message_id, now=now)
         _log_in(channel_id, "chat", sender, _cut(text, 300), thread_id=tid)
         return Reply(ack=True)
 
     async def _reply_to_notice(self, ch: NotificationChannel, sender: Sender, n: Notice, text: str,
-                               message_id: str) -> Reply:
+                               message_id: str, *, now: bool = False) -> Reply:
         if n.actions and n.status == "open":
             word, note = _word(text)
             if not word:
@@ -723,13 +735,30 @@ class Inbox:
         if not n.thread_id or not _thread_live(n.thread_id):
             return Reply("That conversation is gone. Write without replying to talk to "
                          + (_agent_name(ch.default_agent_id) or "an agent") + ".")
-        await self._post(ch, sender, n.thread_id, text, message_id)
+        if n.ref_kind == "job" and await self._steer(ch, sender, n, text, message_id, now=now):
+            return Reply(ack=True)
+        await self._post(ch, sender, n.thread_id, text, message_id, now=now)
         _log_in(ch.id, "reply", sender, _cut(text, 300), notice_id=n.id, thread_id=n.thread_id)
         return Reply(ack=True)
 
+    async def _steer(self, ch: NotificationChannel, sender: Sender, n: Notice, text: str,
+                     message_id: str, *, now: bool) -> bool:
+        """A reply about work handed to an agent goes to that agent while it works. False:
+        it has finished, so the reply goes to the conversation like any other."""
+        from .runtime import SteerError
+
+        try:
+            await self.rt.steer_job(n.ref_id, text, now=now, channel_id=ch.id, chat_id=sender.where,
+                                    channel_message_id=message_id, via=ch.name)
+        except SteerError:
+            return False
+        await self.linger(n.thread_id, ch.id, sender.where)
+        _log_in(ch.id, "steer", sender, _cut(text, 300), notice_id=n.id, thread_id=n.thread_id)
+        return True
+
     async def _post(self, ch: NotificationChannel, sender: Sender, thread_id: str, text: str,
-                    message_id: str) -> None:
-        await self.rt.enqueue_turn(thread_id, text, steer=True, channel_id=ch.id, chat_id=sender.where,
+                    message_id: str, *, now: bool = False) -> None:
+        await self.rt.enqueue_turn(thread_id, text, steer=True, now=now, channel_id=ch.id, chat_id=sender.where,
                                    channel_message_id=message_id, via=ch.name)
         await self.linger(thread_id, ch.id, sender.where)
 
@@ -825,6 +854,8 @@ HELP = ("Agent HQ\n"
         "• Buttons decide requests. Or reply to a request with approve or deny, and a note after it.\n"
         "• Reply to any other notice or agent message to continue that conversation.\n"
         "• Write without replying to talk to this channel's default agent.\n"
+        "• If an agent is working, your message waits for its next action. /now <message> interrupts it "
+        "instead; as a reply, it interrupts the agent you're replying about.\n"
         "• /new starts a new conversation with it (!new on Discord).\n"
         "• In a group with Topics: /topics makes a topic for every agent, and /agent <name> in "
         "a topic gives it to that agent. Write in an agent's topic to talk to it.")

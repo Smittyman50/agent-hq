@@ -434,7 +434,9 @@ export interface Message {
 
 /** meta.steer of a message you sent while the agent was working (backend app/steering.py). */
 export interface Steer {
-  status: 'waiting' | 'picked_up' | 'stopped'; job_id: string; agent: string;
+  status: 'waiting' | 'picked_up' | 'stopped' | 'passed_on'; job_id?: string; agent: string;
+  /** The delegate it was written to, which finished before reading it: `agent` gets it instead. */
+  passed_from?: string;
   /** The next action it was picked up before; null for a request worked in one go. */
   step?: number | null; where?: string; at?: string;
   /** Send now: it interrupts what the agent is doing (backend app/interrupt.py). */
@@ -739,7 +741,9 @@ export interface Goal {
 export interface GoalAction { id: string; title: string; details: string; status: WorkStatus; label: string;
   result: string; position: number; started_at: string | null; finished_at: string | null;
   after: string[]; waiting_for: string[]; startable: boolean; on_team: boolean; assignee: string | null;
-  assignee_kind: 'agent' | 'sub-agent' | null; }
+  assignee_kind: 'agent' | 'sub-agent' | null;
+  /** The team member's task while it works, for Steer. */
+  job_id: string | null; }
 export interface GoalEvent { id: string; at: string; actor: string; kind: string; text: string; action_id: string | null; }
 export interface GoalDetail extends Goal { actions: GoalAction[]; events: GoalEvent[]; requests_used: number; default_limits: GoalLimits; }
 export interface BoardLane { id: string; name: string; goal_wip: number; wip_used: number; enabled: boolean; }
@@ -1294,6 +1298,10 @@ export class Api {
   /** Send now for a message that's waiting for the agent's next action. */
   sendNow(threadId: string, messageId: string) {
     return this.http.post<{ interrupting: boolean }>(`/api/threads/${threadId}/messages/${messageId}/now`, {});
+  }
+  /** Write to an agent working on a delegated task. */
+  steerJob(jobId: string, content: string, now = false) {
+    return this.http.post<Message>(`/api/jobs/${jobId}/messages`, { content, now });
   }
   uploadAttachments(threadId: string, files: File[]) {
     const form = new FormData();

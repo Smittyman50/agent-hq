@@ -1295,7 +1295,7 @@ class ChannelInbound(SQLModel, table=True):
     id: str = Field(default_factory=_id, primary_key=True)
     channel_id: str = Field(index=True)
     at: datetime = Field(default_factory=_now, index=True)
-    # decision | reply | chat | pairing | refused | ignored
+    # decision | reply | steer | chat | pairing | refused | ignored
     kind: str = Field(index=True)
     sender_id: str = ""
     sender_name: str = ""

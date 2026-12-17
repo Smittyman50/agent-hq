@@ -1240,13 +1240,18 @@ def trim_old_tool_results(messages: list[ModelMessage], window: int | None = Non
     return out
 
 
+class SteerError(ValueError):
+    """Why a message can't go to a task."""
+
+
 def attributed(name: str, result: dict, pronouns: str = "", *, posted: bool = False,
-               notes: str = "") -> dict:
+               notes: str = "", steered: str = "") -> dict:
     """A delegate's result, labelled so the delegator relays it as theirs, not its own.
     `posted`: the delegate already posted it in the huddle under its own name. `notes`:
-    where its scratch-pad notes are (app/scratchpad.py)."""
+    where its scratch-pad notes are (app/scratchpad.py). `steered`: what you told it directly
+    while it worked (steering.told)."""
     refer = f" Refer to {name} as {pronouns.strip()}." if pronouns.strip() else ""
-    extra = {"notes": notes} if notes else {}
+    extra = {**({"notes": notes} if notes else {}), **({"user_said": steered} if steered else {})}
     if posted:
         return {"from": name, **result, **extra, "note": huddles.posted_note(name) + refer}
     return {"from": name, **result, **extra,
@@ -1507,6 +1512,7 @@ class Runtime:
         self.broker = broker
         slots.use(broker.r)  # provider slots are leases in this process's Valkey
         resources.use(broker.r)  # runs wait while Agent HQ recreates a container they use
+        self._notices: set[asyncio.Task] = set()  # being sent alongside the work they're about
         self.graph = None
         if checkpointer is not None:
             g = StateGraph(TurnState)
@@ -1704,7 +1710,8 @@ class Runtime:
                              interrupted=where == "interrupted")
                 await self.update_message(row.message_id, steer={
                     "status": steering.PICKED_UP, "job_id": deps.job_id, "agent": agent.name,
-                    "step": step, "where": where, "at": _now().isoformat()})
+                    "step": step, "where": where, "at": _now().isoformat(),
+                    **({"passed_from": row.meta["passed_from"]} if (row.meta or {}).get("passed_from") else {})})
                 await self.broker.publish(deps.thread_id, "message_picked_up", agent=agent.name,
                                           agent_id=agent.id, job_id=deps.job_id, step=step,
                                           where=where, depth=deps.depth)
@@ -1719,16 +1726,98 @@ class Runtime:
             await self._release_messages(job_id)
 
     async def _release_messages(self, job_id: str) -> None:
-        """A turn ended with messages it never picked up: each becomes a turn of its own."""
+        """A job ended with messages it never picked up: each becomes a turn of its own, or,
+        from a task, goes to the agent leading the conversation."""
         job = load_job(job_id)
-        if job is None or job.kind != JobKind.turn or job.status not in (JobStatus.done, JobStatus.failed):
+        if job is None or job.status not in (JobStatus.done, JobStatus.failed):
+            return
+        if job.kind != JobKind.turn:
+            if job.error == self.STOPPED:
+                await self._drop_messages(job)
+                return
+            for row in steering.settle(job.id, steering.QUEUED):
+                await self._pass_on(job, row)
             return
         for row in steering.settle(job.id, steering.QUEUED):
-            await self.update_message(row.message_id, steer=None)
+            await self.update_message(row.message_id, steer=self._passed(row))
             await self._submit(Job(
                 kind=JobKind.turn, origin_thread_id=row.thread_id, assignee_agent_id=row.agent_id,
                 task=row.text, depth=0, chain=[row.agent_id], pool=load_agent(row.agent_id).pool,
                 meta=dict(row.meta or {})))
+
+    async def _drop_messages(self, job: Job) -> None:
+        """Messages sent before you pressed Stop: not picked up, and said so."""
+        for row in steering.settle(job.id, steering.STOPPED):
+            await self.update_message(row.message_id, steer={
+                "status": steering.STOPPED, "job_id": job.id, "agent": _agent_name(job.assignee_agent_id)})
+
+    @staticmethod
+    def _passed(row) -> dict | None:
+        """How a message shows once it's an ordinary turn: like any other, unless it was meant
+        for a delegate, when it says who got it instead."""
+        was_for = (row.meta or {}).get("passed_from")
+        return {"status": "passed_on", "agent": _agent_name(row.agent_id), "passed_from": was_for} \
+            if was_for else None
+
+    # ------------------------------------------------------------ messages to a delegate
+
+    async def steer_job(self, job_id: str, text: str, *, now: bool = False, **meta: Any) -> Message:
+        """Write to an agent working on a delegated task (a sub-agent's and a goal team's
+        included). It's picked up like a message to the agent you're talking to: at its next
+        action, or right away with `now`. Raises SteerError when the task is over.
+
+        Shown in the conversation as an event, not as something you said in it: an agent
+        waiting for your answer there (ask_huddle, a goal's question) mustn't take it for one."""
+        job = load_job(job_id)
+        if job is None or job.kind != JobKind.task:
+            raise SteerError("no such task")
+        who = load_agent(job.assignee_agent_id)
+        if job.status not in (JobStatus.queued, JobStatus.running) or await self._stop_pending(job.id):
+            raise SteerError(f"{who.name} has already finished this task")
+        text = text.strip()
+        asker = _agent_name(job.requester_agent_id) if job.requester_agent_id else "whoever gave you this task"
+        msg = await self.save_message(
+            job.origin_thread_id, Role.event, text, agent_id=who.id, kind="to_delegate", to=who.name,
+            job_id=job.id, depth=job.depth,
+            steer={"status": steering.WAITING, "job_id": job.id, "agent": who.name, "now": now})
+        steering.add(job, message_id=msg.id, now=now, meta={**meta, "message_id": msg.id, "said": text},
+                     text=f"{text}\n(The user wrote this to you directly, about the task {asker} gave you. "
+                          f"Say in your result what you did about it, so {asker} knows.)")
+        if now:
+            await self.broker.request_interrupt(job.id)
+        await self._release_messages(job.id)  # if it ended just now
+        return msg
+
+    @staticmethod
+    def _asked_of(job: Job) -> str:
+        """What a task is, in short: a goal team member's is its action, not its whole briefing."""
+        with db.session() as s:
+            a = s.get(workitems.WorkItem, (job.meta or {}).get("goal_action") or "")
+        return (a.title + (f"\n{a.objective}" if a.objective else "")) if a else job.task
+
+    async def _pass_on(self, job: Job, row) -> None:
+        """A delegate finished before it read your message: the agent leading the
+        conversation gets it, in the turn it's on or in one of its own."""
+        who, lead = _agent_name(job.assignee_agent_id), load_agent((job.chain or [job.requester_agent_id])[0])
+        said = str((row.meta or {}).get("said") or row.text)
+        text = (f"[The user wrote this to {who} about a task {who} was working on, but {who} had finished "
+                f"before reading it. The task: {_brief(self._asked_of(job), 600)}\n"
+                f"It's for you now: answer it, or give {who} what's still to do.]\n{said}")
+        meta = {**{k: v for k, v in (row.meta or {}).items() if k != "said"}, "passed_from": who}
+        meta["root"] = meta["message_id"]
+        running = steering.running_turn(job.origin_thread_id, lead.id)
+        if running is not None and not await self._stop_pending(running.id):
+            await self.update_message(row.message_id, steer={
+                "status": steering.WAITING, "job_id": running.id, "agent": lead.name, "passed_from": who,
+                "now": False})
+            steering.add(running, message_id=row.message_id, text=text, meta=meta)
+            await self._release_messages(running.id)  # if it ended just now
+            return
+        await self.update_message(row.message_id, steer={
+            "status": "passed_on", "agent": lead.name, "passed_from": who})
+        await self._submit(Job(kind=JobKind.turn, origin_thread_id=job.origin_thread_id,
+                               assignee_agent_id=lead.id, task=text, depth=0, chain=[lead.id],
+                               pool=lead.pool, meta=meta))
 
     async def member_joined(self, thread: Thread, agent_id: str) -> None:
         """Note in the transcript that an agent joined, and tell the sidebar."""
@@ -1949,9 +2038,7 @@ class Runtime:
         await self._pad_done(job.id)
         skills.finish_job(job.id, "stopped")
         learning.job_finished(job.id, "stopped")  # not a failure worth reflecting on
-        for row in steering.settle(job.id, steering.STOPPED):  # sent before you pressed Stop
-            await self.update_message(row.message_id, steer={
-                "status": steering.STOPPED, "job_id": job.id, "agent": _agent_name(job.assignee_agent_id)})
+        await self._drop_messages(job)
         await self.broker.publish(job.origin_thread_id, "job_stopped", job_id=job.id,
                                   kind=job.kind, agent_id=job.assignee_agent_id)
         if job.kind != JobKind.task:
@@ -2019,18 +2106,27 @@ class Runtime:
                           + prompt)
             if heard:
                 prompt = heard + "\n\n" + prompt
+        async with self._interruptible(deps):
+            try:
+                reply, messages = await self.run_with_plan(agent, prompt, deps, history=history, job=job)
+            finally:
+                save_trace(deps.job_id, deps.trace)
+        return {"reply": reply,
+                "history": ModelMessagesTypeAdapter.dump_python(messages, mode="json")}
+
+    @contextlib.asynccontextmanager
+    async def _interruptible(self, deps: RunDeps):
+        """While a job's agent works: Send now can interrupt it, and work it was waiting for
+        when that happened reports back once it's done (unless it was stopped)."""
         watching = asyncio.create_task(deps.watcher.watch()) if deps.watcher else None
         try:
-            reply, messages = await self.run_with_plan(agent, prompt, deps, history=history, job=job)
+            yield
         finally:
             if watching is not None:
                 watching.cancel()
-            save_trace(deps.job_id, deps.trace)
             me = asyncio.current_task()
-            if deps.left_working and not (me and me.cancelling()):  # not when stopped
+            if deps.left_working and not (me and me.cancelling()):
                 await self._report_left(deps.left_working)
-        return {"reply": reply,
-                "history": ModelMessagesTypeAdapter.dump_python(messages, mode="json")}
 
     async def _run_turn(self, job: Job) -> None:
         if self.graph is None:
@@ -2172,7 +2268,8 @@ class Runtime:
         deps = RunDeps(thread_id=job.origin_thread_id, agent_id=assignee.id, depth=job.depth,
                        chain=list(job.chain), job_id=job.id,
                        attachment_ids=list((job.meta or {}).get("attachments") or []),
-                       cautious=bool((job.meta or {}).get("cautious")))
+                       cautious=bool((job.meta or {}).get("cautious")),
+                       watcher=interrupt.Watcher(self.broker, job.id))
         await self.broker.publish(job.origin_thread_id, "delegation_started", job_id=job.id,
                                   from_agent=requester.name if requester else None,
                                   to_agent=assignee.name, task=job.task,
@@ -2188,11 +2285,16 @@ class Runtime:
             await self._finish_task(job, result)
             return
         try:
-            try:
-                prompt = job.task + await self._earlier_pads(job, assignee)
-                result, _ = await self.run_with_plan(assignee, prompt, deps, as_worker=True, job=job)
-            finally:
-                save_trace(job.id, deps.trace)
+            if job.attempts <= 1:  # sent alongside: a slow chat app mustn't hold up the work
+                notice = asyncio.create_task(self._notice_delegation(job, requester, assignee))
+                self._notices.add(notice)
+                notice.add_done_callback(self._notices.discard)
+            async with self._interruptible(deps):
+                try:
+                    prompt = job.task + await self._earlier_pads(job, assignee)
+                    result, _ = await self.run_with_plan(assignee, prompt, deps, as_worker=True, job=job)
+                finally:
+                    save_trace(job.id, deps.trace)
             result = as_work_result(result)
             made = att.made_by_job(job.id)
             if made:  # so the delegator knows the files exist and can use them
@@ -2215,7 +2317,8 @@ class Runtime:
             # since the job already shows as finished and the goal runner must not see a
             # finished team job whose action is still being worked.
             workitems.team_result(job, result.status, result.summary,
-                                  "\n\n".join(x for x in (result.details.strip(),
+                                  "\n\n".join(x for x in (steering.told(job.id, _agent_name(job.assignee_agent_id)),
+                                                            result.details.strip(),
                                                             sources_text(result)) if x))
         skills.finish_job(job.id, result.status)
         learning.job_finished(job.id, result.status)
@@ -2256,6 +2359,14 @@ class Runtime:
         # Goal team results don't: the board is where the goal's agent reads them.
         if load_job(job.id).background and not team:
             await self._report_background(job, assignee, result)
+
+    async def _notice_delegation(self, job: Job, requester: AgentDef | None, assignee: AgentDef) -> None:
+        """A notice you can reply to, for channels that asked for these (off by default)."""
+        await subagents.notify({
+            "type": "delegation", "agent": assignee.name, "from": requester.name if requester else "",
+            "task": self._asked_of(job), "job_id": job.id,
+            "thread_id": job.origin_thread_id,
+            "link": notifications.link(f"/chat/{job.origin_thread_id}")})
 
     async def _report_background(self, job: Job, assignee: AgentDef, result: WorkResult) -> None:
         """Wake the agent you're talking to with a background task's result, unless it has it
@@ -2337,20 +2448,22 @@ class Runtime:
 
     @staticmethod
     def _report_prompt(job: Job, assignee: AgentDef, result: WorkResult) -> str:
+        told = steering.told(job.id, assignee.name)
+        told = f"{told}\n\n" if told else ""
         if (job.meta or {}).get("huddle"):
             return (f"[Background job {job.id} finished]\n"
                     f"{assignee.name} was asked: {job.task}\n"
                     f"Result: {result.model_dump_json()}\n\n"
                     + (f"({assignee.name}'s pronouns: {assignee.pronouns.strip()})\n"
                        if assignee.pronouns.strip() else "")
-                    + huddles.posted_note(assignee.name)
+                    + told + huddles.posted_note(assignee.name)
                     + " Do not start new work unless the result requires it.")
         return (f"[Background job {job.id} finished]\n"
                 f"{assignee.name} was asked: {job.task}\n"
                 f"Result: {result.model_dump_json()}\n\n"
                 + (f"({assignee.name}'s pronouns: {assignee.pronouns.strip()})\n"
                    if assignee.pronouns.strip() else "")
-                + f"Report this outcome to the user now as {assignee.name}'s work: say you had "
+                + told + f"Report this outcome to the user now as {assignee.name}'s work: say you had "
                 f"asked {assignee.name} and what they reported, in your own words. Do not start "
                 "new work unless the result requires it.")
 
@@ -2621,6 +2734,7 @@ class Runtime:
             caps = agent.subagent_limits or {}
             run_kw["usage_limits"] = UsageLimits(request_limit=int(caps.get("max_requests") or 25))
             minutes = float(caps.get("max_minutes") or 10)
+        cap = minutes or 0.0  # as it was set: what's left of it shrinks with each interruption
 
         progress: list = []  # what the main model did before it failed, for the fallback
         in_flight: list[int | None] = [None]  # tokens the failed request had written, if known
@@ -2639,12 +2753,18 @@ class Runtime:
             """One run on the main or fallback model. Cut off by Send now, it carries on, on
             the same model, with your message added; a next action, and the reply written from
             them, leave that to the plan."""
+            nonlocal minutes
+            began, deadline = asyncio.get_running_loop().time(), minutes or 0.0
             while True:
                 try:
                     return await attempt_once(on_fallback, text, resume, think, limits)
                 except interrupt.Interrupted as cut:
                     if step or cut_to_plan:
                         raise
+                    if minutes:  # a sub-agent's limits are for the whole task, interrupted or not
+                        minutes = max(1.0, deadline - (asyncio.get_running_loop().time() - began) / 60)
+                        used = sum(1 for m in cut.messages if isinstance(m, ModelResponse))
+                        limits = UsageLimits(request_limit=max(3, run_kw["usage_limits"].request_limit - used))
                     got = await self._take_messages(agent, deps, where="interrupted")
                     deps.heard.extend(got)
                     text, resume = None, self._carry_on(agent, deps, cut.messages, got)
@@ -2695,7 +2815,7 @@ class Runtime:
                         result = await (asyncio.wait_for(coro, minutes * 60) if minutes else coro)
                     except asyncio.TimeoutError:
                         progress[:] = captured
-                        raise RuntimeError(f"stopped at its {minutes:g}-minute limit") from None
+                        raise RuntimeError(f"stopped at its {cap:g}-minute limit") from None
                     except Exception:
                         progress[:] = captured
                         clock = getattr(pa_agent, "ahq_request_clock", None)
@@ -4362,11 +4482,13 @@ class Runtime:
                 raise
             if result is not None:
                 return attributed(target.name, result, target.pronouns, posted=in_huddle,
+                                  steered=steering.told(job.id, target.name),
                                   notes=await rt._pad_pointer(job.id, target.name))
             # Taking too long: convert to a background job so the result still gets reported.
             job = update_job(job.id, background=True)
             if job.status in (JobStatus.done, JobStatus.failed) and job.result:
                 return attributed(target.name, job.result, target.pronouns, posted=in_huddle,
+                                  steered=steering.told(job.id, target.name),
                                   notes=await rt._pad_pointer(job.id, target.name))
             return {"status": "queued", "job_id": job.id,
                     "summary": f"{target.name} is still working after "
@@ -4392,13 +4514,16 @@ class Runtime:
         if run is None:
             return  # stopped for good
         ctx.deps.left_working.add(job.id)
+        # An agent working a task isn't woken again: what comes in later goes to the conversation.
+        later = ("Do neither, and you'll be woken with its result after your reply." if not ctx.deps.depth else
+                 "Do neither, and its result goes to the agent leading the conversation, not to you: "
+                 "your own task ends when you return your result, so wait for it if your result depends on it.")
         if ctx.tool_call_id:
             run.left[ctx.tool_call_id] = (
                 f"{name} is still working on this in the background (job {job.id}); only your wait "
                 f"was interrupted. If you still need it, call wait_for_job(\"{job.id}\") when you're "
                 f"ready for the result. If the user's message makes it pointless, or it needs doing "
-                f"differently, call stop_job(\"{job.id}\") and delegate again. Do neither, and "
-                "you'll be woken with its result after your reply.")
+                f"differently, call stop_job(\"{job.id}\") and delegate again. {later}")
 
     def _jobs_toolset(self) -> FunctionToolset:
         """Work an agent handed out and isn't waiting for (any more)."""
@@ -4441,7 +4566,8 @@ class Runtime:
                 result = {**result, "note": "You're also being woken with this result separately: "
                                             "don't report it to the user twice."}
             return attributed(who.name, result, who.pronouns,
-                              notes=await rt._pad_pointer(job.id, who.name))
+                              notes=await rt._pad_pointer(job.id, who.name),
+                              steered=steering.told(job.id, who.name))
 
         async def stop_job(ctx: RunContext[RunDeps], job_id: str) -> dict:
             """Stop work you handed out that isn't needed any more, and whatever was handed on

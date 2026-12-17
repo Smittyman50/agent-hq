@@ -844,3 +844,11 @@ a.file { text-decoration: none; }
 .steer-note .linklike { background: none; border: 0; padding: 0; font: inherit; font-style: normal; color: var(--accent); cursor: pointer; }
 .steer-note .linklike:hover { text-decoration: underline; }
 .composer .send-now { white-space: nowrap; }
+.crumb-msg.steer .body { background: #1f3a52; }
+.crumb-msg.steer .steer-note { text-align: left; }
+.steer-box { display: flex; gap: 6px; margin-top: 4px; }
+.steer-box input { flex: 1; min-width: 160px; font-size: 13px; padding: 5px 9px; }
+.steer-box .mini { white-space: nowrap; }
+.steer-result { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.steer-result.err { color: var(--bad); }
+.msg.agent .steer-note { text-align: left; }

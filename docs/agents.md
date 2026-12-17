@@ -74,7 +74,7 @@ Under your message the chat says what became of it: *Waiting for Duke's next act
 
 Waiting messages are rows in the database (`steeringmessage`), so they survive a worker restart, and a turn that starts again after a crash is given the messages it had already taken. If a turn ends without dealing with one, it gets a turn of its own, at the latest on the next `AHQ_RECONCILE_INTERVAL` pass. In Phoenix each is an event of its own in the turn's trace, `message from you picked up by <agent>`, with the message, where it was picked up and how long it waited.
 
-This is for the agent you're talking to. Work it has delegated carries on until it reports back; you can't write to a delegate directly.
+This is for the agent you're talking to. Work it has delegated carries on until it reports back, unless you [steer the delegate](#steering-a-delegate-a-sub-agent-or-a-goal-team) as well.
 
 ### Send now: interrupting what it's doing
 
@@ -92,6 +92,24 @@ The message says *Interrupted step 2* once it's been read, and its event in Phoe
 **API:** `now: true` with `POST /api/threads/{id}/messages`, or `POST /api/threads/{id}/messages/{message_id}/now` for one that's waiting. `meta.steer.now` marks it, and `where` is `interrupted` when it cut something off.
 
 **API:** `POST /api/threads/{id}/messages` returns the running turn's `job_id` when the message went to it. The message's `meta.steer` holds `status` (`waiting`, `picked_up`, `stopped`), `job_id`, `agent`, `step` and `where`, and a `message_picked_up` event is sent on the conversation's WebSocket.
+
+### Steering a delegate, a sub-agent or a goal team
+
+You can write to an agent that's working for another agent too, without going through the one that asked it:
+
+- **In a chat:** open the delegation's card and use the **Steer** box at the bottom. Sub-agents have the same box.
+- **On the Board:** an action a team member is working on has a **Steer** button. In the goal's huddle, it's under the message that handed the action out.
+- **In Telegram or Discord:** reply to the notice about the hand-over. These notices are off until a channel's rule ticks them: see [Notifications](notifications.md).
+
+**Send** waits for that agent's next action and **Send now** interrupts it, exactly as above, and its own next actions are replanned the same way. The agent is told it's you writing, not the agent that gave it the task. A task still in the queue can be steered as well: the message is there when it starts. A sub-agent's limits on minutes and requests cover its whole task, so interrupting it doesn't give it more.
+
+Your message shows in the chat as *to Scarlett* and on the card, with what became of it. It isn't something you said to the conversation, so an agent waiting for your answer there doesn't take it for one.
+
+**The agent that handed out the work is told.** It gets what you wrote along with the result, so it doesn't take the change for a mistake or undo it. In a goal, it's on the action's result, where the lead sees it.
+
+**Too late?** If the agent finishes before it reads your message, the agent leading the conversation gets it instead, with what the task was, and the chat says *Scarlett had already finished. Passed on to Duke*. Once a task is over, its box is gone, and the API answers 409.
+
+**API:** `POST /api/jobs/{job_id}/messages` with `content` and `now`. The message's `meta.kind` is `to_delegate`, with `to` and `job_id`. `meta.steer` can also have the status `passed_on`, and `passed_from` with the agent it was meant for.
 
 ## Scheduled tasks
 

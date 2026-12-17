@@ -483,7 +483,7 @@ def message_prompt(plan: dict, messages: list[dict], batch: list[dict], request:
     earlier = [m for m in plan.get("messages") or [] if m not in messages]
     before = ("\n\nThe user had already added:\n" + "\n\n".join(_clip(m["text"], 1000) for m in earlier)
               if earlier else "")
-    asked = f"\n\nThe user's original message:\n{_clip(request, 3000)}" if request else ""
+    asked = f"\n\n{'The task as it was given' if plan.get('kind') == 'task' else 'The user' + chr(39) + 's original message'}:\n{_clip(request, 3000)}" if request else ""
     return (f"Request: {plan.get('brief')}{asked}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}"
             f"{ran}{before}\n\n"
             "The user's new message:\n" + "\n\n".join(_clip(m["text"], 3000) for m in messages))

@@ -14,6 +14,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from .. import attachments, huddles, nextactions, scratchpad, titles
+from ..runtime import SteerError
 from ..config import settings
 from ..db import get_session
 from ..models import AgentDef, Job, Message, Role, Thread
@@ -228,6 +229,26 @@ async def thread_plans(thread_id: str, request: Request, s: Session = Depends(ge
 
 
 # ------------------------------------------------------------------ scratch pads
+
+
+# ------------------------------------------------------------------ steering a delegate
+
+
+class SteerIn(BaseModel):
+    content: str
+    now: bool = False  # interrupt it, rather than leaving this for its next action
+
+
+@router.post("/api/jobs/{job_id}/messages", response_model=Message, status_code=202)
+async def steer_job(job_id: str, body: SteerIn, request: Request):
+    """Write to an agent working on a delegated task, a sub-agent's or a goal team's action
+    included (app/steering.py). 409 once the task is over."""
+    if not body.content.strip():
+        raise HTTPException(422, "say something")
+    try:
+        return await request.app.state.runtime.steer_job(job_id, body.content, now=body.now)
+    except SteerError as e:
+        raise HTTPException(404 if str(e) == "no such task" else 409, str(e)) from None
 
 
 @router.get("/api/jobs/{job_id}/notes")

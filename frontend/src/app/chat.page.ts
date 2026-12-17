@@ -8,6 +8,7 @@ import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, Me
 import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
+import { SteerBox } from './steer-box';
 import { Markdown } from './markdown';
 import { RequestCard } from './request-card';
 import { ApprovalCard } from './approval-card';
@@ -49,7 +50,7 @@ function sourcesMd(list: unknown): string {
 
 @Component({
   selector: 'hq-chat',
-  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, Markdown, Files, FileView, LaunchMark, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, RouterLink],
+  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, SteerBox, Markdown, Files, FileView, LaunchMark, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, RouterLink],
   template: `
   <div class="chat-layout" [class.with-desktop]="desktopAgent()" [class.with-outputs]="threadId() && (showOutputs() || showPlans())"
        [class.viewing]="threadId() && showOutputs() && viewing().size > 0">
@@ -152,6 +153,12 @@ function sourcesMd(list: unknown): string {
             } @else if (m.meta['kind'] === 'goal') {
               <div class="note-line goal-line"><hq-icon name="goal" [size]="14" /> <span>{{ m.content }}</span>
                 @if (m.meta['goal_id']) { <a routerLink="/board" [queryParams]="{ item: m.meta['goal_id'] }">On the board</a> }</div>
+            } @else if (m.meta['kind'] === 'to_delegate') {
+              <div class="msg user to-delegate" [id]="'msg-' + m.id">
+                <div class="who you">to {{ m.meta['to'] }} <span class="stamp" [title]="stampFull(m.created_at)">{{ stamp(m.created_at) }}</span></div>
+                <div class="body">{{ m.content }}</div>
+                <ng-container *ngTemplateOutlet="steerNote; context: { $implicit: m }" />
+              </div>
             } @else if (exchange(m); as x) {
               <div class="crumb" [id]="'msg-' + m.id" [class.open]="isOpen(m.id)" [style.margin-left.px]="(x.depth - 1) * 28">
                 <button type="button" class="crumb-head" (click)="toggle(m.id)" [attr.aria-expanded]="isOpen(m.id)">
@@ -202,6 +209,14 @@ function sourcesMd(list: unknown): string {
                         } @empty { <div class="crumb-step muted">Waiting for the first step…</div> }
                       </div>
                     }
+                    @for (s of steeredWith(x.jobId); track s.id) {
+                      <div class="crumb-msg steer">
+                        <div class="who">You <span class="muted">→ {{ x.assignee }}</span></div>
+                        <div class="body">{{ s.content }}</div>
+                        <ng-container *ngTemplateOutlet="steerNote; context: { $implicit: s }" />
+                      </div>
+                    }
+                    @if (x.jobId && !x.finished) { <hq-steer-box [jobId]="x.jobId" [agent]="x.subagent ? x.role : x.assignee" /> }
                     @if (x.jobId && padOf(x.jobId); as pad) {
                       @if (pad.notes.length || !x.finished) {
                         <details class="pad" [open]="!x.finished">
@@ -298,16 +313,23 @@ function sourcesMd(list: unknown): string {
                   }
                 }
               }
-              @if (steerText(m); as note) {
-                <div class="steer-note" role="status" [class.waiting]="steerOf(m)?.status === 'waiting'">{{ note }}
-                  @if (canHurry(m)) {
-                    · <button type="button" class="linklike" title="Interrupt what it's doing to read this now"
-                        (click)="hurry(m)">Send now</button>
-                  }</div>
+              @if (handoffOpen(m)) {
+                @if (steering() === m.id) { <hq-steer-box [jobId]="$any(m.meta['job_id'])" [agent]="$any(m.meta['assignee'])" (sent)="steering.set(null)" /> }
+                @else { <div class="steer-note"><button type="button" class="linklike" (click)="steering.set(m.id)">Steer {{ m.meta['assignee'] }}</button></div> }
               }
+              <ng-container *ngTemplateOutlet="steerNote; context: { $implicit: m }" />
             </div>
             }
           }
+          <ng-template #steerNote let-m>
+            @if (steerText(m); as note) {
+              <div class="steer-note" role="status" [class.waiting]="steerOf(m)?.status === 'waiting'">{{ note }}
+                @if (canHurry(m)) {
+                  · <button type="button" class="linklike" title="Interrupt what it's doing to read this now"
+                      (click)="hurry(m)">Send now</button>
+                }</div>
+            }
+          </ng-template>
         </div>
         <div class="resizer" title="Drag to resize the message box (double-click to reset)"
              (pointerdown)="startResize($event)" (dblclick)="setComposerHeight(DEFAULT_COMPOSER)"></div>
@@ -1114,7 +1136,18 @@ export class ChatPage implements OnInit, OnDestroy {
   }
 
   /** Send now is for a message that's still waiting, and only while there's work to interrupt. */
-  canHurry(m: Message) { const s = this.steerOf(m); return this.busy() && s?.status === 'waiting' && !s.now; }
+  canHurry(m: Message) { const s = this.steerOf(m); return (this.busy() || m.meta['kind'] === 'to_delegate') && s?.status === 'waiting' && !s.now; }
+  /** What you wrote to the agent working on a delegated task, for its card. */
+  steeredWith(jobId: string | null) {
+    return jobId ? this.messages().filter(m => m.meta['kind'] === 'to_delegate' && m.meta['job_id'] === jobId) : [];
+  }
+  /** The goal action being handed out whose Steer box is open (message id). */
+  steering = signal<string | null>(null);
+  /** An action handed to a goal team member that hasn't posted what it found yet. */
+  handoffOpen(m: Message) {
+    const job = m.meta['kind'] === 'goal_handoff' && m.meta['job_id'];
+    return !!job && !this.messages().some(x => x.meta['kind'] === 'huddle_finding' && x.meta['job_id'] === job);
+  }
   hurry(m: Message) {
     this.api.sendNow(m.thread_id, m.id).subscribe({ error: e => alert(e.error?.detail ?? 'Could not send it now') });
   }
@@ -1171,6 +1204,9 @@ export class ChatPage implements OnInit, OnDestroy {
   steerText(m: Message): string {
     const s = this.steerOf(m);
     if (!s) return '';
+    const late = s.passed_from ? `${s.passed_from} had already finished. ` : '';
+    if (s.status === 'passed_on') return `${late}Passed on to ${s.agent}`;
+    if (late) return late + (s.status === 'waiting' ? `Waiting for ${s.agent}'s next action` : s.status === 'stopped' ? 'Not picked up: you pressed Stop first' : `Picked up by ${s.agent}`);
     if (s.status === 'waiting' && s.now) return `Interrupting ${s.agent}…`;
     if (s.status === 'waiting') return `Waiting for ${s.agent}'s next action`;
     if (s.status === 'stopped') return `Not picked up: you pressed Stop first`;

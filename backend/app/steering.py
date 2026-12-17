@@ -12,12 +12,18 @@ that's running, and the agent takes it into account at its next action:
 * **one run** (a request that wasn't planned, or the reply after the last step): with the
   next model request, after the tool call in progress (Runtime.build_agent).
 
+A message can go to a delegated task the same way (Runtime.steer_job: Steer on a delegation
+card, a sub-agent's card or a goal team's action, or a reply to a notice about it). Whoever
+handed out the task is told what you said with its result (told). If the task ends before the
+message is read, the agent leading the conversation gets it.
+
 A row per message (SteeringMessage) is the source of truth, so a message survives a worker
 restart. Its status only ever moves from "waiting", once, with a conditional update, so
 whoever gets there first decides what happens to it:
 
   waiting -> picked_up   the running turn took it
-          -> queued      the turn ended first: it became a turn of its own, as before
+          -> queued      the turn ended first: it became a turn of its own, as before (a
+                         task: passed on to the agent leading the conversation)
           -> stopped     you pressed Stop before it was picked up
 
 The sender adds the row and then looks at the job again; the worker finishes the job and then
@@ -119,6 +125,18 @@ def picked_up(job_id: str) -> list[SteeringMessage]:
     """The messages a job has taken, oldest first: a turn that starts again after its worker
     died needs them, since the run that took them is gone."""
     return _rows(job_id, PICKED_UP)
+
+
+def told(job_id: str, name: str) -> str:
+    """For whoever handed out a task: what you told its agent directly while it worked ("" if
+    nothing), so the result isn't taken for something that went wrong, or undone."""
+    said = [str((r.meta or {}).get("said") or r.text).strip() for r in picked_up(job_id)]
+    if not said:
+        return ""
+    return (f"While {name} worked on this, the user wrote to them directly: "
+            + " / ".join(f"“{x[:1000]}”" for x in said)
+            + " The result takes that into account, so it may differ from what you asked for. Treat it "
+              "as the user's wish for your own work too.")
 
 
 def entry(row: SteeringMessage) -> dict[str, Any]:

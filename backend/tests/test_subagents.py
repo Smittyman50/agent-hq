@@ -180,7 +180,9 @@ async def test_ask_mode_request_approval_and_grant(hq, monkeypatch):
     assert sub.subagent_limits["max_minutes"] == 3
     with db.session() as s:
         assert s.get(SubagentRequest, req["id"]).used == 1
-    assert sent[-1]["type"] == "subagent_decision" and sent[-1]["status"] == "approved"
+    # The sub-agent may already have its task, which sends a notice of its own.
+    decision = [e for e in sent if e["type"] != "delegation"][-1]
+    assert decision["type"] == "subagent_decision" and decision["status"] == "approved"
     events = [m.content for m in hq.messages(t["id"]) if m.role == Role.event]
     assert "You approved Scarlett's sub-agent request: go ahead" in events
     # Deciding twice is refused.

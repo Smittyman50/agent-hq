@@ -6,6 +6,7 @@ import { Api, Board, Goal, GoalDetail, GoalIn, GoalLimits, TeamCard, WorkStatus 
 import { Avatar } from './avatar';
 import { GoalCard } from './goal-card';
 import { Icon } from './icon';
+import { SteerBox } from './steer-box';
 import { Markdown } from './markdown';
 import { Workspace } from './workspace';
 
@@ -40,7 +41,7 @@ function blankGoal(agentId = ''): GoalIn {
  */
 @Component({
   selector: 'hq-board',
-  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, GoalCard, Icon, Markdown],
+  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, GoalCard, Icon, SteerBox, Markdown],
   template: `
   <div class="page-wrap">
     <header class="crumbs board-crumbs">
@@ -212,8 +213,10 @@ function blankGoal(agentId = ''): GoalIn {
                   @if (a.waiting_for.length) { <span class="sub act-after">waits for {{ titlesOf(g, a.waiting_for) }}</span> }
                   @else if (a.after.length && a.status === 'backlog') { <span class="sub act-after">after {{ titlesOf(g, a.after) }} (done)</span> }
                   @if (a.details) { <span class="sub">{{ a.details }}</span> }
-                  @if (a.result) { <span class="sub act-result">{{ a.result }}</span> }</span>
+                  @if (a.result) { <span class="sub act-result">{{ a.result }}</span> }
+                  @if (a.job_id && steering() === a.id) { <hq-steer-box [jobId]="a.job_id" [agent]="a.assignee ?? 'it'" [confirm]="true" /> }</span>
                 <span class="act-ctl">
+                  @if (a.job_id) { <button class="mini ghost" (click)="steering.set(steering() === a.id ? null : a.id)" [title]="'Write to ' + a.assignee + ' while it works on this'">Steer</button> }
                   @if (a.status === 'backlog' && a.startable) { <button class="mini ghost" (click)="setAction(g, a.id, 'in_progress')" title="Start">▸</button> }
                   @if (a.status !== 'done' && a.status !== 'dropped' && !a.on_team) {
                     <button class="mini ghost" (click)="setAction(g, a.id, 'done')" title="Mark done">✓</button>
@@ -282,6 +285,8 @@ export class BoardPage implements OnInit, OnDestroy {
   dragging = signal<Goal | null>(null);
   over = signal('');
   newAction = '';
+  /** The action whose Steer box is open. */
+  steering = signal<string | null>(null);
   newNote = '';
   edit: { title: string; objective: string; done_criteria: string; priority: number; owner_agent_id: string;
           limits: Partial<GoalLimits> } = { title: '', objective: '', done_criteria: '', priority: 0, owner_agent_id: '', limits: {} };

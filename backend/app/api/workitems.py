@@ -53,6 +53,8 @@ def _action_out(a: WorkItem, acts: list[WorkItem], names: dict[str, AgentDef]) -
             "label": wi.LABELS[a.status], "result": a.result, "position": a.position,
             "after": list(a.depends_on or []), "waiting_for": [d.id for d in waiting],
             "startable": wi.startable(a, acts), "on_team": wi.on_team(a),
+            # The team member's task, while it works: what Steer writes to.
+            "job_id": a.job_id if wi.on_team(a) and a.job_id != wi.PENDING else None,
             "assignee": (m.name if (m := names.get(a.assignee_agent_id)) else "a sub-agent")
             if a.assignee_agent_id else None,
             # One of the lead's own agents (delegate_action) or a sub-agent (assign_action).
