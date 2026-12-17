@@ -259,11 +259,19 @@ export interface ActivityTotals {
   requests: number; input: number; cached: number; output: number; llm_ms: number; req_errors: number;
   tools: number; tool_errors: number; tool_ms: number; runs: number;
 }
+/** What one model did for an agent. `unknown`: counted before models were recorded. */
+export interface ActivityModel {
+  role: 'main' | 'fallback' | 'unknown'; model: string; provider: string | null;
+  totals: Pick<ActivityTotals, 'requests' | 'input' | 'cached' | 'output' | 'llm_ms' | 'req_errors'>;
+  series: { requests: number[]; input: number[]; output: number[] };
+}
 export interface ActivityAgent {
   agent_id: string; name: string; is_subagent: boolean; parent_agent_id: string | null;
   totals: ActivityTotals;
   series: { requests: number[]; input: number[]; output: number[]; tools: number[] };
   top_tools: { tool: string; calls: number }[];
+  models: ActivityModel[];
+  current_model: { model: string; provider: string | null } | null;
 }
 export interface ActivityJob {
   job_id: string; agent_id: string; agent: string; parent_agent_id: string; kind: string;

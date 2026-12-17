@@ -12,6 +12,9 @@ Keys (all prefixed "ahq:act:"):
   hour:<epoch hour>    the same per hour, kept HOUR_TTL (for windows longer than 3 hours)
   tmin:<epoch minute>, thour:<epoch hour>
                        hash "<agent_id>|<tool name>" -> calls, kept like min: and hour:
+  mmin:<epoch minute>, mhour:<epoch hour>
+                       hash "<agent_id>|<main or fallback>|<provider id>|<metric>|<model>"
+                       -> count, MODEL_METRICS only, kept like min: and hour:
   job:<job_id>         hash: the running job and what its agent is doing now. Refreshed on
                        every step, deleted when the job ends, expires after JOB_TTL anyway
                        (a worker that died can't leave it behind)
@@ -49,6 +52,9 @@ JOB_TTL = 3 * 3600      # a request can legitimately take up to speed.MAX_DEADLI
 FEED_MAX = 300
 METRICS = ("requests", "input", "cached", "output", "llm_ms", "req_errors",
            "tools", "tool_errors", "tool_ms", "runs")
+# The ones that belong to a model request, so they are also counted per model.
+MODEL_METRICS = ("requests", "input", "cached", "output", "llm_ms", "req_errors")
+MODEL_SERIES = ("requests", "input", "output")
 
 
 def _now() -> float:
@@ -77,9 +83,11 @@ def current_job() -> dict[str, Any]:
 
 
 async def _count(r: Any, agent_id: str, values: dict[str, float], *, tool: str | None = None,
+                 model: tuple[str, str, str] | None = None,
                  job_id: str | None = None, state: dict[str, Any] | None = None,
                  feed: dict[str, Any] | None = None) -> None:
-    """Add to the minute and hour buckets, and optionally update a job's state and the feed."""
+    """Add to the minute and hour buckets, and optionally update a job's state and the feed.
+    `model` is (role, provider id, model name): the same counts go to that model too."""
     if not agent_id:
         return
     t = _now()
@@ -98,6 +106,13 @@ async def _count(r: Any, agent_id: str, values: dict[str, float], *, tool: str |
                     p.hincrby(hk, field, int(v))
             p.expire(mk, MINUTE_TTL)
             p.expire(hk, HOUR_TTL)
+            if model:
+                role, provider_id, name = model
+                for k2, ttl in ((f"{P}mmin:{_minute(t)}", MINUTE_TTL), (f"{P}mhour:{_hour(t)}", HOUR_TTL)):
+                    for k, v in values.items():
+                        if v and k in MODEL_METRICS:
+                            p.hincrby(k2, f"{agent_id}|{role}|{provider_id}|{k}|{name}", int(v))
+                    p.expire(k2, ttl)
             if tool:
                 for tk, ttl in ((f"{P}tmin:{_minute(t)}", MINUTE_TTL), (f"{P}thour:{_hour(t)}", HOUR_TTL)):
                     p.hincrby(tk, f"{agent_id}|{tool}", 1)
@@ -221,10 +236,11 @@ class MeteredModel(WrapperModel):
     agent's model (main or fallback), outside speed.TimedModel."""
 
     def __init__(self, wrapped: Any, *, redis: Any, agent_id: str, agent_name: str,
-                 model: str, fallback: bool = False) -> None:
+                 model: str, provider_id: str | None = None, fallback: bool = False) -> None:
         super().__init__(wrapped)
         self.r, self.agent_id, self.agent_name = redis, agent_id, agent_name
         self.shown_as = model + (" (fallback)" if fallback else "")
+        self.counted_as = ("fallback" if fallback else "main", provider_id or "", model)
 
     async def request(self, messages: list[ModelMessage], model_settings: ModelSettings | None,
                       model_request_parameters: ModelRequestParameters) -> ModelResponse:
@@ -236,6 +252,7 @@ class MeteredModel(WrapperModel):
         except BaseException as e:
             ms = int((time.monotonic() - started) * 1000)
             await _count(self.r, self.agent_id, {"requests": 1, "req_errors": 1, "llm_ms": ms},
+                         model=self.counted_as,
                          feed={"agent_id": self.agent_id, "agent": self.agent_name,
                                "job_id": job_id, "type": "model", "model": self.shown_as, "ms": ms,
                                "error": (str(e) or type(e).__name__)[:200]})
@@ -249,7 +266,7 @@ class MeteredModel(WrapperModel):
             state = {"state": "between", "since": _iso(), "detail": "", "model": self.shown_as}
         await _count(self.r, self.agent_id,
                      {"requests": 1, "input": inp, "cached": cached, "output": out, "llm_ms": ms},
-                     job_id=job_id if state else None, state=state,
+                     model=self.counted_as, job_id=job_id if state else None, state=state,
                      feed={"agent_id": self.agent_id, "agent": self.agent_name, "job_id": job_id,
                            "type": "model", "model": self.shown_as, "ms": ms, "input": inp,
                            "cached": cached, "output": out,
@@ -279,7 +296,8 @@ def _blank() -> dict[str, float]:
 
 async def snapshot(r: Any, window: int = 60) -> dict[str, Any]:
     """Everything the Activity page shows, for the last `window` minutes:
-    totals and a time series per agent, top tools, running jobs and the recent feed."""
+    totals and a time series per agent and per model it used, top tools, running jobs and
+    the recent feed."""
     window = window if window in WINDOWS else 60
     bucket_s = WINDOWS[window]
     t = _now()
@@ -287,17 +305,20 @@ async def snapshot(r: Any, window: int = 60) -> dict[str, Any]:
     end = int(t // bucket_s) * bucket_s       # start of the current bucket
     starts = [end - (n - 1 - i) * bucket_s for i in range(n)]
     if bucket_s < 3600:
-        ids, unit, kind, tkind = range(_minute(starts[0]), _minute(t) + 1), 60, "min", "tmin"
+        ids, unit, kind = range(_minute(starts[0]), _minute(t) + 1), 60, "min"
     else:
-        ids, unit, kind, tkind = range(_hour(starts[0]), _hour(t) + 1), 3600, "hour", "thour"
+        ids, unit, kind = range(_hour(starts[0]), _hour(t) + 1), 3600, "hour"
     keys = [f"{P}{kind}:{i}" for i in ids]
     async with r.pipeline(transaction=False) as p:
         for k in keys:
             p.hgetall(k)
         for i in ids:
-            p.hgetall(f"{P}{tkind}:{i}")
+            p.hgetall(f"{P}t{kind}:{i}")
+        for i in ids:
+            p.hgetall(f"{P}m{kind}:{i}")
         raw = await p.execute()
-    buckets, tool_rows = raw[:len(keys)], raw[len(keys):]
+    k = len(keys)
+    buckets, tool_rows, model_rows = raw[:k], raw[k:2 * k], raw[2 * k:]
 
     agents: dict[str, dict[str, Any]] = {}
 
@@ -305,8 +326,14 @@ async def snapshot(r: Any, window: int = 60) -> dict[str, Any]:
         if aid not in agents:
             agents[aid] = {"agent_id": aid, "totals": _blank(),
                            "series": {m: [0] * n for m in ("requests", "input", "output", "tools")},
-                           "tools": {}}
+                           "tools": {}, "models": {}}
         return agents[aid]
+
+    def model_of(a: dict[str, Any], role: str, provider_id: str, name: str) -> dict[str, Any]:
+        return a["models"].setdefault((role, provider_id, name), {
+            "role": role, "provider_id": provider_id or None, "model": name,
+            "totals": {m: 0 for m in MODEL_METRICS},
+            "series": {m: [0] * n for m in MODEL_SERIES}})
 
     for k, data in zip(keys, buckets):
         ts = int(k.rsplit(":", 1)[1]) * unit
@@ -327,6 +354,27 @@ async def snapshot(r: Any, window: int = 60) -> dict[str, Any]:
             aid, _, tool = field.partition("|")
             tools = agent(aid)["tools"]
             tools[tool] = tools.get(tool, 0) + int(v)
+    for bucket_id, data in zip(ids, model_rows):
+        i = (bucket_id * unit - starts[0]) // bucket_s
+        if i < 0 or i >= n:
+            continue
+        for field, v in (data or {}).items():
+            aid, role, provider_id, metric, name = field.split("|", 4)  # a name may contain "|"
+            if metric not in MODEL_METRICS:
+                continue
+            m = model_of(agent(aid), role, provider_id, name)
+            m["totals"][metric] += int(v)
+            if metric in m["series"]:
+                m["series"][metric][i] += int(v)
+    for a in agents.values():
+        # Requests counted before models were: shown as such, so the rows add up.
+        known = list(a["models"].values())
+        missing = {m: int(a["totals"][m]) - sum(x["totals"][m] for x in known) for m in MODEL_METRICS}
+        if missing["requests"] > 0:
+            rest = model_of(a, "unknown", "", "")
+            rest["totals"] = {m: max(0, v) for m, v in missing.items()}
+            rest["series"] = {m: [max(0, int(v) - sum(x["series"][m][i] for x in known))
+                                  for i, v in enumerate(a["series"][m])] for m in MODEL_SERIES}
 
     jobs = []
     async for k in r.scan_iter(f"{P}job:*", count=200):
@@ -354,6 +402,10 @@ async def snapshot(r: Any, window: int = 60) -> dict[str, Any]:
         a["series"] = {m: [int(x) for x in s] for m, s in a["series"].items()}
         a["top_tools"] = [{"tool": k, "calls": v}
                           for k, v in sorted(a.pop("tools").items(), key=lambda kv: -kv[1])[:8]]
+        # The main model first, then the fallback; busiest first within each.
+        roles = {"main": 0, "fallback": 1, "unknown": 2}
+        a["models"] = sorted(a["models"].values(), key=lambda m: (
+            roles.get(m["role"], 3), -(m["totals"]["input"] + m["totals"]["output"])))
         out.append(a)
     return {"window": window, "bucket_s": bucket_s, "now": _iso(t),
             "buckets": [_iso(s) for s in starts],

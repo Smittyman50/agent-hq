@@ -4,7 +4,7 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 
 ## Unreleased
 
-Nothing yet.
+- **Reports → Live activity** shows which model each agent's tokens went to. The model is named under the agent, and when more than one was used in the window (the fallback took over, or you changed the agent's model) each gets its own row with its requests, tokens, speed and chart.
 
 ## 1.0.0 (2026-12-17)
 

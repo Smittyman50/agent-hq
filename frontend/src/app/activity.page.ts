@@ -2,7 +2,7 @@ import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular
 import { DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { ActivityAgent, ActivityEvent, ActivityJob, ActivitySnapshot, Api } from './api.service';
+import { ActivityAgent, ActivityEvent, ActivityJob, ActivityModel, ActivitySnapshot, Api } from './api.service';
 import { Avatar } from './avatar';
 import { Workspace } from './workspace';
 
@@ -101,11 +101,15 @@ const POLL_MS = 3000;
         </th><th>Requests</th>
           <th>Tokens in</th><th>Tokens out</th><th>Out tok/s</th><th>Tool calls</th><th>Top tools</th></tr>
         @for (a of s.agents; track a.agent_id) {
-          <tr [class.idle]="!running(a.agent_id) && !a.totals.requests">
+          <tr [class.idle]="!running(a.agent_id) && !a.totals.requests" [class.has-models]="split(a)">
             <td><div class="ac-who">
               <hq-avatar [agent]="ws.agent(a.agent_id)" [size]="24" [active]="running(a.agent_id)" />
               <span><span class="dotmark" [class.on]="running(a.agent_id)"></span>{{ a.name }}
-                @if (a.is_subagent) { <small>sub-agent of {{ ws.agentName(a.parent_agent_id) }}</small> }</span>
+                @if (a.is_subagent) { <small>sub-agent of {{ ws.agentName(a.parent_agent_id) }}</small> }
+                @if (!split(a) && onlyModel(a); as m) {
+                  <span class="ac-model muted small" [title]="modelTitle(m)">{{ m.model }}
+                    @if (m.role === 'fallback') { <span class="pill fallback">fallback</span> }</span>
+                }</span>
             </div></td>
             <td class="spark-col"><div class="spark-wrap">
               <svg class="spark" [attr.viewBox]="'0 0 ' + s.buckets.length + ' 30'" preserveAspectRatio="none">
@@ -132,6 +136,33 @@ const POLL_MS = 3000;
               @for (t of a.top_tools.slice(0, 3); track t.tool) { <span class="pill" [title]="t.tool + ': ' + t.calls + ' calls'">{{ shortTool(t.tool) }} {{ t.calls }}</span> }
             </td>
           </tr>
+          @if (split(a)) {
+            @for (m of a.models; track m.role + m.provider + m.model) {
+              <tr class="ac-model-row">
+                <td><span class="ac-model small" [title]="modelTitle(m)">{{ m.model || 'model not recorded' }}
+                  @if (m.role !== 'unknown') { <span class="pill" [class.fallback]="m.role === 'fallback'">{{ m.role }}</span> }</span></td>
+                <td class="spark-col">
+                  @if (metric() !== 'tools') {
+                    <svg class="spark small-spark" [class.fallback]="m.role === 'fallback'" [class.unknown]="m.role === 'unknown'"
+                         [attr.viewBox]="'0 0 ' + s.buckets.length + ' 30'" preserveAspectRatio="none">
+                      <line class="base" x1="0" [attr.x2]="s.buckets.length" y1="29.75" y2="29.75" />
+                      @for (v of modelSeries(m); track $index) {
+                        <rect [attr.x]="$index + 0.1" [attr.width]="0.8" [attr.y]="30 - bar(v)" [attr.height]="bar(v)">
+                          <title>{{ bucketTime($index) }}: {{ v | number }}</title></rect>
+                      }
+                    </svg>
+                  }
+                </td>
+                <td>{{ m.totals.requests | number }}
+                  @if (m.totals.req_errors) { <span class="bad"> ({{ m.totals.req_errors }} failed)</span> }</td>
+                <td>{{ compact(m.totals.input) }}
+                  @if (m.totals.input) { <span class="muted"> · {{ pctOf(m.totals.cached, m.totals.input) }}% cached</span> }</td>
+                <td>{{ compact(m.totals.output) }}</td>
+                <td>{{ m.totals.llm_ms ? (m.totals.output / (m.totals.llm_ms / 1000) | number:'1.0-1') : '—' }}</td>
+                <td></td><td></td>
+              </tr>
+            }
+          }
         }
       </table>
 
@@ -173,6 +204,13 @@ const POLL_MS = 3000;
     .ac-table td { vertical-align: middle; }
     .ac-table tr.idle td { opacity: .55; }
     .ac-who { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+    .ac-model { display: block; max-width: 260px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ac-who .ac-model { padding-left: 13px; }
+    .ac-model .pill.fallback { color: var(--warn); border-color: var(--warn); }
+    .ac-table tr.has-models td { border-bottom: 0; padding-bottom: 2px; }
+    .ac-table tr.ac-model-row td { padding-top: 3px; padding-bottom: 3px; border-bottom: 0; font-size: 12px; }
+    .ac-table tr.ac-model-row td:first-child { padding-left: 55px; }
+    .ac-table tr.ac-model-row:not(:has(+ .ac-model-row)) td { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
     .dotmark { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--line); margin-right: 6px; vertical-align: middle; }
     .dotmark.on { background: var(--ok); }
     .spark-col { width: 34%; min-width: 180px; }
@@ -185,6 +223,8 @@ const POLL_MS = 3000;
     .spark line { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
     .spark line.grid { stroke-dasharray: 2 3; }
     .spark rect { fill: var(--accent); }
+    .spark.small-spark { height: 18px; }
+    .spark.fallback rect { fill: var(--warn); } .spark.unknown rect { fill: var(--muted); }
     .spark rect:hover { fill: var(--text); }
     .ac-tools .pill { margin: 0 4px 2px 0; display: inline-block; }
     .ac-feed { font-family: ui-monospace, monospace; font-size: 12px; background: var(--panel); border: 1px solid var(--line);
@@ -280,6 +320,25 @@ export class ActivityPage implements OnInit, OnDestroy {
       case 'requests': return s.requests;
       case 'tools': return s.tools;
     }
+  }
+  modelSeries(m: ActivityModel): number[] {
+    const s = m.series;
+    switch (this.metric()) {
+      case 'tokens': return s.input.map((v, i) => v + (s.output[i] ?? 0));
+      case 'output': return s.output;
+      case 'requests': return s.requests;
+      case 'tools': return [];
+    }
+  }
+  /** More than one model in this window: each gets its own row. With one, the agent's row
+   *  is that model's usage, so its name goes under the agent's. */
+  split(a: ActivityAgent) { return a.models.length > 1 || a.models[0]?.role === 'unknown'; }
+  onlyModel(a: ActivityAgent) {
+    return a.models[0] ?? (a.current_model ? { ...a.current_model, role: 'main' as const } : null);
+  }
+  modelTitle(m: { role: string; model: string; provider: string | null }) {
+    if (m.role === 'unknown') return 'Counted before Agent HQ recorded the model';
+    return `${m.model}${m.provider ? ' @ ' + m.provider : ''} (${m.role} model)`;
   }
   bar(v: number) { return v ? Math.max(1.5, 30 * v / this.peak()) : 0; }
   bucketTime(i: number) {

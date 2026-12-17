@@ -2606,7 +2606,9 @@ class Runtime:
         # Count each request as it finishes, for the Activity page (app/activity.py).
         model = activity.MeteredModel(model, redis=self.broker.r, agent_id=agent.id,
                                       agent_name=agent.name, fallback=on_fallback,
-                                      model=(agent.fallback_model if on_fallback else agent.model) or "")
+                                      model=(agent.fallback_model if on_fallback else agent.model) or "",
+                                      provider_id=(agent.fallback_provider_id if on_fallback
+                                                   else agent.provider_id))
         text = "\n\n".join(instructions)
         used = context.tokens(text)
         reserve = int(context.get_settings()["reserve_tokens"])
@@ -3488,7 +3490,8 @@ class Runtime:
         opposite of what the setting was for. A plan is one short request that every step
         depends on, so it gets the most; the steps run at the agent's own level."""
         model = activity.MeteredModel(build_agent_model(agent), redis=self.broker.r, agent_id=agent.id,
-                                      agent_name=agent.name, model=agent.model or "")
+                                      agent_name=agent.name, model=agent.model or "",
+                                      provider_id=agent.provider_id)
         merged = {**(await thinking.settings_for(agent, override=nextactions.plan_level(agent)) or {}),
                   **limit_settings(agent)}
         return model, (ModelSettings(**merged) if merged else None)

@@ -83,6 +83,50 @@ async def test_counts_as_it_happens_and_shows_the_running_job(hq):
     assert snap["feed"][0]["type"] in ("job_finished", "model")
 
 
+async def _broken(messages, info):
+    raise RuntimeError("model server is down")
+
+
+SCRIPTS["act-broken"] = _broken
+SCRIPTS["act-strong"] = lambda m, i: ModelResponse(parts=[TextPart("the fallback did it")])
+
+
+async def test_usage_is_split_between_the_main_model_and_the_fallback(hq):
+    """Asked for 2026-12-17: the page showed an agent's tokens, not which model they went to."""
+    await hq.start_worker()
+    a = await hq.agent(name="Local", model="fake:act-broken", fallback_model="fake:act-strong")
+    idle = await hq.agent(name="Idler", model="fake:echo")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "hi")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["the fallback did it"]
+
+    for window in (15, 1440):  # minute and hour buckets
+        snap = (await hq.http.get("/api/activity", params={"window": window})).json()
+        me = next(x for x in snap["agents"] if x["agent_id"] == a["id"])
+        main, fallback = me["models"]
+        assert (main["role"], main["model"]) == ("main", "fake:act-broken")
+        assert main["totals"]["req_errors"] >= 1 and main["totals"]["output"] == 0
+        assert (fallback["role"], fallback["model"]) == ("fallback", "fake:act-strong")
+        assert fallback["totals"]["output"] > 0
+        for m in activity.MODEL_METRICS:
+            assert main["totals"][m] + fallback["totals"][m] == me["totals"][m]
+        assert sum(fallback["series"]["input"]) == fallback["totals"]["input"]
+    # An idle agent has used no model, but says which one it is set to.
+    other = next(x for x in snap["agents"] if x["agent_id"] == idle["id"])
+    assert other["models"] == [] and other["current_model"] == {"model": "fake:echo", "provider": None}
+
+
+async def test_counts_from_before_models_were_recorded_still_add_up(hq):
+    r = hq.broker.r
+    await activity._count(r, "a1", {"requests": 2, "input": 100, "output": 10})
+    await activity._count(r, "a1", {"requests": 1, "input": 50, "output": 5},
+                          model=("main", "p1", "odd|name:7b"))
+    main, rest = (await activity.snapshot(r, 60))["agents"][0]["models"]
+    assert main["model"] == "odd|name:7b" and main["provider_id"] == "p1" and main["totals"]["input"] == 50
+    assert rest["role"] == "unknown" and rest["totals"]["requests"] == 2 and rest["totals"]["input"] == 100
+    assert sum(rest["series"]["output"]) == 10
+
+
 async def test_a_failed_tool_counts_as_an_error(hq):
     r = hq.broker.r
     started = await activity.tool_started(r, agent_id="a1", job_id=None, tool="run_shell")
