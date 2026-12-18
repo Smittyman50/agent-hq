@@ -52,6 +52,12 @@ const STATUS_LABEL: Record<DeliveryStatus, string> = {
             placeholder="An event arrived on MQTT topic {topic}: {payload} …"></textarea></label>
         <label>Cooldown (seconds) <small>ignore repeats for this long after one fires</small>
           <input name="cool" type="number" min="0" [(ngModel)]="d.min_interval_seconds"></label>
+        @if (d.topic_filter.startsWith('webhook/')) {
+          <p class="hint inline-hint">Whether its work asks before tools that change things is set on the webhook.</p>
+        } @else {
+          <label class="check"><input type="checkbox" name="cautious" [(ngModel)]="d.cautious">
+            <span>Ask before tools that change things <small>turns an MQTT message starts, and work they delegate, ask before any tool not marked read-only, even where your rules say allow; webhooks have their own setting</small></span></label>
+        }
         <label class="check"><input type="checkbox" name="enabled" [(ngModel)]="d.enabled"> Enabled</label>
         @if (error()) { <p class="error">{{ error() }}</p> }
         <div class="actions">

@@ -163,6 +163,6 @@ Every call and its decision (ran, blocked, denied, not approved in time) is logg
 - **While it waits:** the agent's worker slot is freed for other work.
 - **If you don't decide** within `AHQ_APPROVAL_TIMEOUT_MINUTES` (default 30), the call isn't made, and the agent is told it's waiting for approval.
 - **Sub-agents** follow the same rules as everyone else.
-- **Work started by a webhook** asks before any tool not marked read-only, even where the rule says allow (see [Inbound webhooks](architecture.md#inbound-webhooks)).
+- **Work started by a webhook or MQTT message** asks before any tool not marked read-only, even where the rule says allow. **Ask before tools that change things** turns this off per webhook or subscription (see [Inbound webhooks](architecture.md#inbound-webhooks) and [MQTT events](architecture.md#mqtt-events)).
 
 The same table has a **Safe in tests** column. It decides which tools may run for real in an eval when a test case has no recording for the call. Tools the server marks read-only (`readOnlyHint`) start ticked. Only tools set to Allow ever run in a test.

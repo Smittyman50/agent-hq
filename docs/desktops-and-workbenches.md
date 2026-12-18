@@ -103,7 +103,7 @@ print(f"{len(vms)} VMs, {len(stale)} without a backup this week: {', '.join(stal
 **Same rules as a direct call.** Each call from the script goes through Agent HQ exactly as if the agent had made it:
 - **Approvals:** a tool set to Ask me raises the usual approval card, and the script waits for your decision. Denied, it gets a `ToolError`.
 - **Blocked tools** aren't in the `tools` module, and a call to one is refused.
-- **Work started by a webhook** asks before any tool not marked read-only, as usual.
+- **Work started by a webhook or MQTT message** asks before any tool not marked read-only, as usual.
 - **The script itself** is code on the workbench, so it follows that workbench's rule for `run_python`: Ask me by default (one approval card for the script), Allow, or Block, which turns scripts off too.
 - **Visibility:** every call shows in live activity and the run's trace. In Phoenix, each one is a `script_tool <name>` span under the `run_with_tools` tool span.
 - **The network:** the script's own code runs in the workbench container under its network rules (see above); only its tool calls leave it, through Agent HQ.

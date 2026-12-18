@@ -19,6 +19,8 @@ class SubscriptionIn(BaseModel):
     thread_id: str | None = None
     prompt_template: str = ""
     min_interval_seconds: int = 60
+    # Ask before tools that change things. None (left out): on for a new one, else unchanged.
+    cautious: bool | None = None
     enabled: bool = True
 
 
@@ -45,7 +47,7 @@ def list_subscriptions(s: Session = Depends(get_session)):
 @router.post("", response_model=Subscription, status_code=201)
 def create_subscription(body: SubscriptionIn, s: Session = Depends(get_session)):
     _validate(s, body)
-    sub = Subscription(**body.model_dump())
+    sub = Subscription(**body.model_dump(exclude_none=True))
     s.add(sub)
     s.commit()
     s.refresh(sub)
@@ -59,7 +61,8 @@ def update_subscription(sub_id: str, body: SubscriptionIn, s: Session = Depends(
         raise HTTPException(404)
     _validate(s, body, sub_id)
     for k, v in body.model_dump().items():
-        setattr(sub, k, v)
+        if k != "cautious" or v is not None:
+            setattr(sub, k, v)
     s.add(sub)
     s.commit()
     s.refresh(sub)

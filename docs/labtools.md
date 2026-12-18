@@ -32,7 +32,7 @@ Every instance also has `capabilities`, which reports its integrations, its acce
 
 **How tools are marked:**
 - **Read tools** carry `readOnlyHint`. They don't trigger webhook caution, and they start ticked as *Safe in tests*.
-- **Write tools** are marked as changing things and suggest **Ask**. Agent HQ waits for your approval unless your rules say otherwise, and work started by a webhook asks regardless.
+- **Write tools** are marked as changing things and suggest **Ask**. Agent HQ waits for your approval unless your rules say otherwise, and work started by a webhook or MQTT message asks regardless, unless you turn that off on the webhook or subscription.
 
 Each tool does one specific read or change and returns a short answer, so small local models handle them well. An instance with a few integrations has 5 to 20 tools. Use **Shown** on the Tool servers page to trim further.
 

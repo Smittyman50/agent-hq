@@ -195,7 +195,7 @@ class RunDeps:
     replay: Any = None
     # Files given with this turn or task (Attachment IDs), see app/attachments.py.
     attachment_ids: list[str] = field(default_factory=list)
-    # Work started by an outside event (a webhook): tools that aren't marked read-only ask
+    # Work started by an outside event (a webhook or MQTT): tools that aren't marked read-only ask
     # first, even where the rules say allow. Passed on to delegated work and report-backs.
     cautious: bool = False
     # Scratch-pad notes of a run with no job (a test run): kept here, not in Valkey.
@@ -1398,7 +1398,8 @@ class ApprovalToolset(WrapperToolset):
         reason = ""
         if mode == "allow" and d.cautious and not read_only:
             mode = "ask"
-            reason = "This work was started by a webhook, so tools that can change things ask first."
+            reason = ("This work was started by an outside event (a webhook or MQTT message), so tools "
+                      "that can change things ask first.")
         if mode == "ask" and not approvals.remembered(d.agent_id, d.thread_id, self.server_id, name):
             log_row["asked"] = True
             decision = await self.rt.ask_approval(d, self.server_id, self.server_name,
@@ -4217,7 +4218,7 @@ class Runtime:
         targets is filled in once the agent's toolsets exist: (server, toolset) for each
         tool server, the toolset being the one the model's own calls go through
         (ApprovalToolset inside ObservedToolset). The script's calls take that same path,
-        so approval cards, blocked tools, the webhook ask-first rule, live activity and the
+        so approval cards, blocked tools, the outside-event ask-first rule, live activity and the
         run's trace all apply. The workbench never reaches Agent HQ: this tool collects the
         script's calls over the workbench's own MCP connection (see workbench_mcp.py)."""
         rt = self
@@ -4343,7 +4344,7 @@ class Runtime:
 
     async def _script_allowed(self, deps: RunDeps, wb: ToolServer, code: str) -> str:
         """'' if the script may run, else why not: it follows the workbench's rule for
-        run_python (blocked, ask, allow; ask first when a webhook started the work)."""
+        run_python (blocked, ask, allow; ask first when an outside event started the work)."""
         mode = approvals.mode_for(wb.approval_rules, "run_python", {approvals.META_KEY: "ask"})
         log_row = {"agent_id": deps.agent_id, "job_id": deps.job_id, "thread_id": deps.thread_id,
                    "server_id": wb.id, "server_name": wb.name, "tool": "run_with_tools", "mode": mode,
@@ -4357,7 +4358,8 @@ class Runtime:
         reason = ""
         if mode == "allow" and deps.cautious:
             mode = "ask"
-            reason = "This work was started by a webhook, so running code asks first."
+            reason = ("This work was started by an outside event (a webhook or MQTT message), so running "
+                      "code asks first.")
         if mode == "ask" and not approvals.remembered(deps.agent_id, deps.thread_id, wb.id, "run_with_tools"):
             log_row["asked"] = True
             decision = await self.ask_approval(deps, wb.id, wb.name, "run_with_tools", {"code": code},

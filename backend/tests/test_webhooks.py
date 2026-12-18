@@ -450,6 +450,50 @@ async def test_cautious_off_follows_your_rules(hq, tmp_path):
     assert "web restarted" in reply and (tmp_path / "restarted-web").exists()
 
 
+async def test_mqtt_messages_ask_first_too_unless_the_subscription_says_not(hq, tmp_path):
+    from app import db
+    from app.models import Subscription
+
+    await hq.start_worker()
+    await _lab_hook(hq, tmp_path, cautious=False)
+    [hook_sub] = (await hq.http.get("/api/subscriptions")).json()
+    sub = (await hq.http.post("/api/subscriptions", json={
+        "name": "ups", "topic_filter": "lab/#", "agent_id": hook_sub["agent_id"],
+        "min_interval_seconds": 0})).json()
+    assert sub["cautious"] is True  # on for a new subscription
+
+    event = {"topic": "lab/ups", "payload": INJECTION.decode()}
+    await hq.http.post("/api/subscriptions/test", json=event)
+    [req] = await _pending(hq)
+    assert req["tool"] == "restart_vm" and "MQTT" in req["reason"]
+    assert not (tmp_path / "restarted-web").exists()
+    await hq.http.post(f"/api/tool-approvals/{req['id']}/decide", json={"approve": False})
+
+    def thread():
+        with db.session() as s:
+            return s.get(Subscription, sub["id"]).thread_id
+
+    await hq.wait_agent_replies(thread(), 1)
+
+    sub = (await hq.http.put(f"/api/subscriptions/{sub['id']}", json={**sub, "cautious": False})).json()
+    left_out = {k: v for k, v in sub.items() if k != "cautious"}
+    sub = (await hq.http.put(f"/api/subscriptions/{sub['id']}", json=left_out)).json()
+    assert sub["cautious"] is False  # leaving it out keeps it
+    await hq.http.post("/api/subscriptions/test", json=event)
+    # Saved without a conversation, so this one gets a new one.
+    assert "web restarted" in (await hq.wait_agent_replies(thread(), 1))[0]
+
+
+async def test_a_webhook_follows_its_own_setting_not_the_subscriptions(hq, tmp_path):
+    await hq.start_worker()
+    secret = await _lab_hook(hq, tmp_path, cautious=False)
+    [sub] = (await hq.http.get("/api/subscriptions")).json()
+    assert sub["cautious"] is True
+    await hq.anon.post("/hooks/issues", content=INJECTION, headers={"X-Webhook-Token": secret})
+    thread_id = (await hq.http.get("/api/subscriptions")).json()[0]["thread_id"]
+    assert "web restarted" in (await hq.wait_agent_replies(thread_id, 1))[0]
+
+
 async def test_your_block_rule_still_wins(hq, tmp_path):
     await hq.start_worker()
     secret = await _lab_hook(hq, tmp_path, rules={"restart_vm": "block"})

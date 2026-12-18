@@ -164,8 +164,9 @@ async def route_event(rt: Runtime, topic: str, raw: bytes, source: str = "mqtt",
     {"subscription", "subscription_id", "result": "queued"|"cooldown", "job_id",
      "thread_id", "missing", "prompt"}.
 
-    `cautious`: the turns (and work they delegate) ask before any tool that isn't marked
-    read-only, whatever the approval rules say (see ApprovalToolset)."""
+    A cautious event's turns (and work they delegate) ask before any tool that isn't marked
+    read-only, whatever the approval rules say (see ApprovalToolset). `cautious` is the
+    webhook's setting; for an MQTT message each subscription has its own."""
     payload = prompt_payload(raw, source)
     data = parse_json(raw)
     label = "Webhook" if source == "webhook" else "MQTT"
@@ -183,10 +184,11 @@ async def route_event(rt: Runtime, topic: str, raw: bytes, source: str = "mqtt",
         if missing:
             log.info("subscription %s: fields not in the payload: %s", sub.name, ", ".join(missing))
         thread_id = ensure_thread(sub)
+        careful = cautious if source == "webhook" else sub.cautious
         job = await rt.enqueue_turn(
             thread_id, prompt, from_user=False, agent_id=sub.agent_id,
             event_text=f"{label} {topic}: {payload[:500]}", kind=source, topic=topic,
-            subscription=sub.name, **({"cautious": True} if cautious else {}))
+            subscription=sub.name, **({"cautious": True} if careful else {}))
         out.update(result="queued", job_id=job.id, thread_id=thread_id, missing=missing,
                    prompt=prompt[:4000])
     return outcomes

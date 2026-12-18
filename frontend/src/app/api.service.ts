@@ -576,6 +576,7 @@ export interface Subscription {
   thread_id: string | null;
   prompt_template: string;
   min_interval_seconds: number;
+  cautious: boolean;                         // MQTT only; webhooks have their own
   enabled: boolean;
 }
 
@@ -659,7 +660,7 @@ export function blankAgent(): AgentDef {
 
 export function blankSubscription(agent_id = ''): Subscription {
   return { name: '', topic_filter: 'homelab/alerts/#', agent_id, thread_id: null, prompt_template: '',
-    min_interval_seconds: 60, enabled: true };
+    min_interval_seconds: 60, cautious: true, enabled: true };
 }
 
 export function blankServer(): ToolServer {

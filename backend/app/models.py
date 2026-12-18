@@ -700,7 +700,7 @@ class ToolApproval(SQLModel, table=True):
     # pending | approved | denied | expired
     status: str = Field(default="pending", index=True)
     note: str = Field(default="", sa_column=Column(Text, default=""))
-    # Why it asks when your rules would allow it, e.g. the work was started by a webhook.
+    # Why it asks when your rules would allow it, e.g. a webhook or MQTT message started the work.
     reason: str = ""
     # On approval: don't ask again for this tool, agent and conversation until then.
     remember_until: datetime | None = None
@@ -1069,6 +1069,10 @@ class Subscription(SQLModel, table=True):
     prompt_template: str = Field(default="", sa_column=Column(Text, default=""))
     # Ignore further matches for this long after one fires (alert-storm protection).
     min_interval_seconds: int = 60
+    # Turns an MQTT message starts here (and work they delegate) ask before using any tool that
+    # isn't marked read-only, even where your approval rules say allow. Webhook events follow
+    # their webhook's own setting instead (WebhookEndpoint.cautious).
+    cautious: bool = True
     enabled: bool = True
     created_at: datetime = Field(default_factory=_now)
 
@@ -1359,7 +1363,7 @@ class ToolCallLog(SQLModel, table=True):
     # ran | error | blocked | denied | expired (asked: approved calls are "ran")
     outcome: str = "ran"
     asked: bool = False
-    cautious: bool = False      # started by a webhook
+    cautious: bool = False      # started by a webhook or MQTT message
     args: str = Field(default="", sa_column=Column(Text, default=""))
 
 
