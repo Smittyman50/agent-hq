@@ -1582,10 +1582,6 @@ def propose_toolset(rt) -> FunctionToolset:
     return FunctionToolset([propose_goal], id="goal_propose")
 
 
-def takes_goals(agent: AgentDef) -> bool:
-    return not agent.is_subagent and (agent.goal_wip or 0) > 0
-
-
 # --------------------------------------------------------------------------- asking the huddle
 
 ASK_WAIT_MINUTES = 30

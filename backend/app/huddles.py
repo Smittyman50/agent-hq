@@ -442,10 +442,3 @@ def posted_note(name: str) -> str:
             "and the user has read them. This is their work, not yours: don't repeat or "
             f"restate it. Briefly credit {name} if you refer to it, then add only your own "
             "view, conclusions or next steps.")
-
-
-def addressed_note(agent: AgentDef, by: str | None) -> str:
-    """Why it's this agent's turn, when another agent mentioned it."""
-    if not by:
-        return ""
-    return f"[{by} mentioned you in the huddle and is waiting for your answer.]"

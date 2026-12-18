@@ -133,7 +133,9 @@ services:
   # Only hq is on its network. Anyone who controls hq can run containers on this host:
   # leave this service out (and AHQ_DOCKER_URL unset) to manage containers by hand.
   docker-proxy:
-    image: tecnativa/docker-socket-proxy:latest
+    # Pinned by digest, because it holds the Docker socket: to update it, change both the
+    # version and the digest.
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
     restart: unless-stopped
     networks: [docker-api]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]

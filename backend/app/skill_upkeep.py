@@ -374,6 +374,9 @@ async def _submit(p: SkillProposal, evals) -> str:
     return p.id
 
 
+_running: set[asyncio.Task] = set()  # a task nothing refers to can be garbage collected mid-run
+
+
 def start(rt, trigger: str = "manual") -> SkillReview:
     """Start a review in the background; returns its row at once."""
     r = SkillReview(trigger=trigger)
@@ -388,7 +391,9 @@ def start(rt, trigger: str = "manual") -> SkillReview:
         except Exception:
             log.exception("skill review failed")
 
-    asyncio.get_running_loop().create_task(run())
+    t = asyncio.get_running_loop().create_task(run())
+    _running.add(t)
+    t.add_done_callback(_running.discard)
     return r
 
 
