@@ -261,7 +261,8 @@ async def test_channel(channel_id: str, s: Session = Depends(get_session)):
 def channel_log(channel_id: str, limit: int = 50, s: Session = Depends(get_session)):
     """Recent deliveries and what came in, newest first."""
     limit = max(1, min(limit, 200))
-    dels = s.exec(select(NoticeDelivery).where(NoticeDelivery.channel_id == channel_id)
+    dels = s.exec(select(NoticeDelivery).where(NoticeDelivery.channel_id == channel_id,
+                                               NoticeDelivery.status != "part")
                   .order_by(col(NoticeDelivery.at).desc()).limit(limit)).all()
     notices = {n.id: n for n in s.exec(select(Notice).where(
         col(Notice.id).in_([d.notice_id for d in dels]))).all()} if dels else {}

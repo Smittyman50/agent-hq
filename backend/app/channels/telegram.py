@@ -116,15 +116,15 @@ class TelegramDriver(Driver):
             {"text": a["label"], "callback_data": f"{ACTION_PREFIX}{notice.id}:{a['id']}"[:64]}
             for a in notice.actions]]}
 
-    async def send(self, notice, chat_id: str, *, decisions: bool) -> str | None:
+    async def send(self, notice, chat_id: str, *, decisions: bool) -> str | list[str] | None:
         if notice.type == "agent_reply" and len(notice.body or "") > LIMIT - 200:
-            # An agent's long answer: several messages. A reply to the last one continues it.
+            # An agent's long answer: several messages. A reply to any of them continues it.
             parts = chunks(notice.body, 3500)
-            last = None
+            sent = []
             for i, part in enumerate(parts):
                 text = (f"<b>{_esc(notice.title)}</b>\n" if i == 0 and notice.title else "") + _esc(part)
-                last = await self._send(chat_id, text)
-            return last
+                sent.append(await self._send(chat_id, text))
+            return sent
         return await self._send(chat_id, self.render(notice, decisions=decisions),
                                 self.keyboard(notice, decisions=decisions))
 

@@ -3,7 +3,8 @@
 A driver only moves messages. What to send, who may answer and what an answer does all
 live in app/notifications.py, so a new kind of channel is one small file here:
 
-* send(notice, chat_id, decisions) -> the message ID (None if there's nothing to reply to)
+* send(notice, chat_id, decisions) -> the message ID (None if there's nothing to reply
+  to), or the IDs of all its parts when it was split, in order
 * settle(notice, chat_id, message_id)  edit a sent notice once it's decided: show the
   outcome, drop the buttons
 * send_text(chat_id, text, reply_to)  a plain answer to something you sent
@@ -40,7 +41,7 @@ class Driver:
     async def check(self) -> dict[str, Any]:
         return {}
 
-    async def send(self, notice: Notice, chat_id: str, *, decisions: bool) -> str | None:
+    async def send(self, notice: Notice, chat_id: str, *, decisions: bool) -> str | list[str] | None:
         raise NotImplementedError
 
     async def settle(self, notice: Notice, chat_id: str, message_id: str) -> None:

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import attachments, huddles, nextactions, scratchpad, titles
+from .. import attachments, huddles, nextactions, scratchpad, titles, workitems
 from ..runtime import SteerError
 from ..config import settings
 from ..db import get_session
@@ -42,6 +42,9 @@ class MessageIn(BaseModel):
     # Send now: if the agent is working, interrupt what it's doing to read this, rather than
     # leaving it for the next action (app/interrupt.py).
     now: bool = False
+    # In a huddle, the agent's message this one replies to: it goes to that agent, unless it
+    # mentions someone.
+    reply_to: str | None = None
 
 
 @router.get("/api/threads", response_model=list[Thread])
@@ -103,7 +106,12 @@ async def post_message(thread_id: str, body: MessageIn, request: Request,
         raise HTTPException(422, str(e)) from None
     if any(a.message_id is not None or a.source != "user" for a in files):
         raise HTTPException(409, "a file was already sent; attach it again")
+    if body.reply_to:
+        m = s.get(Message, body.reply_to)
+        if m is None or m.thread_id != thread_id or m.role != Role.agent:
+            raise HTTPException(422, "you can only reply to an agent's message in this conversation")
     jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True, now=body.now,
+                                                         reply_to=body.reply_to,
                                                          attachments=[a.id for a in files])
     job = jobs[0]
     return {"accepted": True, "job_id": job.id, "pool": job.pool,
@@ -185,6 +193,15 @@ async def set_lead(thread_id: str, body: MemberIn, request: Request,
                           kind="huddle_lead", agent_id=agent.id)
     await rt.broker.publish(thread_id, "huddle", members=huddles.members(t), lead=huddles.lead(t))
     return t
+
+
+@router.get("/api/threads/{thread_id}/goal")
+def thread_goal(thread_id: str, s: Session = Depends(get_session)):
+    """The goal whose huddle this is, if it is one: its lead always answers there, so it has
+    no router and no replies to a particular agent."""
+    _live(s, thread_id)
+    g = workitems.goal_huddle(thread_id)
+    return {"goal_id": g.id if g else None}
 
 
 @router.put("/api/threads/{thread_id}/routing", response_model=Thread)

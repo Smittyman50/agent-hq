@@ -1265,6 +1265,7 @@ class Notice(SQLModel, table=True):
     ref_kind: str = ""          # tool_approval, subagent_request, goal, ... ("" = none)
     ref_id: str = Field(default="", index=True)
     thread_id: str | None = None
+    message_id: str = ""        # an agent's answer: the message in the chat it came from
     agent_name: str = ""
     title: str = ""
     body: str = Field(default="", sa_column=Column(Text, default=""))
@@ -1288,7 +1289,7 @@ class NoticeDelivery(SQLModel, table=True):
     channel_id: str = Field(index=True)
     chat_id: str = ""
     message_id: str = Field(default="", index=True)
-    status: str = "sent"        # sent | failed
+    status: str = "sent"        # sent | failed | part (an earlier part of a split answer)
     error: str = ""
     at: datetime = Field(default_factory=_now, index=True)
 

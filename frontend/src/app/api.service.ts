@@ -397,6 +397,8 @@ export interface ToolApproval {
   reason?: string;
 }
 
+/** The agent's message yours replies to (a message's meta.reply_to). */
+export interface ReplyRef { message_id: string; agent_id: string; agent: string; text: string }
 export type HuddleRouting = 'lead' | 'router';
 
 export interface Thread {
@@ -1310,14 +1312,18 @@ export class Api {
   setLead(threadId: string, agent_id: string) {
     return this.http.put<Thread>(`/api/threads/${threadId}/lead`, { agent_id });
   }
+  /** The goal whose huddle this is (null: an ordinary chat or huddle). */
+  threadGoal(threadId: string) {
+    return this.http.get<{ goal_id: string | null }>(`/api/threads/${threadId}/goal`);
+  }
   setRouting(threadId: string, routing: HuddleRouting) {
     return this.http.put<Thread>(`/api/threads/${threadId}/routing`, { routing });
   }
   messages(threadId: string) { return this.http.get<Message[]>(`/api/threads/${threadId}/messages`); }
   /** `now`: if the agent is working, interrupt it instead of waiting for its next action. */
-  send(threadId: string, content: string, attachmentIds: string[] = [], now = false) {
+  send(threadId: string, content: string, attachmentIds: string[] = [], now = false, replyTo: string | null = null) {
     return this.http.post<{ accepted: boolean; job_id: string; agent_id: string; thread: Thread }>(
-      `/api/threads/${threadId}/messages`, { content, attachment_ids: attachmentIds, now });
+      `/api/threads/${threadId}/messages`, { content, attachment_ids: attachmentIds, now, reply_to: replyTo });
   }
   /** Send now for a message that's waiting for the agent's next action. */
   sendNow(threadId: string, messageId: string) {

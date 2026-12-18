@@ -144,7 +144,10 @@ def told(job_id: str, name: str) -> str:
 
 def entry(row: SteeringMessage) -> dict[str, Any]:
     """A message as it's kept with a run or on a plan."""
-    return {"id": row.id, "text": row.text, "attachments": list((row.meta or {}).get("attachments") or [])}
+    from . import huddles
+
+    note = huddles.reply_note((row.meta or {}).get("reply_to"), row.agent_id)
+    return {"id": row.id, "text": f"{note}\n{row.text}" if note else row.text, "attachments": list((row.meta or {}).get("attachments") or [])}
 
 
 def note(messages: list[dict], *, interrupted: bool = False) -> str:

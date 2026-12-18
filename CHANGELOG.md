@@ -5,6 +5,8 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 ## Unreleased
 
 - **Huddle router:** a huddle can have a model pick which member answers a message that mentions nobody, instead of always the lead. Choose it in the huddle's header; the chat shows who was picked and why, and the lead still answers when the router isn't sure, fails or takes too long. Its model and time limit are on **Settings → System**. Off by default.
+- **Reply to one agent in a huddle:** a Reply button on each agent's message sends your next message to that agent, with a quote of what you're answering. Replying to an agent's answer in Telegram or Discord does the same.
+- **Telegram and Discord:** replying to any part of a long answer that was split up continues its conversation. Only the last part did before, and a reply to an earlier one started a message to the topic's or channel's own agent.
 - **Pages opened:** an answer that involved web pages has a list of them under it, including the ones its delegates read, and marks those the answer doesn't link. Agent HQ keeps the list itself, for every agent.
 - **Sources a delegate forgets** are no longer lost: Agent HQ adds the ones a delegated result doesn't list, marked as opened but not listed. Web pages also come back with their publication date when they give one.
 - **Traces of Send now** show how long the agent took to react after you pressed it, as well as how long the message had waited.

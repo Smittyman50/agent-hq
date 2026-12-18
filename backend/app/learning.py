@@ -203,13 +203,14 @@ def last_reply(thread_id: str) -> Message | None:
     return next((m for m in rows if (m.meta or {}).get("job_id")), None)
 
 
-def user_said(thread_id: str, text: str) -> None:
+def user_said(thread_id: str, text: str, reply_to: Message | None = None) -> None:
     """A new message from you: if it corrects the last reply, that job gets a look (and, with
-    evals, a draft test case)."""
+    evals, a draft test case). `reply_to`: the message it replies to, which is then the one it
+    corrects, whoever spoke last."""
     try:
         if not looks_like_correction(text):
             return
-        m = last_reply(thread_id)
+        m = reply_to if reply_to is not None and (reply_to.meta or {}).get("job_id") else last_reply(thread_id)
         if m is None:
             return
         from . import evals

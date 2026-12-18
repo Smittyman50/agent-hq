@@ -1576,17 +1576,17 @@ class Runtime:
     async def enqueue_turn(self, thread_id: str, prompt: str, *, from_user: bool = True,
                            event_text: str | None = None, attachments: list[str] | None = None,
                            agent_id: str | None = None, steer: bool = False, now: bool = False,
-                           **meta: Any) -> Job:
+                           reply_to: str | None = None, **meta: Any) -> Job:
         """Queue one turn of a conversation; returns the first job (see enqueue_turns)."""
         jobs = await self.enqueue_turns(thread_id, prompt, from_user=from_user,
                                         event_text=event_text, attachments=attachments,
-                                        agent_id=agent_id, steer=steer, now=now, **meta)
+                                        agent_id=agent_id, steer=steer, now=now, reply_to=reply_to, **meta)
         return jobs[0]
 
     async def enqueue_turns(self, thread_id: str, prompt: str, *, from_user: bool = True,
                             event_text: str | None = None, attachments: list[str] | None = None,
                             agent_id: str | None = None, steer: bool = False, now: bool = False,
-                            **meta: Any) -> list[Job]:
+                            reply_to: str | None = None, **meta: Any) -> list[Job]:
         """Queue a turn of a conversation.
 
         Your message goes to the agents it @mentions (agents not in the conversation yet
@@ -1601,6 +1601,9 @@ class Runtime:
         (app/steering.py). Returns the running job then. With `now` as well, what it's doing
         is interrupted for it (app/interrupt.py).
 
+        `reply_to`: the agent's message yours answers, in a huddle. It goes to that agent
+        unless it mentions someone, without asking a router.
+
         `attachments`: IDs of files you uploaded to this conversation for this message.
         Returns the queued job (a list, for the API; only the first is queued now).
 
@@ -1613,14 +1616,16 @@ class Runtime:
             raise LookupError(f"thread {thread_id} not found")
         args: dict[str, Any] = {"from_user": from_user, "event_text": event_text,
                                 "attachments": attachments, "agent_id": agent_id,
-                                "steer": steer, "now": now}
+                                "steer": steer, "now": now, "reply_to": reply_to}
         if not (from_user and huddles.routed(thread)):
             return await self._hand_out(thread_id, prompt, meta, **args)
         sent = time.monotonic()
         files = att.in_thread(thread_id, attachments or [])
+        replied = huddles.replied_to(thread, reply_to)
         saved = await self.save_message(
             thread_id, Role.user, prompt,
-            **({"attachments": [att.summary(a) for a in files]} if files else {}))
+            **({"attachments": [att.summary(a) for a in files]} if files else {}),
+            **({"reply_to": huddles.reply_ref(replied)} if replied else {}))
         if files:
             att.link([a.id for a in files], saved.id)
 
@@ -1662,7 +1667,8 @@ class Runtime:
 
     async def _hand_out(self, thread_id: str, prompt: str, meta: dict[str, Any], *, from_user: bool,
                         event_text: str | None, attachments: list[str] | None, agent_id: str | None,
-                        steer: bool, now: bool, saved: Message | None = None) -> list[Job]:
+                        steer: bool, now: bool, reply_to: str | None = None,
+                        saved: Message | None = None) -> list[Job]:
         """enqueue_turns: work out who gets the message and queue or steer it. `saved`: your
         message, when it's already in the chat (a huddle with a router)."""
         with db.session() as s:
@@ -1687,6 +1693,14 @@ class Runtime:
         elif huddles.is_member(thread, agent_id):
             targets = [agent_id]
         files = att.in_thread(thread_id, attachments or [])
+        replied = huddles.replied_to(thread, reply_to) if from_user else None
+        away = ""  # who you replied to, if they can't answer here any more
+        if replied is not None and not targets:
+            if huddles.is_member(thread, replied.agent_id) and any(
+                    a.id == replied.agent_id for a in huddles.candidates()):
+                targets = [replied.agent_id]
+            else:
+                away = huddles.reply_ref(replied)["agent"]
         if not targets:
             targets = [await self._route(thread, prompt, files, saved.id)
                        if saved is not None and huddles.routed(thread) else huddles.lead(thread)]
@@ -1698,8 +1712,11 @@ class Runtime:
                 running = None  # you pressed Stop: this is for after it
         if from_user:
             if running is None:  # mid-request it's about the work in progress, not the last reply
-                learning.user_said(thread_id, prompt)  # a correction? the last job gets a look
+                learning.user_said(thread_id, prompt, replied)  # a correction? the last job gets a look
             extra = {"attachments": [att.summary(a) for a in files]} if files else {}
+            if replied is not None:
+                extra["reply_to"] = huddles.reply_ref(replied)
+                meta = {**meta, "reply_to": replied.id}
             if running is not None:
                 extra["steer"] = {"status": steering.WAITING, "job_id": running.id, "agent": owner.name,
                                   "now": now}
@@ -1712,6 +1729,10 @@ class Runtime:
             meta = {**meta, "message_id": msg.id}
             if files and saved is None:
                 att.link([a.id for a in files], msg.id)
+            if away:
+                await self.save_message(
+                    thread_id, Role.event, f"You replied to {away}, who isn't available in this huddle "
+                    f"any more, so {owner.name} gets your message.", agent_id=owner.id, kind="reply_moved")
         elif event_text:
             await self.save_message(thread_id, Role.event, event_text, **meta)
         task = prompt
@@ -1966,7 +1987,7 @@ class Runtime:
                     "mention them yourself to continue.", kind="huddle_limit")
         keep = {k: v for k, v in meta.items()
                 if k in ("message_id", "attachments", "channel_id", "chat_id",
-                         "channel_message_id", "via", "prompt", "cautious", "root")}
+                         "channel_message_id", "via", "prompt", "cautious", "root", "reply_to")}
         if then:
             nxt = load_agent(then[0])
             task = meta.get("prompt") or job.task
@@ -1981,6 +2002,7 @@ class Runtime:
             task = (f"[{by} mentioned you in the huddle.] Read what {by} said in the catch-up "
                     "above and answer it.")
             keep.pop("attachments", None)
+            keep.pop("reply_to", None)
             new_meta = {**keep, "asked": asked, "mentioned_by": by}
         else:
             return
@@ -2191,6 +2213,8 @@ class Runtime:
             heard = huddles.catch_up(thread, agent.id,
                                      exclude_message_id=(job.meta or {}).get("message_id") if job else None,
                                      budget_chars=max(2000, int(window * 3.5 * 0.3)))
+            heard = huddles.with_reply_note(
+                heard, huddles.reply_note((job.meta or {}).get("reply_to") if job else None, agent.id))
             if job and (job.meta or {}).get("everyone"):
                 prompt = ("[The user addressed everyone in the huddle with this message. The other "
                           "members are answering at the same time, so give your own answer.]\n"
@@ -2260,7 +2284,8 @@ class Runtime:
             msg = await self.save_message(thread_id, Role.agent, reply, agent_id=job.assignee_agent_id,
                                           job_id=job.id, **({"pages": pages} if pages else {}))
             await att.link_outputs(self, job.id, msg.id)  # files the agent made this turn
-            await notifications.reply_back(self, thread_id, job, reply, _agent_name(job.assignee_agent_id))
+            await notifications.reply_back(self, thread_id, job, reply, _agent_name(job.assignee_agent_id),
+                                           message_id=msg.id)
             if (job.meta or {}).get("kind") in ("mqtt", "webhook"):
                 # Before the job is done, so whatever waits on the job sees the event in memory
                 await self._capture_event(job, reply)

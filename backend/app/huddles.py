@@ -327,6 +327,52 @@ SIDE_POSTS = ("huddle_finding", "huddle_question", "goal_handoff")
 
 
 CATCH_UP_END = "[End of huddle catch-up]"
+QUOTE_CHARS = 600
+
+
+def replied_to(thread: Thread, message_id: str | None) -> Message | None:
+    """The agent's message yours replies to, if that decides who gets it: in a huddle, but
+    not a goal's (an agent waiting there for your answer takes your next message as it)."""
+    from . import workitems
+
+    if not message_id or not thread.huddle:
+        return None
+    with db.session() as s:
+        m = s.get(Message, message_id)
+    if m is None or m.thread_id != thread.id or m.role != Role.agent or not m.agent_id:
+        return None
+    return None if workitems.goal_huddle(thread.id) is not None else m
+
+
+def _quote(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def reply_ref(m: Message) -> dict[str, str]:
+    """What your message keeps about the one it replies to, for the chat to show."""
+    return {"message_id": m.id, "agent_id": m.agent_id or "",
+            "agent": _names().get(m.agent_id or "", "an agent"), "text": _quote(m.content, 160)}
+
+
+def reply_note(message_id: str | None, agent_id: str) -> str:
+    """For the agent given a reply of yours: which message it's about ("" if none)."""
+    if not message_id:
+        return ""
+    with db.session() as s:
+        m = s.get(Message, message_id)
+    if m is None:
+        return ""
+    whose = "your message" if m.agent_id == agent_id else f"{_names().get(m.agent_id or '', 'an agent')}'s message"
+    return f'[The user is replying to {whose}: "{_quote(m.content, QUOTE_CHARS)}"]'
+
+
+def with_reply_note(heard: str, note: str) -> str:
+    """The catch-up with that note as its last line: inside it, so memory and the library
+    are still searched with your message alone (own_message)."""
+    if not note:
+        return heard
+    return (heard.removesuffix(CATCH_UP_END) or "[Huddle]\n") + note + "\n" + CATCH_UP_END
 
 
 def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = None,

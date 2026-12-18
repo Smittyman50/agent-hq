@@ -4,7 +4,7 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
-import { AgentDef, Api, Attachment, DesktopState, HqEvent, HuddleRouting, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
+import { AgentDef, Api, Attachment, DesktopState, HqEvent, HuddleRouting, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, ReplyRef, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
 import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
@@ -77,6 +77,9 @@ function sourcesMd(list: unknown): string {
               }
             </span>
             <strong>Huddle</strong>
+            @if (goalHuddle()) {
+              <span class="muted huddle-lead">{{ agentName(lead()) }} leads</span>
+            } @else {
             <span class="add-member">
               <button type="button" class="ghost huddle-lead" (click)="routingMenu.set(!routingMenu())"
                       title="Who answers messages that mention nobody">
@@ -92,6 +95,7 @@ function sourcesMd(list: unknown): string {
                 </div>
               }
             </span>
+            }
           } @else {
             <hq-avatar [agent]="agentById(thread()?.agent_id)" [size]="30" [active]="isActive(thread()?.agent_id)" />
             <strong>{{ agentName(thread()?.agent_id) }}</strong>
@@ -290,8 +294,13 @@ function sourcesMd(list: unknown): string {
                     </details>
                   }
                 }
-                @if (m.meta?.['job_id']) {
+                @if (m.meta?.['job_id'] || canReply(m)) {
                   <div class="rate" [class.rated]="!!fb(m)">
+                    @if (canReply(m)) {
+                      <button type="button" class="rate-btn" [title]="'Reply to ' + agentName(m.agent_id)" (click)="replyTo(m)">
+                        <hq-icon name="reply" [size]="14" /></button>
+                    }
+                    @if (m.meta?.['job_id']) {
                     <button type="button" class="rate-btn" [class.on]="fb(m)?.rating === 'up'"
                       [title]="fb(m)?.rating === 'up' ? 'Clear your rating' : 'Good reply'" (click)="rate(m, 'up')">
                       <hq-icon name="thumbs-up" [size]="14" /></button>
@@ -304,6 +313,7 @@ function sourcesMd(list: unknown): string {
                       <hq-icon name="goal" [size]="14" /></button>
                     @if (fb(m)?.comment && noteFor() !== m.id) {
                       <button type="button" class="rate-note" title="Edit your note" (click)="openNote(m)">“{{ fb(m)!.comment }}”</button>
+                    }
                     }
                   </div>
                   @if (noteFor() === m.id) {
@@ -333,6 +343,10 @@ function sourcesMd(list: unknown): string {
                   }
                 </div>
               } @else {
+                @if (replyRef(m); as r) {
+                  <button type="button" class="reply-ref" title="Show the message this replies to" (click)="jumpTo(r.message_id)">
+                    <hq-icon name="reply" [size]="13" /> <strong>{{ r.agent }}</strong> <span class="reply-text">{{ r.text }}</span></button>
+                }
                 @if (m.content) { <div class="body">{{ m.content }}</div> }
                 @if (filesOf(m).length) {
                   @if (m.role === 'user') { <hq-files [files]="filesOf(m)" /> }
@@ -363,6 +377,14 @@ function sourcesMd(list: unknown): string {
         </div>
         <div class="resizer" title="Drag to resize the message box (double-click to reset)"
              (pointerdown)="startResize($event)" (dblclick)="setComposerHeight(DEFAULT_COMPOSER)"></div>
+        @if (replying(); as r) {
+          <div class="reply-bar">
+            <hq-icon name="reply" [size]="14" /> Replying to <strong>{{ agentName(r.agent_id) }}</strong>
+            <span class="reply-text muted">{{ r.content }}</span>
+            <button type="button" class="icon-btn" title="Don't reply to this message" (click)="replying.set(null)">
+              <hq-icon name="x" [size]="14" /></button>
+          </div>
+        }
         @if (pending().length || uploading() || uploadError()) {
           <div class="composer-files">
             <hq-files [files]="pending()" [removable]="true" (remove)="unattach($event)" />
@@ -881,7 +903,10 @@ export class ChatPage implements OnInit, OnDestroy {
     this.stopping.set(false);
     this.pending.set([]);
     this.uploadError.set('');
+    this.replying.set(null);
+    this.goalHuddle.set(false);
     if (!id) return;
+    this.api.threadGoal(id).subscribe(g => { if (this.threadId() === id) this.goalHuddle.set(!!g.goal_id); });
     if (!this.threads().some(t => t.id === id)) this.ws.reloadThreads();  // started elsewhere
     this.api.messages(id).subscribe(m => { this.messages.set(m); this.scroll(); });
     this.sub = this.api.events(id).subscribe(ev => this.onEvent(ev));
@@ -1063,7 +1088,20 @@ export class ChatPage implements OnInit, OnDestroy {
     return names.length === 1 ? `${names[0]} is` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`;
   });
   addable = computed(() => this.ws.enabledAgents().filter(a => !this.isMember(a.id)));
-  placeholder = computed(() => this.busy() && !this.thread()?.huddle
+  // ---- replying to one agent's message: it goes to that agent
+  replying = signal<Message | null>(null);
+  /** A goal's huddle: its lead always answers, so no router and no replies. */
+  goalHuddle = signal(false);
+  canReply(m: Message) { return m.role === 'agent' && !!m.agent_id && !!this.thread()?.huddle && !this.goalHuddle(); }
+  replyRef(m: Message): ReplyRef | null { return m.role === 'user' ? (m.meta?.['reply_to'] as ReplyRef | null) ?? null : null; }
+  replyTo(m: Message) {
+    this.replying.set(m);
+    setTimeout(() => this.draftBox()?.nativeElement.focus());
+  }
+
+  placeholder = computed(() => this.replying()
+    ? `Reply to ${this.agentName(this.replying()!.agent_id)}…`
+    : this.busy() && !this.thread()?.huddle
     ? `Add to what ${this.agentName(this.lead())} is doing… it's picked up at the next action (Ctrl+Enter: now)`
     : this.thread()?.huddle
     ? `Message the huddle… @name for one agent, @huddle for everyone; otherwise ${this.routed() ? 'the router picks who' : this.agentName(this.lead())} answers`
@@ -1196,19 +1234,21 @@ export class ChatPage implements OnInit, OnDestroy {
 
   send(now = false) {
     const id = this.threadId(); const text = this.draft.trim();
-    const files = this.pending();
+    const files = this.pending(); const reply = this.replying();
     if (!id || (!text && !files.length) || this.uploading()) return;
     this.draft = '';
     this.pending.set([]);
     this.uploadError.set('');
     this.busy.set(true);
     this.mentionAt.set(null);
-    this.api.send(id, text, files.map(f => f.id), now).subscribe({
+    this.replying.set(null);
+    this.api.send(id, text, files.map(f => f.id), now, reply?.id ?? null).subscribe({
       next: r => this.applyThread(r?.thread),  // a mention may have made it a huddle
       error: e => {
         this.busy.set(false);
         this.draft = text;
         this.pending.set(files);
+        this.replying.set(reply);
         this.uploadError.set(e.error?.detail ?? 'Could not send');
       },
     });

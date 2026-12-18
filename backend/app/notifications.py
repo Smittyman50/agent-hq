@@ -399,7 +399,10 @@ async def deliver(notice: Notice, ch: NotificationChannel, chat_ids: list[str] |
     for chat_id in (destinations(ch, notice) if chat_ids is None else chat_ids):
         try:
             async with asyncio.timeout(30):
-                mid = await drv.send(notice, chat_id, decisions=ch.decisions_allowed)
+                sent = await drv.send(notice, chat_id, decisions=ch.decisions_allowed)
+            *parts, mid = sent if isinstance(sent, list) and sent else [sent]
+            for part in parts:  # so a reply to any part of a long answer is a reply to it
+                _record(notice, ch, chat_id, part, status="part")
             _record(notice, ch, chat_id, mid or "")
             ok = True
         except Exception as e:
@@ -408,10 +411,11 @@ async def deliver(notice: Notice, ch: NotificationChannel, chat_ids: list[str] |
     return ok
 
 
-def _record(notice: Notice, ch: NotificationChannel, chat_id: str, message_id: str, error: str = "") -> None:
+def _record(notice: Notice, ch: NotificationChannel, chat_id: str, message_id: str, error: str = "",
+            status: str = "") -> None:
     with db.session() as s:
         s.add(NoticeDelivery(notice_id=notice.id, channel_id=ch.id, chat_id=str(chat_id),
-                             message_id=str(message_id), status="failed" if error else "sent",
+                             message_id=str(message_id), status=status or ("failed" if error else "sent"),
                              error=error[:500]))
         row = s.get(NotificationChannel, ch.id)
         if row is not None:
@@ -737,7 +741,7 @@ class Inbox:
                          + (_agent_name(ch.default_agent_id) or "an agent") + ".")
         if n.ref_kind == "job" and await self._steer(ch, sender, n, text, message_id, now=now):
             return Reply(ack=True)
-        await self._post(ch, sender, n.thread_id, text, message_id, now=now)
+        await self._post(ch, sender, n.thread_id, text, message_id, now=now, reply_to=n.message_id or None)
         _log_in(ch.id, "reply", sender, _cut(text, 300), notice_id=n.id, thread_id=n.thread_id)
         return Reply(ack=True)
 
@@ -757,8 +761,9 @@ class Inbox:
         return True
 
     async def _post(self, ch: NotificationChannel, sender: Sender, thread_id: str, text: str,
-                    message_id: str, *, now: bool = False) -> None:
-        await self.rt.enqueue_turn(thread_id, text, steer=True, now=now, channel_id=ch.id, chat_id=sender.where,
+                    message_id: str, *, now: bool = False, reply_to: str | None = None) -> None:
+        """`reply_to`: the agent's message in the conversation this answers, if known."""
+        await self.rt.enqueue_turn(thread_id, text, steer=True, now=now, reply_to=reply_to, channel_id=ch.id, chat_id=sender.where,
                                    channel_message_id=message_id, via=ch.name)
         await self.linger(thread_id, ch.id, sender.where)
 
@@ -852,7 +857,8 @@ class Inbox:
 
 HELP = ("Agent HQ\n"
         "• Buttons decide requests. Or reply to a request with approve or deny, and a note after it.\n"
-        "• Reply to any other notice or agent message to continue that conversation.\n"
+        "• Reply to any other notice or agent message to continue that conversation. In a chat with "
+        "several agents, the one you reply to answers.\n"
         "• Write without replying to talk to this channel's default agent.\n"
         "• If an agent is working, your message waits for its next action. /now <message> interrupts it "
         "instead; as a reply, it interrupts the agent you're replying about.\n"
@@ -884,7 +890,7 @@ def _thread_live(thread_id: str | None) -> bool:
 NOT_LINGERING = {"goal", "mqtt", "webhook", "schedule"}
 
 
-async def reply_back(rt, thread_id: str, job, text: str, agent_name: str) -> None:
+async def reply_back(rt, thread_id: str, job, text: str, agent_name: str, *, message_id: str = "") -> None:
     """After a turn: send the agent's reply to the chat it should go to, if any. Never raises.
 
     * a turn you started from a chat: back to that chat;
@@ -922,7 +928,7 @@ async def reply_back(rt, thread_id: str, job, text: str, agent_name: str) -> Non
                 targets.setdefault((m["channel_id"], str(m.get("chat_id") or "")), m.get("channel_message_id"))
         if not targets:
             return
-        notice = Notice(type="agent_reply", thread_id=thread_id, agent_name=agent_name, title=agent_name,
+        notice = Notice(type="agent_reply", thread_id=thread_id, message_id=message_id, agent_name=agent_name, title=agent_name,
                         body=text or "(no reply)", link=link(f"/chat/{thread_id}"))
         with db.session() as s:
             s.add(notice)

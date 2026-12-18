@@ -25,7 +25,19 @@ A conversation starts with one agent. **@mention another agent** in a message, o
 
 **Leaving and deleting:** removing a member keeps its earlier replies in the chat, and the chat stays a huddle. If the lead leaves, the next member in join order leads. A huddle always keeps at least one agent. Deleting an agent removes the huddles it started, and takes it out of the huddles it joined. Those stay, along with the other agents' work.
 
-**API:** `POST /api/threads/{id}/members` `{"agent_id"}` adds a member, `DELETE /api/threads/{id}/members/{agent_id}` removes one, and `PUT /api/threads/{id}/lead` `{"agent_id"}` picks the lead. `PUT /api/threads/{id}/routing` `{"routing": "lead" | "router"}` chooses who answers messages that mention nobody. Threads carry `members`, `lead_agent_id`, `routing` and `huddle`. `GET /api/threads?agent_id=` lists the chats an agent started and the huddles it's in. Posting a message returns the agent that answers first and the thread as it is now.
+**API:** `POST /api/threads/{id}/members` `{"agent_id"}` adds a member, `DELETE /api/threads/{id}/members/{agent_id}` removes one, and `PUT /api/threads/{id}/lead` `{"agent_id"}` picks the lead. `PUT /api/threads/{id}/routing` `{"routing": "lead" | "router"}` chooses who answers messages that mention nobody. Threads carry `members`, `lead_agent_id`, `routing` and `huddle`. `reply_to` (an agent's message ID) with `POST /api/threads/{id}/messages` replies to that agent; the message keeps it in `meta.reply_to`. `GET /api/threads/{id}/goal` says whether it's a goal's huddle. `GET /api/threads?agent_id=` lists the chats an agent started and the huddles it's in. Posting a message returns the agent that answers first and the thread as it is now.
+
+### Replying to one agent
+
+In a huddle, point at an agent's message and click **Reply** (the arrow, next to the rating buttons). Your next message goes to that agent, without asking the router, and shows which message it answers. The × above the message box cancels it.
+
+- **The agent sees what you're replying to:** a short quote of that message comes with yours. Memory and the library are searched with your message alone.
+- **If it's already working,** it gets your reply at its [next action](#messages-while-an-agent-is-working), or right away with **Send now**.
+- **An @mention or `@huddle` in the reply wins:** the message goes to whoever it names, and they see which message you were replying to.
+- **If the agent has left the huddle** or is turned off, the lead (or the router) takes it, and the chat says so. Mention the agent to bring it back.
+- **A correction** ("that's wrong, it's port 8443") counts for the reply you answered, not for whoever spoke last.
+- **From Telegram or Discord,** reply to an agent's answer there: see [Notifications](notifications.md).
+- **Goal huddles** don't have it. An agent waiting there for an answer from you takes your next message as that answer.
 
 ### The huddle router
 

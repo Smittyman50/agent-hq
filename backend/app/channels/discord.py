@@ -148,16 +148,16 @@ class DiscordDriver(Driver):
             {"type": 2, "style": STYLE.get(a["id"], 2), "label": a["label"][:80],
              "custom_id": f"{ACTION_PREFIX}{notice.id}:{a['id']}"[:100]} for a in notice.actions[:5]]}]
 
-    async def send(self, notice, chat_id: str, *, decisions: bool) -> str | None:
+    async def send(self, notice, chat_id: str, *, decisions: bool) -> str | list[str] | None:
         if notice.type == "agent_reply":
-            # An agent's answer: plain text (Discord renders its Markdown). A reply to the
-            # last part continues the conversation.
+            # An agent's answer: plain text (Discord renders its Markdown). A reply to
+            # any part continues the conversation.
             head = f"**{notice.title}**\n" if notice.title else ""
             parts = chunks(notice.body or "(no reply)", CONTENT_LIMIT - len(head) - 10)
-            last = None
+            sent = []
             for i, part in enumerate(parts):
-                last = await self._post(chat_id, {"content": (head if i == 0 else "") + part})
-            return last
+                sent.append(await self._post(chat_id, {"content": (head if i == 0 else "") + part}))
+            return sent
         return await self._post(chat_id, {"embeds": [self.embed(notice, decisions=decisions)],
                                           "components": self.components(notice, decisions=decisions)})
 
