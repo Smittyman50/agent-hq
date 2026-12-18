@@ -11,6 +11,7 @@ embeddings from your model providers.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -301,6 +302,32 @@ def init_storage() -> None:
     except Exception as e:
         log.warning("pgvector not available (%s); memory search falls back to Python", e)
         _pgvector = False
+        return
+    word_index("memory")
+
+
+def word_index(table: str) -> None:
+    """On Postgres: an index for the search's word-by-word fallback (like_words). Without it a
+    question whose words are rare makes Postgres read every row (1.5 s at 5,000 library
+    sections, measured 2026-12-18). Search still works without it, only slower."""
+    try:
+        with db.engine().begin() as c:
+            # Several processes start at once, and IF NOT EXISTS alone can still collide.
+            c.execute(sql("SELECT pg_advisory_xact_lock(hashtext('agent_hq_word_index'))"))
+            c.execute(sql("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+            c.execute(sql(f"CREATE INDEX IF NOT EXISTS {table}_trgm ON {table} USING gin (text gin_trgm_ops)"))
+    except Exception as e:
+        log.warning("no word index on %s (%s); searches for rare words will be slow", table, e)
+
+
+def like_words(q_tokens: set[str]) -> tuple[str, dict[str, str]]:
+    """The word-by-word fallback, for identifiers like pve1 or 10.0.0.5 that full-text search
+    may not split the same way: an SQL condition on `text` and its parameters, or ("", {}).
+    Words under three characters are left to full-text search: the index can't find them, and
+    one such word would make Postgres read every row."""
+    words = sorted(w for w in q_tokens if len(w) >= 3)
+    return (" OR ".join(f"text ILIKE :t{i}" for i in range(len(words))),
+            {f"t{i}": "%" + w.replace("_", "\\_") + "%" for i, w in enumerate(words)})
 
 
 def pgvector_enabled() -> bool:
@@ -369,6 +396,18 @@ async def search(query: str, *, agent_id: str | None = None, thread_id: str | No
             qvec, model = got[0][0], got[1]
     except Exception as e:
         log.warning("query embedding failed (%s); keyword search only", e)
+    floor = await noise_floor(qvec, model, cfg) if strict and qvec is not None and model else None
+    need = float(cfg["min_margin"] if min_margin is None else min_margin)
+    # In a thread: the queries are synchronous, and would hold up every other turn on this worker.
+    return await asyncio.to_thread(
+        _search, query, qvec, model, floor, need, agent_id=agent_id, thread_id=thread_id, k=k,
+        include_retired=include_retired, everything=everything, min_score=min_score, strict=strict, band=band)
+
+
+def _search(query: str, qvec: list[float] | None, model: str | None, floor: float | None, need: float, *,
+            agent_id: str | None, thread_id: str | None, k: int, include_retired: bool,
+            everything: bool, min_score: float, strict: bool, band: float) -> list[Hit]:
+    """The part of search() that reads the database and scores what it finds."""
     q_tokens = tokens(query)
     candidates: dict[str, tuple[Memory, float | None]] = {}
 
@@ -389,9 +428,9 @@ async def search(query: str, *, agent_id: str | None = None, thread_id: str | No
                 f"SELECT id FROM memory WHERE to_tsvector('english', text) @@ "
                 f"websearch_to_tsquery('english', :q) {retired} LIMIT 60"), {"q": words}).fetchall()
             ids = set(sims) | {r[0] for r in fts}
-            if q_tokens:  # identifiers like pve1 or 10.0.0.5 that full-text may not index well
-                like = c.execute(sql(f"SELECT id FROM memory WHERE ({' OR '.join(f'text ILIKE :t{i}' for i in range(len(q_tokens)))}) {retired} LIMIT 60"),
-                                 {f"t{i}": f"%{t}%" for i, t in enumerate(sorted(q_tokens))}).fetchall()
+            cond, likes = like_words(q_tokens)
+            if cond:
+                like = c.execute(sql(f"SELECT id FROM memory WHERE ({cond}) {retired} LIMIT 60"), likes).fetchall()
                 ids |= {r[0] for r in like}
         with db.session() as s:
             for mid in ids:
@@ -407,8 +446,6 @@ async def search(query: str, *, agent_id: str | None = None, thread_id: str | No
                 sim = cosine(qvec, m.embedding) if qvec is not None and m.embedding and m.embedding_model == model else None
                 candidates[m.id] = (m, sim)
 
-    floor = await noise_floor(qvec, model, cfg) if strict and qvec is not None and model else None
-    need = float(cfg["min_margin"] if min_margin is None else min_margin)
     hits = []
     for m, sim in candidates.values():
         if not _scope_ok(m, agent_id, thread_id, everything):

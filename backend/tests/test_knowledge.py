@@ -10,12 +10,13 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
 import pytest
 
-from app import db, knowledge
+from app import db, knowledge, memory
 from app import knowledge_shares as shares
 from app.models import KnowledgeSource
 
@@ -460,3 +461,42 @@ async def test_settings_validation(hq):
     r = await hq.http.put("/api/knowledge/settings", json={"recall_count": 99, "min_score": 2})
     assert r.json()["recall_count"] == 10 and r.json()["min_score"] == 1.0
     _ = Path  # keep import for type hints
+
+
+# --------------------------------------------------------------------------- search speed
+
+
+def test_the_word_fallback_skips_words_its_index_cant_find():
+    cond, params = memory.like_words({"pve1", "10.0.0.5", "vm", "x", "web_vm"})
+    assert params == {"t0": "%10.0.0.5%", "t1": "%pve1%", "t2": "%web\\_vm%"}
+    assert cond == "text ILIKE :t0 OR text ILIKE :t1 OR text ILIKE :t2"
+    assert memory.like_words({"vm"}) == ("", {})
+
+
+@pytest.mark.parametrize("module", [knowledge, memory])
+async def test_a_slow_search_doesnt_hold_up_other_work(hq, monkeypatch, module):
+    def slow(*a, **k):
+        time.sleep(0.5)
+        return []
+
+    monkeypatch.setattr(module, "_search", slow)
+    call = (knowledge.search("backups", collection_ids=["c"]) if module is knowledge else memory.search("backups"))
+    task = asyncio.create_task(call)
+    ticks = 0
+    while not task.done():
+        await asyncio.sleep(0.01)
+        ticks += 1
+    assert await task == [] and ticks >= 10
+
+
+async def test_rare_words_use_the_word_index(hq):
+    from sqlalchemy import text
+
+    if db.engine().dialect.name != "postgresql":
+        pytest.skip("these only exist on Postgres")
+    for table in ("knowledgechunk", "memory"):
+        cond, params = memory.like_words({"pve1", "10.0.0.5", "web_vm"})
+        with db.engine().connect() as c:
+            c.execute(text("SET LOCAL enable_seqscan = off"))  # a near-empty table is read whole otherwise
+            plan = "\n".join(r[0] for r in c.execute(text(f"EXPLAIN SELECT id FROM {table} WHERE {cond}"), params))
+        assert plan.count(f"{table}_trgm") == 3, plan

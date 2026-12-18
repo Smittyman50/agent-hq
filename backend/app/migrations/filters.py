@@ -9,7 +9,7 @@ IGNORE_TABLES = {"checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkp
 # Added at runtime by memory.init_storage() / knowledge.init_storage() when pgvector is
 # available, so they are not in the models. Autogenerate must not propose dropping them.
 RUNTIME_COLUMNS = {("memory", "embedding_vec"), ("knowledgechunk", "embedding_vec")}
-RUNTIME_INDEXES = {"memory_fts", "knowledgechunk_fts"}
+RUNTIME_INDEXES = {"memory_fts", "knowledgechunk_fts", "memory_trgm", "knowledgechunk_trgm"}
 
 
 def include_name(name, type_, parent_names):

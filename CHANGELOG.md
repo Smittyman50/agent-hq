@@ -17,6 +17,7 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 - **Faster first load:** pages other than the chat are loaded when you open them. A tab left open while Agent HQ is updated reloads itself if a page it needs is no longer there.
 - **MQTT events** are handed to agents marked as data, not instructions, like webhooks already were. This is for subscriptions that use the standard prompt; your own prompts are unchanged.
 - **Ask before tools that change things** is now on MQTT subscriptions too (**Settings → Events**), not only webhooks: work an MQTT message starts asks before any tool not marked read-only, even where your rules say Allow. It's on for new subscriptions and off for the ones you already have.
+- **Faster memory and library search:** a question whose words hardly appear in your library no longer makes Postgres read every section, and a search no longer holds up other agents' work on the same worker. The index it needs is made at the first start.
 - **Docker socket proxy:** its image is pinned to a fixed version, so it only changes when you update Agent HQ.
 
 ## 1.0.0 (2026-12-17)

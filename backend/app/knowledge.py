@@ -129,6 +129,8 @@ def init_storage() -> None:
     except Exception as e:
         log.warning("knowledge: pgvector not available (%s); search falls back to Python", e)
         _pgvector = False
+        return
+    memory.word_index("knowledgechunk")
 
 
 def pgvector_enabled() -> bool:
@@ -942,6 +944,17 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
             qvec, model = got[0][0], got[1]
     except Exception as e:
         log.warning("knowledge: query embedding failed (%s); keyword search only", e)
+    floor = await memory.noise_floor(qvec, model) if strict and qvec is not None and model else None
+    need = float(get_settings()["min_margin"] if min_margin is None else min_margin)
+    # In a thread, as in memory.search: the queries would hold up every other turn on this worker.
+    return await asyncio.to_thread(_search, query, qvec, model, floor, need, collection_ids=collection_ids,
+                                   k=k, min_score=min_score, tags=tags, strict=strict, band=band)
+
+
+def _search(query: str, qvec: list[float] | None, model: str | None, floor: float | None, need: float, *,
+            collection_ids: list[str], k: int, min_score: float, tags: list[str] | None,
+            strict: bool, band: float) -> list[Hit]:
+    """The part of search() that reads the database and scores what it finds."""
     q_tokens = memory.tokens(query)
     cands: dict[str, float | None] = {}
     if pgvector_enabled():
@@ -960,10 +973,10 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
                     f"SELECT id FROM knowledgechunk WHERE to_tsvector('english', heading || ' ' || text) @@ "
                     f"websearch_to_tsquery('english', :q) AND {inc} LIMIT 80"), {**params, "q": words}).fetchall():
                 cands.setdefault(r[0], None)
-            if q_tokens:
-                like = " OR ".join(f"text ILIKE :t{i}" for i in range(len(q_tokens)))
-                for r in c.execute(sql(f"SELECT id FROM knowledgechunk WHERE ({like}) AND {inc} LIMIT 80"),
-                                   {**params, **{f"t{i}": f"%{t}%" for i, t in enumerate(sorted(q_tokens))}}).fetchall():
+            cond, likes = memory.like_words(q_tokens)
+            if cond:
+                for r in c.execute(sql(f"SELECT id FROM knowledgechunk WHERE ({cond}) AND {inc} LIMIT 80"),
+                                   {**params, **likes}).fetchall():
                     cands.setdefault(r[0], None)
         with db.session() as s:
             chunks = list(s.exec(select(KnowledgeChunk).where(KnowledgeChunk.id.in_(list(cands))))) if cands else []
@@ -983,8 +996,6 @@ async def search(query: str, *, collection_ids: list[str], k: int = 6, min_score
         sources = {x.id: x for x in s.exec(select(KnowledgeSource).where(
             KnowledgeSource.id.in_(list({d.source_id for d in docs.values()})))).all()}
     own = own_map(list({c.collection_id for c in chunks}))
-    floor = await memory.noise_floor(qvec, model) if strict and qvec is not None and model else None
-    need = float(get_settings()["min_margin"] if min_margin is None else min_margin)
     want_tags = {t.lstrip("#").lower() for t in (tags or []) if t.strip()}
     hits = []
     for ch in chunks:

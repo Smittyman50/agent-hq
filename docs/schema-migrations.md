@@ -76,7 +76,7 @@ Rules for revisions:
   refuses to run with more than one head.
 
 Autogenerate ignores what Agent HQ doesn't own through the models (`app/migrations/filters.py`):
-LangGraph's checkpoint tables, the `embedding_vec` columns, and the `*_fts` indexes.
+LangGraph's checkpoint tables, the `embedding_vec` columns, and the `*_fts` and `*_trgm` indexes.
 
 ## Several machines
 

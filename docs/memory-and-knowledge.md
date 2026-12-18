@@ -38,7 +38,7 @@ On the **Settings → Memory** page you can:
 
 Changing the embedding model re-embeds existing memories (and knowledge documents) in the background. **Embed missing** embeds any memory that still has no embedding from the current model and says how many were already done.
 
-- **On Postgres:** the infrastructure compose file uses the `pgvector/pgvector:pg17` image, and Agent HQ enables the extension, adds the vector column and creates the full-text index on startup.
+- **On Postgres:** the infrastructure compose file uses the `pgvector/pgvector:pg17` image, and Agent HQ enables the extension, adds the vector column and creates the full-text and word (`pg_trgm`) indexes on startup.
 - **On SQLite (single-machine dev):** search runs in Python instead. It's fine for thousands of memories.
 
 ### Local embeddings
