@@ -56,7 +56,7 @@ def _changes(**where) -> list[ConfigChange]:
 async def _lab(hq, tmp_path, **extra):
     r = await hq.http.post("/api/tool-servers", json={
         "name": "lab", "transport": "stdio", "command": sys.executable, "args": [str(LAB)],
-        "env": {"LAB_DIR": str(tmp_path)}, **extra})
+        "env": {"LAB_DIR": str(tmp_path)}, "approval_rules": {}, **extra})
     assert r.status_code == 201, r.text
     return r.json()
 

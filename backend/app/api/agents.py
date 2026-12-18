@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
+from .. import approvals
 from ..db import get_session
 from ..models import (AgentDef, LearningMode, ModelProvider, Subscription, SubagentMode, ToolServer, _now,
                       default_subagent_limits)
@@ -246,7 +247,8 @@ def import_agents(body: dict[str, Any], s: Session = Depends(get_session)) -> di
     providers = {p.name: p.id for p in s.exec(select(ModelProvider)).all()}
     for t in body.get("tool_servers", []):
         existing = s.exec(select(ToolServer).where(ToolServer.name == t["name"])).first()
-        row = existing or ToolServer(name=t["name"])
+        row = existing or ToolServer(name=t["name"],
+                                     approval_rules=approvals.starting_rules(bool(t.get("desktop"))))
         for k, v in t.items():
             if k not in ("id", "created_at", "resource_id") and hasattr(row, k):
                 setattr(row, k, v)

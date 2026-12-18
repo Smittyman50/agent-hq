@@ -73,7 +73,7 @@ def fresh():
 async def _server(hq) -> dict:
     return (await hq.http.post("/api/tool-servers", json={
         "name": "pages", "transport": "stdio", "command": sys.executable,
-        "args": [str(Path(__file__).with_name("pages_mcp_server.py"))]})).json()
+        "args": [str(Path(__file__).with_name("pages_mcp_server.py"))], "approval_rules": {}})).json()
 
 
 async def _research(hq, ask: str):

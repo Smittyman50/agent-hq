@@ -313,7 +313,7 @@ export interface ToolServer {
   prefix_tools: boolean;
   desktop: boolean;
   enabled: boolean;
-  approval_rules: Record<string, ApprovalMode>;
+  approval_rules: Record<string, ApprovalMode | 'ask_changes'>;  // ask_changes: only for '*'
   eval_live?: Record<string, boolean>;
   shown_tools?: string[];                    // empty = all
   read_only?: boolean;
@@ -664,7 +664,8 @@ export function blankSubscription(agent_id = ''): Subscription {
 
 export function blankServer(): ToolServer {
   return { name: '', description: '', transport: 'http', url: '', command: null, args: [],
-    env: {}, headers: {}, prefix_tools: true, desktop: false, all_agents: false, enabled: true, approval_rules: {} };
+    env: {}, headers: {}, prefix_tools: true, desktop: false, all_agents: false, enabled: true,
+    approval_rules: { '*': 'ask_changes' } };
 }
 
 export interface KnowledgeSettings { recall: boolean; recall_count: number; min_score: number; min_margin: number; chunk_chars: number; max_file_mb: number; agent_suggestions: boolean; }

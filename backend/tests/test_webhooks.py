@@ -399,7 +399,7 @@ async def test_old_deliveries_are_removed(hq):
 async def _lab_hook(hq, lab, *, cautious=True, agent_kw=None, rules=None):
     srv = (await hq.http.post("/api/tool-servers", json={
         "name": "lab", "transport": "stdio", "command": sys.executable, "args": [str(LAB)],
-        "env": {"LAB_DIR": str(lab)}, **({"approval_rules": rules} if rules else {})})).json()
+        "env": {"LAB_DIR": str(lab)}, "approval_rules": rules or {}})).json()
     ops = await hq.agent(name="Ops", model="fake:operator", tool_server_ids=[srv["id"]])
     handler = ops
     if agent_kw:

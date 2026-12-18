@@ -149,7 +149,11 @@ For every tool on every tool server, you choose under **Settings → Tool server
 - **Ask me:** the call waits for your OK.
 - **Block:** the call is refused, and the agent is told it isn't allowed.
 
-A rule on `*` covers every tool on that server that doesn't have its own rule. A server can suggest a mode for each tool in the tool's MCP metadata (`{"agent_hq/approval": "ask"}`); the workbench does this for the tools that run code. Your rules always win. A tool with no rule and no suggestion is allowed, so your existing tool servers behave exactly as before.
+A rule on `*` covers every tool on that server that doesn't have its own rule. A server can suggest a mode for each tool in the tool's MCP metadata (`{"agent_hq/approval": "ask"}`); the workbench does this for the tools that run code. Your rules always win.
+
+For a tool with no rule and no suggestion, the choice for **Every tool without its own rule** decides:
+- **Ask me, unless read-only:** the tool runs if the server marks it read-only (`readOnlyHint`) or you ticked **Only reads** on the server, and asks you otherwise. A server you add starts with this, except one that controls an agent desktop.
+- **Server's suggestion, else allow:** the tool runs. Desktops use this, and so do servers added before version 1.1 unless you change it.
 
 Every call and its decision (ran, blocked, denied, not approved in time) is logged for the [sentry](sentry.md), which tells you when a tool that can change things ran on Allow only because nothing was set for it (R6), or when an agent went around a call you refused (R3).
 

@@ -4,6 +4,7 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 
 ## Unreleased
 
+- **Tool servers you add** now ask before any tool the server doesn't mark read-only or suggest a setting for, instead of allowing it. It's a new choice for **Every tool without its own rule** under a server's **Approvals**. Servers you already have keep their settings, and desktops still don't ask before each click.
 - **Huddle router:** a huddle can have a model pick which member answers a message that mentions nobody, instead of always the lead. Choose it in the huddle's header; the chat shows who was picked and why, and the lead still answers when the router isn't sure, fails or takes too long. Its model and time limit are on **Settings → System**. Off by default.
 - **Reply to one agent in a huddle:** a Reply button on each agent's message sends your next message to that agent, with a quote of what you're answering. Replying to an agent's answer in Telegram or Discord does the same.
 - **Telegram and Discord:** replying to any part of a long answer that was split up continues its conversation. Only the last part did before, and a reply to an earlier one started a message to the topic's or channel's own agent.

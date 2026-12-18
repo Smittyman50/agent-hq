@@ -248,7 +248,8 @@ class ToolServer(SQLModel, table=True):
     desktop: bool = False
     # Approvals, per tool: {"run_shell": "ask", "*": "allow"} with modes allow | ask | block.
     # A tool with no rule (and no "*") uses what the server suggests in the tool's MCP
-    # metadata ("agent_hq/approval"), else allow.
+    # metadata ("agent_hq/approval"), else allow. "*" can also be "ask_changes": the server's
+    # suggestion, else allow if the tool is marked read-only, else ask.
     approval_rules: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     # Evals: tools that may run for real in a test when a case has no recording for the call
     # ({"list_vms": true}); unset tools follow the server's read-only hint. Only tools set to

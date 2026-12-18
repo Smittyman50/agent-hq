@@ -163,7 +163,7 @@ const KEPT = '(saved, encrypted)';
         <div class="inline">
           <label class="check"><input type="checkbox" name="prefix" [(ngModel)]="d.prefix_tools"> Prefix tool names</label>
           <label class="check" title="Its tools pause while you have control of the desktop, and agents using it can ask you to take over">
-            <input type="checkbox" name="desktop" [(ngModel)]="d.desktop"> Controls an agent desktop</label>
+            <input type="checkbox" name="desktop" [ngModel]="d.desktop" (ngModelChange)="setDesktop(d, $event)"> Controls an agent desktop</label>
           @if (!d.desktop && !d.resource_id) {
             <label class="check" title="Every agent gets this server without ticking it, e.g. MQTT or the web reader. Sub-agents too.">
               <input type="checkbox" name="all_agents" [(ngModel)]="d.all_agents"> All agents</label>
@@ -172,6 +172,10 @@ const KEPT = '(saved, encrypted)';
             <input type="checkbox" name="readonly" [(ngModel)]="d.read_only"> Only reads</label>
           <label class="check"><input type="checkbox" name="enabled" [(ngModel)]="d.enabled"> Enabled</label>
         </div>
+        @if (!d.id && d.approval_rules['*'] === 'ask_changes') {
+          <p class="hint inline-hint">Its tools start on <b>Ask me</b>, except ones the server marks read-only or
+            suggests a setting for. You can change that per tool once it's saved.</p>
+        }
         @if (error()) { <p class="error">{{ error() }}</p> }
         <div class="actions">
           <button type="submit">Save</button>
@@ -190,6 +194,7 @@ const KEPT = '(saved, encrypted)';
             <tr><td></td><td><i>Every tool without its own rule</i></td>
               <td><select [name]="'rule_all'" [ngModel]="d.approval_rules['*'] ?? ''" (ngModelChange)="setRule(d, '*', $event)">
                 <option value="">Server's suggestion, else allow</option>
+                <option value="ask_changes">Ask me, unless read-only</option>
                 @for (m of modes; track m.value) { <option [value]="m.value">{{ m.label }}</option> }</select></td><td></td><td></td></tr>
             @for (t of tools(); track t.name) {
               <tr><td class="center"><input type="checkbox" [name]="'shown_' + t.name" [checked]="isShown(d, t)"
@@ -342,11 +347,20 @@ export class ToolsPage implements OnInit {
   }
 
   defaultFor(d: ToolServer, t: ProbedTool): ApprovalMode {
-    return d.approval_rules['*'] ?? t.suggested_approval ?? 'allow';
+    const all = d.approval_rules['*'];
+    if (all && all !== 'ask_changes') return all;
+    return t.suggested_approval ?? (all && !t.read_only_hint && !d.read_only ? 'ask' : 'allow');
+  }
+
+  /** A new desktop server doesn't start on ask: it would ask before every click. */
+  setDesktop(d: ToolServer, on: boolean) {
+    d.desktop = on;
+    if (!d.id && (on ? d.approval_rules['*'] === 'ask_changes' : !d.approval_rules['*']))
+      this.setRule(d, '*', on ? '' : 'ask_changes');
   }
 
   setRule(d: ToolServer, tool: string, mode: string) {
-    if (mode) d.approval_rules[tool] = mode as ApprovalMode;
+    if (mode) d.approval_rules[tool] = mode as ApprovalMode | 'ask_changes';
     else delete d.approval_rules[tool];
     d.approval_rules = { ...d.approval_rules };
   }

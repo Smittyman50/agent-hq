@@ -53,6 +53,70 @@ async def test_probe_shows_the_servers_suggested_approvals(hq, workdir):
     assert bad.status_code == 422
 
 
+def test_ask_changes_lets_only_read_only_tools_run_unasked():
+    from app import audit
+    from app.approvals import META_KEY, mode_for
+
+    rules = {"*": "ask_changes"}
+    assert mode_for(rules, "delete_vm") == "ask"
+    assert mode_for(rules, "list_vms", read_only=True) == "allow"
+    # What the server suggests and your own rule for the tool both come first.
+    assert mode_for(rules, "write_file", {META_KEY: "allow"}) == "allow"
+    assert mode_for(rules, "list_vms", {META_KEY: "ask"}, read_only=True) == "ask"
+    assert mode_for({**rules, "delete_vm": "block"}, "delete_vm") == "block"
+    assert mode_for({}, "delete_vm") == "allow"  # a server without the rule is as before
+    assert audit.mode_source(rules, "delete_vm", None) == "server"
+    assert audit.mode_source({}, "delete_vm", None) == "default"
+
+
+PLAIN = """
+from fastmcp import FastMCP
+m = FastMCP("plain")
+@m.tool(annotations={"readOnlyHint": True})
+def look() -> str: return "seen"
+@m.tool
+def run_python(code: str) -> str: return "ran it"
+m.run()
+"""
+
+
+async def test_a_new_server_asks_before_tools_not_marked_read_only(hq):
+    await hq.start_worker()
+    body = {"name": "plain", "transport": "stdio", "command": sys.executable, "args": ["-c", PLAIN]}
+    srv = (await hq.http.post("/api/tool-servers", json=body)).json()
+    assert srv["approval_rules"] == {"*": "ask_changes"}
+    tools = {t["name"]: t["approval"] for t in (await hq.http.get(f"/api/tool-servers/{srv['id']}/tools")).json()}
+    assert tools == {"look": "allow", "run_python": "ask"}
+
+    a = await hq.agent(name="Flint", model="fake:coder", tool_server_ids=[srv["id"]])
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "go")
+    [req] = await _pending(hq)
+    assert req["tool"] == "run_python"
+    await hq.http.post(f"/api/tool-approvals/{req['id']}/decide", json={"approve": True})
+    assert "ran it" in (await hq.wait_agent_replies(t["id"], 1))[0]
+
+    # Ticking Only reads on the server covers every tool.
+    await hq.http.put(f"/api/tool-servers/{srv['id']}", json={**srv, "read_only": True})
+    tools = {t["name"]: t["approval"] for t in (await hq.http.get(f"/api/tool-servers/{srv['id']}/tools")).json()}
+    assert tools == {"look": "allow", "run_python": "allow"}
+
+
+async def test_who_starts_on_ask_changes(hq):
+    async def add(**body):
+        return await hq.http.post("/api/tool-servers", json={"url": "http://x:1/mcp", **body})
+
+    assert (await add(name="screen", desktop=True)).json()["approval_rules"] == {}
+    assert (await add(name="open", approval_rules={})).json()["approval_rules"] == {}
+    assert (await add(name="bad", approval_rules={"a_tool": "ask_changes"})).status_code == 422
+    # An import keeps what the export says, and a server it says nothing about starts careful.
+    await hq.http.post("/api/agents/import", json={"tool_servers": [
+        {"name": "kept", "url": "http://x:2/mcp", "approval_rules": {}},
+        {"name": "fresh", "url": "http://x:3/mcp"}, {"name": "open", "description": "again"}]})
+    rules = {t["name"]: t["approval_rules"] for t in (await hq.http.get("/api/tool-servers")).json()}
+    assert rules["kept"] == {} and rules["fresh"] == {"*": "ask_changes"} and rules["open"] == {}
+
+
 async def test_call_waits_for_approval_then_runs(hq, workdir, monkeypatch):
     from app import subagents
     sent = []

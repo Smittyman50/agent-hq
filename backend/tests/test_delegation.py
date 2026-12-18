@@ -171,7 +171,7 @@ async def test_worker_uses_registered_mcp_tool(hq):
     await hq.start_worker()
     srv = (await hq.http.post("/api/tool-servers", json={
         "name": "demo", "transport": "stdio", "command": sys.executable,
-        "args": [str(DEMO_MCP)]})).json()
+        "args": [str(DEMO_MCP)], "approval_rules": {}})).json()
     probe = await hq.http.get(f"/api/tool-servers/{srv['id']}/tools")
     assert probe.status_code == 200 and probe.json()[0]["name"] == "add"
     await hq.agent(name="Calc", description="Adds", model="fake:worker", tool_server_ids=[srv["id"]])

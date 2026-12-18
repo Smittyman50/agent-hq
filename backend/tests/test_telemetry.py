@@ -174,7 +174,7 @@ async def test_real_mcp_tool_call_exports_only_the_tool_span(hq):
     await hq.start_worker()
     srv = (await hq.http.post("/api/tool-servers", json={
         "name": "demo", "transport": "stdio", "command": sys.executable,
-        "args": [str(Path(__file__).parent / "demo_mcp_server.py")]})).json()
+        "args": [str(Path(__file__).parent / "demo_mcp_server.py")], "approval_rules": {}})).json()
     await hq.agent(name="Calc", description="Adds", model="fake:worker", tool_server_ids=[srv["id"]])
     b = await hq.agent(name="Boss", model="fake:boss", delegates=["*"])
     t = await hq.thread(b["id"])

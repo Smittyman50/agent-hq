@@ -3,7 +3,7 @@
 Rules live on each tool server (Settings → Tool servers → Approvals), keyed by tool name, with
 "*" for the server's default:
 
-* **allow**: the call just runs (the default for tools with no rule).
+* **allow**: the call just runs.
 * **ask**: the call waits for you. An approval card appears in the conversation and in
   the Requests inbox (and on MQTT). Approve, approve and don't ask again for a while in
   that conversation, or deny with a note. If nobody decides within
@@ -13,6 +13,10 @@ Rules live on each tool server (Settings → Tool servers → Approvals), keyed 
 A server can suggest a mode for each of its tools in the tool's MCP metadata
 (`{"agent_hq/approval": "ask"}`); the workbench does this for tools that run code. Your
 rules always win. Sub-agents follow the same rules as everyone else.
+
+A tool with no rule and no suggestion is allowed, unless the server's "*" rule is
+**ask_changes**: then it's allowed only when the server marks it read-only (or you marked
+the whole server so), and asks otherwise. Servers you add start with that rule.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from . import db
 from .models import ToolApproval, ToolServer
 
 MODES = ("allow", "ask", "block")
+ASK_CHANGES = "ask_changes"  # only for "*": ask unless suggested otherwise or read-only
 META_KEY = "agent_hq/approval"
 
 
@@ -39,14 +44,23 @@ def suggested(meta: dict[str, Any] | None) -> str | None:
     return mode if mode in MODES else None
 
 
-def mode_for(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | None = None) -> str:
+def starting_rules(desktop: bool = False) -> dict[str, str]:
+    """The rules of a server added without any. Not for a desktop's: its clicks and typing
+    aren't marked read-only, and asking before each one would make it unusable."""
+    return {} if desktop else {"*": ASK_CHANGES}
+
+
+def mode_for(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | None = None,
+             read_only: bool = False) -> str:
     """The mode for one tool: its own rule, else the server's "*" rule, else the server's
-    suggestion, else allow."""
+    suggestion, else allow (with "*" on ask_changes: allow if it's read-only, else ask)."""
     rules = rules or {}
     for key in (tool, "*"):
         if rules.get(key) in MODES:
             return rules[key]
-    return suggested(meta) or "allow"
+    if mode := suggested(meta):
+        return mode
+    return "ask" if rules.get("*") == ASK_CHANGES and not read_only else "allow"
 
 
 def key(approval_id: str) -> str:

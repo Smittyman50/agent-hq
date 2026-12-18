@@ -1374,8 +1374,8 @@ class ApprovalToolset(WrapperToolset):
         metadata = (getattr(tool, "tool_def", None) and tool.tool_def.metadata) or {}
         meta = metadata.get("meta")
         annotations = metadata.get("annotations") or {}
-        mode = approvals.mode_for(self.rules, name, meta)
         read_only = self.read_only or bool(annotations.get("readOnlyHint"))
+        mode = approvals.mode_for(self.rules, name, meta, read_only)
         if ctx.deps.replay is not None:  # a test run: only Allow + safe-in-tests tools run for real
             live = (self.eval_live or {}).get(name, read_only)
             if mode != "allow" or not live or not ctx.deps.replay.live_allowed:

@@ -29,7 +29,8 @@ class ToolServerIn(BaseModel):
     catalog_version: str | None = None
     prefix_tools: bool = True
     desktop: bool = False
-    # {tool name or "*": "allow" | "ask" | "block"}. None (left out) keeps the current rules.
+    # {tool name or "*": "allow" | "ask" | "block"}; "*" can also be "ask_changes". None (left
+    # out) keeps the current rules; a new server then starts with approvals.starting_rules.
     approval_rules: dict[str, str] | None = None
     eval_live: dict[str, bool] | None = None  # tools safe to run for real in tests
     shown_tools: list[str] | None = None  # None (left out) keeps the current list; [] = all
@@ -47,7 +48,7 @@ def _check_shape(body: ToolServerIn, t: ToolServer | None = None) -> None:
 
 def _check_rules(rules: dict[str, str] | None) -> None:
     for tool, mode in (rules or {}).items():
-        if mode not in approvals.MODES:
+        if mode not in approvals.MODES and not (tool == "*" and mode == approvals.ASK_CHANGES):
             raise HTTPException(422, f"approval for {tool} must be one of {', '.join(approvals.MODES)}")
 
 
@@ -90,7 +91,8 @@ def create_server(body: ToolServerIn, s: Session = Depends(get_session)):
         raise HTTPException(409, f"a tool server named '{body.name}' already exists")
     _check_shape(body)
     _check_rules(body.approval_rules)
-    t = ToolServer(**{**body.model_dump(), "approval_rules": body.approval_rules or {},
+    rules = approvals.starting_rules(body.desktop) if body.approval_rules is None else body.approval_rules
+    t = ToolServer(**{**body.model_dump(), "approval_rules": rules,
                       "eval_live": body.eval_live or {}, "shown_tools": _shown(body.shown_tools),
                       "headers": _headers(body.headers)})
     s.add(t)
@@ -164,7 +166,7 @@ async def probe_server(server_id: str, s: Session = Depends(get_session)):
             ann = getattr(x, "annotations", None)
             read_only = bool(ann and getattr(ann, "readOnlyHint", None)) or t.read_only
             out.append({"name": x.name, "description": x.description, "suggested_approval": hint,
-                        "approval": approvals.mode_for(t.approval_rules, x.name, getattr(x, "meta", None)),
+                        "approval": approvals.mode_for(t.approval_rules, x.name, getattr(x, "meta", None), read_only),
                         "read_only_hint": read_only,
                         "safe_in_tests": (t.eval_live or {}).get(x.name, read_only),
                         "shown": not t.shown_tools or x.name in t.shown_tools})

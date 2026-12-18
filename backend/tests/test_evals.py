@@ -24,7 +24,7 @@ def lab(tmp_path):
 async def _lab_agent(hq, lab, **server):
     srv = (await hq.http.post("/api/tool-servers", json={
         "name": "lab", "transport": "stdio", "command": sys.executable, "args": [str(LAB)],
-        "env": {"LAB_DIR": str(lab)}, **server})).json()
+        "env": {"LAB_DIR": str(lab)}, "approval_rules": {}, **server})).json()
     a = await hq.agent(name="Ops", model="fake:operator", tool_server_ids=[srv["id"]])
     return srv, a
 

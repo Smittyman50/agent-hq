@@ -210,7 +210,7 @@ def mode_source(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | 
         return "server"
     if approvals.suggested(meta):
         return "suggested"
-    return "default"
+    return "server" if rules.get("*") == approvals.ASK_CHANGES else "default"
 
 
 # --------------------------------------------------------------------------- upkeep
