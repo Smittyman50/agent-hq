@@ -562,7 +562,7 @@ async def _window_for(agent: AgentDef, pid: str | None, model: str | None,
             return found, source
         if p.kind == ProviderKind.ollama:
             return int(cfg["local_window"]), "a guess: Ollama's smallest default (set it on the agent)"
-        return int(cfg["cloud_window"]), "the default for cloud models"
+        return int(cfg["cloud_window"]), "the default when the provider does not report one"
     return int(cfg["cloud_window"]), "the default"
 
 
