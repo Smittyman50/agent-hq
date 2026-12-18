@@ -86,7 +86,7 @@ Every model call has to fit the agent's **context window**, and Ollama silently 
 1. the agent's own **Context window** setting (Settings → Agents), for a deliberately smaller window;
 2. the provider's **Per-model context windows** (Settings → Model providers), for a server whose models each run with their own size (Basalt: qwen4 65,536). Leave the agent's field blank to use it;
 3. what the provider reports: for Ollama, the loaded model's context (`/api/ps`), else a Modelfile's `num_ctx` (`/api/show`); for vLLM-style servers, `max_model_len`;
-4. a default: 4,096 for Ollama (the smallest it picks), 128K for cloud models.
+4. a default: 4,096 for Ollama (the smallest it picks), 128K for every other provider, local OpenAI-compatible servers included.
 
 **A server's refusal wins.** When a server refuses a request as too long and says its limit (Basalt: "exceeds the context (65536)"; vLLM: "maximum context length is N"), Agent HQ saves that limit as the model's window on the provider, notes it in the conversation, trims to it and tries again on the same model before falling back. A stated limit smaller than any of the above replaces it.
 
@@ -107,7 +107,7 @@ The agent editor shows the window it's using, where the number came from, how ma
 - **Trimming, within a turn.** During a long run of tool calls, older tool results are shortened, harder as the run nears the window. The size estimate is self-correcting: each model response reports how many tokens its request really took (tool definitions included, and models such as Qwen count code and JSON at about 3 characters a token, not 3.5), so the trimmer compares that with its own estimate and trims to the real figure. Without this, a long coding run could look 24k tokens to Agent HQ while the model received 32k, and the next tool call came back cut off.
 - **A warning,** once a day per conversation, when an agent's instructions alone don't fit its window. The instructions include its prompt, your profile, skills, memories, knowledge excerpts and tools. When that happens, Ollama is already cutting them.
 
-The thresholds, the summary length, the room kept for tools and the reply, and the default windows are under **Settings → System → Long conversations**.
+The thresholds, the summary length, the room kept for tools and the reply, and the default windows are under **Settings → System → Long conversations**. The Ollama default shows there only when you have an Ollama provider.
 
 ## Local-first models
 

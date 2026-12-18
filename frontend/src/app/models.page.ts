@@ -61,6 +61,11 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
           @if (current()?.has_api_key) {
             <p class="hint inline-hint">A key is stored. <a href="" (click)="$event.preventDefault(); clearKey()">Remove it</a></p>
           }
+          @if (d.kind === 'ollama') {
+            <p class="hint inline-hint">Ollama's context window is set on its server (OLLAMA_CONTEXT_LENGTH, or num_ctx in a
+              Modelfile; otherwise 4K, 32K or 256K depending on GPU memory). Agent HQ can't change it per request, only
+              fit into it.</p>
+          }
         }
         <label>Max concurrent requests <small>slots: how many model calls may run at once across all workers (0 = no limit)</small>
           <input name="slots" type="number" min="0" max="64" [(ngModel)]="d.max_concurrent"></label>

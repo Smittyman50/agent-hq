@@ -8,6 +8,7 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 - **Sources a delegate forgets** are no longer lost: Agent HQ adds the ones a delegated result doesn't list, marked as opened but not listed. Web pages also come back with their publication date when they give one.
 - **Traces of Send now** show how long the agent took to react after you pressed it, as well as how long the message had waited.
 - **Reports → Live activity** shows which model each agent's tokens went to. The model is named under the agent, and when more than one was used in the window (the fallback took over, or you changed the agent's model) each gets its own row with its requests, tokens, speed and chart.
+- **Settings → System** mentions Ollama only when you have an Ollama provider, and the note on setting Ollama's context window is now on the provider's own form. **Cloud window if unknown** is now **Window if unknown**, since it covers every provider except Ollama, local servers included. Saved values are unchanged.
 
 ## 1.0.0 (2026-12-17)
 

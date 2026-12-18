@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AvatarSettings } from './avatar';
@@ -47,19 +47,22 @@ import { ModelPicker } from './model-picker';
       <div class="inline narrow-row">
         <label>Room for tools and the reply <small>tokens</small>
           <input type="number" min="0" max="32000" step="250" [(ngModel)]="c.reserve_tokens"></label>
-        <label>Ollama window if unknown <small>tokens</small>
-          <input type="number" min="1024" step="1024" [(ngModel)]="c.local_window"></label>
-        <label>Cloud window if unknown <small>tokens</small>
+        <label>Window if unknown <small>tokens</small>
           <input type="number" min="4096" step="1024" [(ngModel)]="c.cloud_window"></label>
+        @if (hasOllama()) {
+          <label>Ollama window if unknown <small>tokens</small>
+            <input type="number" min="1024" step="1024" [(ngModel)]="c.local_window"></label>
+        }
       </div>
+      <p class="hint inline-hint">Window if unknown is used when neither the agent nor its provider sets a window and the
+        provider doesn't report one. It covers cloud models and local OpenAI-compatible servers. A local server's real
+        window is often smaller, so set it under Model providers.</p>
       <div class="narrow-picker">
         <hq-model-picker label="Summary model" [providers]="providers()" [optional]="true" noneLabel="Each agent's own model"
           [(providerId)]="c.provider_id" [(modelName)]="c.model" />
       </div>
       <label class="check"><input type="checkbox" [(ngModel)]="c.warn_overflow"> Warn in the conversation when an agent's
         instructions alone don't fit its window</label>
-      <p class="hint inline-hint">Ollama's window is set on the server (OLLAMA_CONTEXT_LENGTH, or num_ctx in a Modelfile;
-        otherwise 4K, 32K or 256K depending on GPU memory). Agent HQ can't change it per request, only fit into it.</p>
       <label class="narrow">Huddles: turns agents may start per message of yours <small>0–10</small>
         <input type="number" min="0" max="10" [(ngModel)]="c.huddle_agent_turns"></label>
       <p class="hint inline-hint">In a huddle an agent can @mention another member to hand them the question (say, to
@@ -97,6 +100,7 @@ export class SystemPage implements OnInit, OnDestroy {
 
   conv = signal<ConversationSettings | null>(null);
   providers = signal<ProviderInfo[]>([]);
+  hasOllama = computed(() => this.providers().some(p => p.kind === 'ollama'));
   convNote = signal('');
   pct(x: number) { return Math.round(x * 100); }
   saveConv() {
