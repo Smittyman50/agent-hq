@@ -541,3 +541,50 @@ def test_a_replaced_step_doesnt_count_against_the_plan():
         return {"steps": [{"status": s} for s in st]}
     assert nextactions.outcome(steps("replaced", "done")) == "done"
     assert nextactions.outcome(steps("replaced", "done", "failed")) == "partial"
+
+
+# --------------------------------------------------------------------------- the trace
+
+
+async def test_the_wait_counts_from_when_send_now_was_pressed(hq):
+    """Seen 2026-12-17: a trace said a message had waited 26 seconds, with no way to tell that
+    Send now was only pressed at the end of them."""
+    from datetime import timedelta
+
+    from app import db, steering
+    from app.models import Job, SteeringMessage
+
+    job = Job(origin_thread_id="t", assignee_agent_id="a", task="x")
+    later = steering.add(job, message_id="m1", text="hi", meta={})
+    assert later.now_at is None
+    with db.session() as s:
+        row = s.get(SteeringMessage, later.id)
+        row.created_at -= timedelta(seconds=20)
+        s.add(row)
+        s.commit()
+    row = steering.hurry("m1")
+    assert row.now and 19 < (row.now_at - row.created_at).total_seconds() < 25
+    assert steering.hurry("m1").now_at == row.now_at  # pressed twice: the first counts
+    at_once = steering.add(job, message_id="m2", text="hi", meta={}, now=True)
+    assert at_once.now_at is not None
+
+
+def test_the_trace_gives_both_waits():
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from app import telemetry
+
+    out, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(out))
+    real, telemetry.trace.get_tracer = telemetry.trace.get_tracer, provider.get_tracer
+    try:
+        telemetry.message_span("Scarlett", "hi", 1, 26.2, interrupted=True, now_waited_s=0.4)
+        telemetry.message_span("Scarlett", "hi", 2, 5.0)
+    finally:
+        telemetry.trace.get_tracer = real
+    pressed, waited = (s.attributes for s in out.get_finished_spans())
+    assert pressed["agent_hq.send_now_waited_s"] == 0.4 and pressed["agent_hq.message_waited_s"] == 26.2
+    assert "0.4s after Send now was pressed (26.2s after the message was sent)" in pressed["output.value"]
+    assert "agent_hq.send_now_waited_s" not in waited

@@ -54,6 +54,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from . import opened
 from .config import settings
 
 log = logging.getLogger("agent_hq.nextactions")
@@ -553,6 +554,12 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
                 "again" + (", and put the ones your result rests on in its sources" if worker
                            else ", and link the ones your reply rests on") + "):\n"
                 + source_lines(sources, MAX_SOURCES))
+    more = opened.unlisted(plan.get("opened") or [], sources)
+    if more:
+        why += ("\nPages the steps opened without listing them as sources. If one of your findings "
+                "came from one, " + ("put it in your sources with what it supports" if worker
+                                     else "link it") + "; leave out the rest:\n"
+                + source_lines([{**x, "supports": ""} for x in more]))
     to = ("Return your WorkResult to whoever delegated this" if worker
           else "Write your reply to the user")
     if files:

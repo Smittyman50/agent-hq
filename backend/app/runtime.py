@@ -64,7 +64,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, opened, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -186,6 +186,8 @@ class RunDeps:
     job_id: str | None = None   # the job being executed
     # The tool calls made in this run, kept with the job so a reflection can see them.
     trace: list[dict] = field(default_factory=list)
+    # The web pages it opened, for the sources it forgets to list (app/opened.py).
+    opened: list[dict] = field(default_factory=list)
     # In a test run (app/evals.py): answers tool calls from a recording instead of your lab.
     replay: Any = None
     # Files given with this turn or task (Attachment IDs), see app/attachments.py.
@@ -284,6 +286,10 @@ Operating rules:
   dates they show: check claims against those instead of asking for the research again.
   If a source you need is missing or incomplete, delegate only that gap (name the claim
   and what's missing); don't send the whole task back to be redone or audited.
+- A source marked "opened, but not listed by the agent" is a page they read without saying
+  what for. A finding that names a publisher or date but has no link probably came from one:
+  match it by title and date. If you can't, keep an important finding and say its link is
+  missing, rather than leaving it out.
 - Keep the user's actual question in the task. If it's about what something looks like (a
   picture, a chart, a screen), ask for the image itself to be examined, not only the text.
 """
@@ -1467,6 +1473,8 @@ class ObservedToolset(WrapperToolset):
                                      error=str(result)[:200] if isinstance(result, Refusal) else None)
         if self.progress is not None and not isinstance(result, Refusal):
             self.progress.did(name, getattr(getattr(tool, "tool_def", None), "metadata", None), tool_args)
+        with contextlib.suppress(Exception):  # bookkeeping: never fail a call over it
+            opened.add(d.opened, opened.from_call(name, tool_args, result))
         step["result"] = _brief(result)
         step["result_full"] = _brief(result, 8000)
         await self.broker.publish(d.thread_id, "tool_result", agent=self.agent_name,
@@ -1705,9 +1713,12 @@ class Runtime:
             entry = steering.entry(row)
             deps.attachment_ids.extend(a for a in entry["attachments"] if a not in deps.attachment_ids)
             try:
-                sent = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
-                message_span(agent.name, row.text, step, (_now() - sent).total_seconds(),
-                             interrupted=where == "interrupted")
+                def since(t: datetime) -> float:
+                    return (_now() - (t if t.tzinfo else t.replace(tzinfo=timezone.utc))).total_seconds()
+
+                message_span(agent.name, row.text, step, since(row.created_at),
+                             interrupted=where == "interrupted",
+                             now_waited_s=since(row.now_at) if row.now_at else None)
                 await self.update_message(row.message_id, steer={
                     "status": steering.PICKED_UP, "job_id": deps.job_id, "agent": agent.name,
                     "step": step, "where": where, "at": _now().isoformat(),
@@ -2296,6 +2307,8 @@ class Runtime:
                 finally:
                     save_trace(job.id, deps.trace)
             result = as_work_result(result)
+            result.sources += [Source(**x) for x in opened.unlisted(
+                deps.opened, [x.model_dump() for x in result.sources])]
             made = att.made_by_job(job.id)
             if made:  # so the delegator knows the files exist and can use them
                 listing = "\n".join(f"- {att.ref(a.id)}: {a.name} ({att.human_size(a.size)})" for a in made)
@@ -3100,6 +3113,8 @@ class Runtime:
             have = {m["id"] for m in plan.get("messages") or []}
             plan["messages"] = [*(plan.get("messages") or []), *(m for m in taken if m["id"] not in have)]
             nextactions.resume(plan)
+            for page in plan.get("opened") or []:
+                opened.add(deps.opened, page)
             await self._save_plan(plan)
             at = nextactions.next_step(plan)
             where = (f"at step {at['n']} of {len(plan['steps'])}" if at
@@ -3303,6 +3318,7 @@ class Runtime:
                 step["sources"] = nextactions.merge_sources(list(step.get("sources") or []),
                                                             res.sources)
                 step["finished_at"] = nextactions._now()
+            plan["opened"] = list(deps.opened)
             await self._save_plan(plan)
 
     async def _weigh_messages(self, agent: AgentDef, plan: dict, batch: list[dict], prompt: str,

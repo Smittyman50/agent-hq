@@ -36,6 +36,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy import update as sa_update
 from sqlmodel import col, select
 
@@ -64,7 +65,8 @@ def running_turn(thread_id: str, agent_id: str) -> Job | None:
 
 def add(job: Job, *, message_id: str, text: str, meta: dict[str, Any], now: bool = False) -> SteeringMessage:
     row = SteeringMessage(job_id=job.id, thread_id=job.origin_thread_id, agent_id=job.assignee_agent_id,
-                          message_id=message_id, text=text, meta=meta, now=now)
+                          message_id=message_id, text=text, meta=meta, now=now,
+                          now_at=datetime.now(timezone.utc) if now else None)
     with db.session() as s:
         s.add(row)
         s.commit()
@@ -104,7 +106,8 @@ def hurry(message_id: str) -> SteeringMessage | None:
     with db.session() as s:
         done = s.exec(sa_update(SteeringMessage)
                       .where(col(SteeringMessage.message_id) == message_id, col(SteeringMessage.status) == WAITING)
-                      .values(now=True))
+                      .values(now=True, now_at=func.coalesce(SteeringMessage.now_at,
+                                                                    datetime.now(timezone.utc))))
         s.commit()
         if done.rowcount != 1:
             return None

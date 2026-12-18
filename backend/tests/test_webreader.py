@@ -53,6 +53,9 @@ BLOG = """<html><head><title>Blog</title>
 LONG = "<html><body><article>" + "".join(
     f"<p>Paragraph {i}: {PARA}</p>" for i in range(60)) + "</article></body></html>"
 
+DATED = """<html><head><title>Dated</title><meta property="article:published_time"
+content="2026-12-09T10:00:00Z"></head><body><article><p>""" + PARA + """</p></article></body></html>"""
+
 SEARCH = {"query": "proxmox 9.1", "results": [
     {"title": "Proxmox VE 9.1 released", "url": "https://example.test/pve-9-1",
      "content": "New <b>kernel</b> and ZFS 2.4", "engines": ["duckduckgo", "brave"],
@@ -74,6 +77,7 @@ class Site(BaseHTTPRequestHandler):
             "/feed.xml": ("application/rss+xml", RSS),
             "/blog": ("text/html", BLOG),
             "/article": ("text/html", ARTICLE),
+            "/dated": ("text/html", DATED),
             "/private/secret": ("text/html", ARTICLE),
             "/long": ("text/html", LONG),
             "/robots.txt": ("text/plain", "User-agent: *\nDisallow: /private/\n"),
@@ -163,6 +167,10 @@ async def test_fetch_page_returns_the_article_not_the_clutter(reader, site):
     for junk in ("newsletter", "tracking", "Cookie settings", "Advertise"):
         assert junk not in out["text"]
     assert out["more"] is False
+
+
+async def test_a_page_comes_with_its_publication_date_if_it_gives_one(reader, site):
+    assert (await _call(reader, "fetch_page", url=f"{site}/dated"))["published"] == "2026-12-09"
 
 
 async def test_long_pages_come_back_in_parts(reader, site):

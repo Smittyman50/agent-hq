@@ -876,6 +876,7 @@ class SteeringMessage(SQLModel, table=True):
     meta: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     status: str = "waiting"  # waiting | picked_up | queued | stopped
     now: bool = False  # Send now: interrupt what's going on for it (app/interrupt.py)
+    now_at: datetime | None = None  # when Send now was pressed, maybe long after it was sent
     step: int | None = None  # the next action it was picked up before, if any
     created_at: datetime = Field(default_factory=_now)
     settled_at: datetime | None = None

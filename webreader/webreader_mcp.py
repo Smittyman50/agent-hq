@@ -203,13 +203,14 @@ async def fetch_page(url: str, offset: int = 0) -> dict[str, Any]:
         except (WebError, httpx.HTTPError) as e:
             return {"error": str(e)}
     ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
-    title = ""
+    title = published = ""
     if ctype in ("text/html", "application/xhtml+xml", ""):
         html = r.text
         text = trafilatura.extract(html, url=str(r.url), output_format="markdown", include_links=True,
                                    include_tables=True, favor_recall=True) or ""
         meta = trafilatura.extract_metadata(html)
         title = (meta.title if meta and meta.title else "") or ""
+        published = str(getattr(meta, "date", None) or "")
         if not text.strip():
             text = _plain(html, MAX_CHARS * 4)
             if not text:
@@ -224,6 +225,8 @@ async def fetch_page(url: str, offset: int = 0) -> dict[str, Any]:
     end = offset + len(part)
     out: dict[str, Any] = {"url": str(r.url), "title": title, "text": part, "more": end < len(text),
                            "total_chars": len(text)}
+    if published:
+        out["published"] = published  # as the page's own data gives it
     if out["more"]:
         out["next_offset"] = end
     return out

@@ -1,0 +1,125 @@
+"""The pages an agent opened, kept by Agent HQ and added to its result when the agent
+doesn't list them (app/opened.py)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic_ai import ModelResponse, TextPart, ToolCallPart
+
+from app import nextactions, opened
+from app.models import JobKind
+
+from .conftest import SCRIPTS, _instructions
+from .test_next_actions import PLAN, _first_prompt, _last_prompt, _result, planning_on  # noqa: F401
+from .test_send_now import _returns
+
+SEEN: dict[str, list] = {}
+NEWS = "https://news.example.com/274094/water-utility-hackers.htm"
+
+
+async def forgetful(messages, info):
+    """Seen 2026-12-17: steps that open pages and answer in plain text, and a final result
+    that lists only some of them."""
+    rules, first = _instructions(messages), _first_prompt(messages)
+    if rules.startswith("You plan next actions for"):
+        return ModelResponse(parts=[TextPart(PLAN if "in steps" in first else "DIRECT")])
+    if first.startswith("[Next actions: step") or "in steps" not in first:
+        n = first.split("step ", 1)[1].split(" ", 1)[0] if first.startswith("[Next") else "1"
+        if not _returns(messages):
+            url = NEWS if n == "1" else f"https://www.other.example.com/{n}" + ("/blocked" if n == "3" else "")
+            return ModelResponse(parts=[ToolCallPart("pages_fetch_page", {"url": url})])
+        return ModelResponse(parts=[TextPart("100 utilities hit (Example News, Dec 9)")])
+    SEEN.setdefault("final", []).append(_last_prompt(messages))
+    return _result(info, "done", "100 utilities hit (Example News, Dec 9)", "",
+                   [{"url": "http://other.example.com/2/", "title": "Two", "supports": "the second fact"}])
+forgetful.plans = True
+
+SCRIPTS["forgetful"] = forgetful
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    SEEN.clear()
+
+
+async def _research(hq, ask: str):
+    await hq.start_worker()
+    srv = (await hq.http.post("/api/tool-servers", json={
+        "name": "pages", "transport": "stdio", "command": sys.executable,
+        "args": [str(Path(__file__).with_name("pages_mcp_server.py"))]})).json()
+    w = await hq.agent(name="Scout", model="fake:forgetful", description="researcher",
+                       tool_server_ids=[srv["id"]])
+    boss = await hq.agent(name="Duke", model="fake:boss", delegates=[w["id"]])
+    t = await hq.thread(boss["id"])
+    await hq.say(t["id"], ask)
+    await hq.wait_agent_replies(t["id"], 1)
+    return next(j for j in hq.jobs() if j.kind == JobKind.task)
+
+
+async def test_pages_no_step_listed_reach_the_delegator(hq, planning_on):  # noqa: F811
+    task = await _research(hq, "get the team to look into it in steps")
+    listed, added = task.result["sources"]
+    assert listed["supports"] == "the second fact" and listed["url"] == "http://other.example.com/2/"
+    assert added == {"url": NEWS, "title": "Water utility hackers hit devices",
+                     "date_shown": "2026-12-09", "supports": opened.NOT_LISTED}
+    # Its last run was shown them first, so it could have listed them; the blocked page never.
+    [final] = SEEN["final"]
+    assert "Pages the steps opened without listing them" in final and NEWS in final
+    assert "put it in your sources" in final and "blocked" not in final
+
+
+async def test_a_task_done_in_one_run_gets_them_too(hq):
+    task = await _research(hq, "get the team to look into it")
+    assert [(s["url"], s["supports"]) for s in task.result["sources"]] == [(NEWS, opened.NOT_LISTED)]
+
+
+def test_a_lead_with_its_own_plan_is_shown_them():
+    plan = {"steps": [{"n": 1, "status": "done", "title": "Look", "summary": "x"}], "opened": [
+        {"url": NEWS, "title": "Hackers", "date_shown": "2026-12-09"}], "stopped_because": ""}
+    assert NEWS in nextactions.final_prompt("r", plan, worker=False)
+    del plan["opened"]  # a plan saved before this version
+    assert "without listing them" not in nextactions.final_prompt("r", plan, worker=False)
+
+
+def page(tool, args, result):
+    return opened.from_call(tool, args, result)
+
+
+def test_what_counts_as_a_page():
+    ok = {"url": NEWS, "title": "T", "text": "words"}
+    assert page("fetch_page", {"url": NEWS}, ok)["url"] == NEWS
+    assert page("web_fetch_page", {"url": NEWS}, json.dumps(ok))["title"] == "T"
+    assert page("fetch_page", {"url": NEWS}, {"error": "403"}) is None
+    assert page("fetch_page", {"url": NEWS}, {"error": ""}) is None
+    assert page("fetch_page", {"url": NEWS}, {**ok, "text": "  "}) is None
+    assert page("fetch_page", {"url": NEWS}, "Refused: the user said no") is None
+    assert page("search_web", {"query": "x"}, {"results": [ok]}) is None
+    for lab in ("http://192.168.3.34/x", "http://gitgard.home.arpa:3000/x", "http://localhost/x", "file:///etc/x"):
+        assert page("fetch_page", {"url": lab}, {**ok, "url": lab}) is None
+
+
+def test_pages_opened_in_a_browser():
+    def shown(url, title):
+        return f"### Page state\n- Page URL: {url}\n- Page Title: {title}\n- Page Snapshot: ..."
+    got = page("browser_navigate", {"url": NEWS}, shown(NEWS, "Hackers hit devices"))
+    assert (got["url"], got["title"]) == (NEWS, "Hackers hit devices")
+    assert page("browser_navigate", {"url": NEWS}, shown(NEWS, "Just a moment...")) is None
+    assert page("browser_navigate", {"url": NEWS}, shown(NEWS, "")) is None
+    s = "https://www.google.com/search?q=x"
+    assert page("browser_navigate", {"url": s}, shown(s, "x - Google Search")) is None
+
+
+def test_one_entry_per_page_however_it_is_written():
+    pages: list[dict] = []
+    for url in ("https://www.a.example.com/x/", "http://a.example.com/x#part", "https://a.example.com/y?id=2"):
+        opened.add(pages, {"url": url, "title": ""})
+    assert len(pages) == 2
+    assert [p["url"] for p in opened.unlisted(pages, [{"url": "a.example.com/x"}])] == ["https://a.example.com/y?id=2"]
+    # Listed by the address it was asked for, which sent it on to another.
+    moved = opened.from_call("fetch_page", {"url": "https://sho.example.com/1"}, {"url": NEWS, "title": "T", "text": "x"})
+    assert opened.unlisted([moved], [{"url": "https://sho.example.com/1"}]) == []
+    assert len(opened.unlisted([{"url": f"https://a.example.com/{n}"} for n in range(99)], [])) == opened.MAX
