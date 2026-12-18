@@ -1,6 +1,6 @@
 [project]
 name = "agent-hq"
-version = "1.0.0"
+version = "1.1.0"
 description = "Self-hosted multi-agent system: data-defined agents, MCP tools, reliable delegation"
 requires-python = ">=3.11"
 dependencies = [

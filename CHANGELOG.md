@@ -4,6 +4,12 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.1.0 (2026-12-18)
+
+**Upgrading from 1.0.0** changes the database: four schema revisions (0034 to 0037) that only add columns, applied at the first start. On Postgres, take a `pg_dump` first, because going back to 1.0.0 means restoring it. Nothing else needs doing by hand. See [Upgrading](docs/deployment.md#upgrading).
+
 - **Tool servers you add** now ask before any tool the server doesn't mark read-only or suggest a setting for, instead of allowing it. It's a new choice for **Every tool without its own rule** under a server's **Approvals**. Servers you already have keep their settings, and desktops still don't ask before each click.
 - **Huddle router:** a huddle can have a model pick which member answers a message that mentions nobody, instead of always the lead. Choose it in the huddle's header; the chat shows who was picked and why, and the lead still answers when the router isn't sure, fails or takes too long. Its model and time limit are on **Settings → System**. Off by default.
 - **Reply to one agent in a huddle:** a Reply button on each agent's message sends your next message to that agent, with a quote of what you're answering. Replying to an agent's answer in Telegram or Discord does the same.
@@ -13,7 +19,6 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 - **Traces of Send now** show how long the agent took to react after you pressed it, as well as how long the message had waited.
 - **Reports → Live activity** shows which model each agent's tokens went to. The model is named under the agent, and when more than one was used in the window (the fallback took over, or you changed the agent's model) each gets its own row with its requests, tokens, speed and chart.
 - **Settings → System** mentions Ollama only when you have an Ollama provider, and the note on setting Ollama's context window is now on the provider's own form. **Cloud window if unknown** is now **Window if unknown**, since it covers every provider except Ollama, local servers included. Saved values are unchanged.
-
 - **Faster first load:** pages other than the chat are loaded when you open them. A tab left open while Agent HQ is updated reloads itself if a page it needs is no longer there.
 - **MQTT events** are handed to agents marked as data, not instructions, like webhooks already were. This is for subscriptions that use the standard prompt; your own prompts are unchanged.
 - **Ask before tools that change things** is now on MQTT subscriptions too (**Settings → Events**), not only webhooks: work an MQTT message starts asks before any tool not marked read-only, even where your rules say Allow. It's on for new subscriptions and off for the ones you already have.
