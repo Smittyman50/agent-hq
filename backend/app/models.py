@@ -720,6 +720,9 @@ class Thread(SQLModel, table=True):
     members: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     # Who answers a message that mentions nobody (None = agent_id).
     lead_agent_id: str | None = None
+    # In a huddle, who answers a message that mentions nobody: "lead", or "router" (a model
+    # picks the member it suits best, app/huddle_router.py).
+    routing: str = "lead"
     # Set once a second agent joins, and kept: a huddle stays a huddle in the sidebar.
     huddle: bool = Field(default=False, index=True)
     title: str = "New conversation"

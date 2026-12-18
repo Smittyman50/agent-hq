@@ -65,6 +65,11 @@ DEFAULTS: dict[str, Any] = {
     # Huddles (app/huddles.py): turns agents may set off by @mentioning each other after
     # one message of yours (0 = agents' mentions don't start turns).
     "huddle_agent_turns": 3,
+    # The huddle router (app/huddle_router.py): its model (none = the lead's own), and how
+    # long it may take before the lead answers instead.
+    "huddle_router_provider_id": None,
+    "huddle_router_model": "",
+    "huddle_router_seconds": 10,
 }
 
 SUMMARY_PREFIX = "[Summary of our earlier conversation, written to save space. It replaces the older messages.]\n"
@@ -85,7 +90,7 @@ def save_settings(values: dict[str, Any]) -> dict[str, Any]:
     merged["keep_ratio"] = min(0.8, max(0.1, float(merged["keep_ratio"])))
     for k, lo, hi in (("summary_max_tokens", 200, 8000), ("reserve_tokens", 0, 32000),
                       ("local_window", 1024, 1_048_576), ("cloud_window", 4096, 4_000_000),
-                      ("huddle_agent_turns", 0, 10)):
+                      ("huddle_agent_turns", 0, 10), ("huddle_router_seconds", 2, 60)):
         merged[k] = min(hi, max(lo, int(merged[k])))
     with db.session() as s:
         row = s.get(SystemSetting, "conversations") or SystemSetting(key="conversations")

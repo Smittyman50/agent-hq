@@ -31,6 +31,7 @@ import time
 import dataclasses
 import json
 import logging
+import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -64,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, deliveries, huddles, interrupt, nextactions, notifications, opened, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -1524,6 +1525,10 @@ class Runtime:
         slots.use(broker.r)  # provider slots are leases in this process's Valkey
         resources.use(broker.r)  # runs wait while Agent HQ recreates a container they use
         self._notices: set[asyncio.Task] = set()  # being sent alongside the work they're about
+        # Huddles with a router (app/huddle_router.py): your messages are handed out one at a
+        # time per conversation, so a quick second one can't overtake one being routed.
+        self._handing_out: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        self._stopped_at: dict[str, float] = {}  # Stop pressed while one was being routed
         self.graph = None
         if checkpointer is not None:
             g = StateGraph(TurnState)
@@ -1598,7 +1603,68 @@ class Runtime:
 
         `attachments`: IDs of files you uploaded to this conversation for this message.
         Returns the queued job (a list, for the API; only the first is queued now).
+
+        In a huddle with a router, a model may have to pick who answers first. Your message
+        is saved (and shown) before that.
         """
+        with db.session() as s:
+            thread = s.get(Thread, thread_id)
+        if thread is None:
+            raise LookupError(f"thread {thread_id} not found")
+        args: dict[str, Any] = {"from_user": from_user, "event_text": event_text,
+                                "attachments": attachments, "agent_id": agent_id,
+                                "steer": steer, "now": now}
+        if not (from_user and huddles.routed(thread)):
+            return await self._hand_out(thread_id, prompt, meta, **args)
+        sent = time.monotonic()
+        files = att.in_thread(thread_id, attachments or [])
+        saved = await self.save_message(
+            thread_id, Role.user, prompt,
+            **({"attachments": [att.summary(a) for a in files]} if files else {}))
+        if files:
+            att.link([a.id for a in files], saved.id)
+
+        async def in_order() -> list[Job]:
+            lock = self._handing_out.get(thread_id)
+            if lock is None:
+                lock = self._handing_out[thread_id] = asyncio.Lock()
+            async with lock:
+                jobs = await self._hand_out(thread_id, prompt, meta, saved=saved, **args)
+                if self._stopped_at.get(thread_id, 0) > sent:  # you pressed Stop meanwhile
+                    await self._stop_work(thread_id)
+                return jobs
+
+        # The message is already in the chat, so see it through even if the caller goes away.
+        task = asyncio.create_task(in_order())
+        self._notices.add(task)
+        task.add_done_callback(self._notices.discard)
+        return await asyncio.shield(task)
+
+    async def _route(self, thread: Thread, prompt: str, files: list, message_id: str) -> str:
+        """Who answers your message in a huddle with a router, when it mentions nobody."""
+        working = []
+        for aid in huddles.members(thread):
+            job = steering.running_turn(thread.id, aid)
+            if job is not None and not await self._stop_pending(job.id):
+                working.append(aid)
+        if len(working) == 1:  # it's most likely about that: no need to ask, or to wait
+            return working[0]
+        picked = await huddle_router.pick(thread, prompt, files=[a.name for a in files],
+                                          exclude_message_id=message_id, redis=self.broker.r)
+        with db.session() as s:  # someone may have left, or the lead changed, meanwhile
+            thread = s.get(Thread, thread.id) or thread
+        if not huddles.is_member(thread, picked.agent_id):
+            return huddles.lead(thread)
+        if picked.note:
+            await self.save_message(thread.id, Role.event, picked.note, agent_id=picked.agent_id,
+                                    kind="huddle_routed")
+        return picked.agent_id
+
+    async def _hand_out(self, thread_id: str, prompt: str, meta: dict[str, Any], *, from_user: bool,
+                        event_text: str | None, attachments: list[str] | None, agent_id: str | None,
+                        steer: bool, now: bool, saved: Message | None = None) -> list[Job]:
+        """enqueue_turns: work out who gets the message and queue or steer it. `saved`: your
+        message, when it's already in the chat (a huddle with a router)."""
         with db.session() as s:
             thread = s.get(Thread, thread_id)
         if thread is None:
@@ -1620,10 +1686,11 @@ class Runtime:
                 targets.append(aid)
         elif huddles.is_member(thread, agent_id):
             targets = [agent_id]
-        if not targets:
-            targets = [huddles.lead(thread)]
-        owner = load_agent(targets[0])
         files = att.in_thread(thread_id, attachments or [])
+        if not targets:
+            targets = [await self._route(thread, prompt, files, saved.id)
+                       if saved is not None and huddles.routed(thread) else huddles.lead(thread)]
+        owner = load_agent(targets[0])
         running = None
         if from_user and steer and not broadcast and len(targets) == 1:
             running = steering.running_turn(thread_id, owner.id)
@@ -1636,9 +1703,14 @@ class Runtime:
             if running is not None:
                 extra["steer"] = {"status": steering.WAITING, "job_id": running.id, "agent": owner.name,
                                   "now": now}
-            msg = await self.save_message(thread_id, Role.user, prompt, **extra)
+            if saved is None:
+                msg = await self.save_message(thread_id, Role.user, prompt, **extra)
+            else:
+                msg = saved
+                if "steer" in extra:
+                    await self.update_message(saved.id, steer=extra["steer"])
             meta = {**meta, "message_id": msg.id}
-            if files:
+            if files and saved is None:
                 att.link([a.id for a in files], msg.id)
         elif event_text:
             await self.save_message(thread_id, Role.event, event_text, **meta)
@@ -2010,6 +2082,11 @@ class Runtime:
         """Stop everything still queued or running in a conversation: the turn and every
         task delegated from it, on whichever workers they are. Running jobs stop within
         about AHQ_STOP_POLL seconds; queued ones never start."""
+        if thread_id in self._handing_out:  # a message being routed has no job to stop yet
+            self._stopped_at[thread_id] = time.monotonic()
+        return await self._stop_work(thread_id)
+
+    async def _stop_work(self, thread_id: str) -> dict:
         with db.session() as s:
             jobs = s.exec(select(Job).where(
                 Job.origin_thread_id == thread_id,

@@ -121,6 +121,7 @@ backend/app/
                      reflections, feedback, profile suggestions, knowledge, eval cases and runs…
   runtime.py         builds agents from rows; turns; delegation; report-back; Stop
   huddles.py         huddles: members, lead, @mentions, per-agent checkpoints, catch-up
+  huddle_router.py   the huddle router: a model picks who answers a message that mentions nobody
   scratchpad.py      scratch pads: per-job notes in Valkey, outside the context window
   nextactions.py     next actions: big requests planned and worked one step at a time
   version.py         the version shown in the API and on Settings → System

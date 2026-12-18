@@ -397,6 +397,8 @@ export interface ToolApproval {
   reason?: string;
 }
 
+export type HuddleRouting = 'lead' | 'router';
+
 export interface Thread {
   id: string; agent_id: string; title: string; created_at: string;
   /** When you or the agent last said something (null: nothing since it was made). */
@@ -405,6 +407,8 @@ export interface Thread {
   members?: string[] | null;
   /** Who answers a message that mentions nobody (null: agent_id). */
   lead_agent_id?: string | null;
+  /** In a huddle: the lead answers such a message, or a router picks who does. */
+  routing?: HuddleRouting;
   /** Several agents have been in it: it's listed under Huddles. */
   huddle?: boolean;
 }
@@ -725,6 +729,8 @@ export interface ConversationSettings {
   provider_id: string | null; model: string; warn_overflow: boolean;
   /** Huddles: turns agents may start by @mentioning each other, per message of yours. */
   huddle_agent_turns: number;
+  /** The huddle router: its model (empty: the lead's own) and how long it may take. */
+  huddle_router_provider_id: string | null; huddle_router_model: string; huddle_router_seconds: number;
 }
 export type ThinkingLevel = '' | 'off' | 'on' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -1303,6 +1309,9 @@ export class Api {
   }
   setLead(threadId: string, agent_id: string) {
     return this.http.put<Thread>(`/api/threads/${threadId}/lead`, { agent_id });
+  }
+  setRouting(threadId: string, routing: HuddleRouting) {
+    return this.http.put<Thread>(`/api/threads/${threadId}/routing`, { routing });
   }
   messages(threadId: string) { return this.http.get<Message[]>(`/api/threads/${threadId}/messages`); }
   /** `now`: if the agent is working, interrupt it instead of waiting for its next action. */

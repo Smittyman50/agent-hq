@@ -8,7 +8,7 @@ A conversation starts with one agent. **@mention another agent** in a message, o
 
 **Who answers:**
 - **@mention an agent** to address it. Typing `@` in the message box suggests agents (members first); an agent not in the huddle yet joins when you send.
-- **No mention:** the huddle's **lead** answers. That's the agent the chat started with, until you pick another. Click a member's avatar in the header to mention it, make it lead, or remove it.
+- **No mention:** the huddle's **lead** answers. That's the agent the chat started with, until you pick another. Click a member's avatar in the header to mention it, make it lead, or remove it. A huddle can have a [router](#the-huddle-router) pick who answers instead.
 - **Several mentions** answer one after another in the order you wrote them, so each sees the replies before its own: `@Scarlett find the release notes, then @Snake Eyes check the page`.
 - **`@huddle` (or `@all`) asks every member at once.** They work at the same time and each replies as soon as it has an answer, in whatever order they finish, so they don't see each other's answers to that message. Each is told the others are answering too. `@huddle` is the first suggestion when you type `@` in a huddle. If an agent is actually named Huddle or All, its name wins. The header shows everyone who's working.
 - **Agents can @mention each other** in their replies, for example to ask another member to check their work. The member they mention answers next. Agents are told to write the @. A member addressed by name at the end of a reply without it also gets the hand-off, since models often write it that way: "Duke, want to weigh in?", "Duke: can you check this?", "What do you think, Duke?". A name used in passing, or earlier in the reply, doesn't count. **Settings → System → Long conversations → Huddles** caps how many turns agents can start that way after one message of yours (3 by default; 0 turns it off), so two agents can't keep passing the floor back and forth. After an `@huddle`, that cap is shared by all the members answering, not counted for each one. The chat notes when the cap stops a hand-off.
@@ -25,7 +25,20 @@ A conversation starts with one agent. **@mention another agent** in a message, o
 
 **Leaving and deleting:** removing a member keeps its earlier replies in the chat, and the chat stays a huddle. If the lead leaves, the next member in join order leads. A huddle always keeps at least one agent. Deleting an agent removes the huddles it started, and takes it out of the huddles it joined. Those stay, along with the other agents' work.
 
-**API:** `POST /api/threads/{id}/members` `{"agent_id"}` adds a member, `DELETE /api/threads/{id}/members/{agent_id}` removes one, and `PUT /api/threads/{id}/lead` `{"agent_id"}` picks the lead. Threads carry `members`, `lead_agent_id` and `huddle`. `GET /api/threads?agent_id=` lists the chats an agent started and the huddles it's in. Posting a message returns the agent that answers first and the thread as it is now.
+**API:** `POST /api/threads/{id}/members` `{"agent_id"}` adds a member, `DELETE /api/threads/{id}/members/{agent_id}` removes one, and `PUT /api/threads/{id}/lead` `{"agent_id"}` picks the lead. `PUT /api/threads/{id}/routing` `{"routing": "lead" | "router"}` chooses who answers messages that mention nobody. Threads carry `members`, `lead_agent_id`, `routing` and `huddle`. `GET /api/threads?agent_id=` lists the chats an agent started and the huddles it's in. Posting a message returns the agent that answers first and the thread as it is now.
+
+### The huddle router
+
+By default the lead answers a message that mentions nobody. Click **"<lead> leads"** in the huddle's header and choose **Router** to have a model pick the member the message suits best. It's set per huddle, and @mentions and `@huddle` work as before.
+
+- **What it goes by:** each member's name and **Description** (Settings → Agents; the start of the instructions if there's none), the last few messages and yours. A follow-up should go to the agent it follows up on. Agents whose descriptions say clearly what they look after are routed best.
+- **What you see:** an activity line with the pick and the reason, such as *The router picked Scarlett: the question is about recent news.*
+- **When the lead answers:** when the router isn't sure, fails, or takes longer than its limit (10 seconds by default). The chat says which. A message is never lost because of the router.
+- **While an agent is working:** if exactly one member is working in the huddle, a message that mentions nobody goes to that member without asking the router, so a follow-up or **Send now** isn't held up.
+- **Order:** your message shows in the chat straight away. Messages sent while the router is still picking wait for it, so they're handed out in the order you sent them.
+- **Goal huddles** don't have a router. Their lead runs the board, so it always answers.
+
+**Its model and time limit** are under **Settings → System → Long conversations**. It's the lead's own model unless you pick another, at little or no reasoning. A small, fast model works well if your server can keep it loaded next to the others. On a server that runs one model at a time, keep the lead's own model: another would be swapped in for every message. The limit includes waiting for a free slot on the provider, so a busy server means the lead answers more often. Each pick is one short request, counted under the lead in **Reports**.
 
 ## Next actions: big requests worked one step at a time
 

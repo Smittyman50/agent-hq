@@ -796,7 +796,11 @@ button.output-main { background: transparent; border: 0; border-radius: 8px; tex
 .huddle-members .member { padding: 0; border: 0; background: transparent; border-radius: 50%; cursor: pointer; }
 .huddle-members .member + .member { margin-left: -6px; }
 .huddle-members .member.lead { outline: 2px solid var(--accent, #4f8cff); outline-offset: 1px; z-index: 1; }
-.huddle-lead { font-size: 12px; }
+.huddle-lead { font-size: 12px; display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; }
+.routing-caret { transform: rotate(90deg); }
+.member-menu .routing-option { display: block; text-align: left; }
+.member-menu .routing-option .muted { display: block; font-size: 12px; }
+.member-menu .routing-option.on { background: var(--panel2); }
 .add-member { position: relative; display: inline-flex; }
 .member-menu { position: absolute; z-index: 10; top: 110%; left: 0; width: 240px; max-height: 50vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
 .huddle-members .member-menu { top: 34px; }

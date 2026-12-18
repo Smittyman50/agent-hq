@@ -4,7 +4,7 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
-import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
+import { AgentDef, Api, Attachment, DesktopState, HqEvent, HuddleRouting, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
 import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
@@ -62,7 +62,7 @@ function sourcesMd(list: unknown): string {
             <span class="huddle-members">
               @for (id of members(); track id) {
                 <button type="button" class="member" [class.lead]="id === lead()" (click)="memberMenu.set(memberMenu() === id ? null : id)"
-                        [title]="agentName(id) + (id === lead() ? ' (lead: answers messages that mention nobody)' : '')">
+                        [title]="agentName(id) + (id === lead() ? (routed() ? ' (lead: answers when the router is unsure)' : ' (lead: answers messages that mention nobody)') : '')">
                   <hq-avatar [agent]="agentById(id)" [size]="28" [active]="isActive(id)" />
                 </button>
                 @if (memberMenu() === id) {
@@ -77,7 +77,21 @@ function sourcesMd(list: unknown): string {
               }
             </span>
             <strong>Huddle</strong>
-            <span class="muted huddle-lead">{{ agentName(lead()) }} leads</span>
+            <span class="add-member">
+              <button type="button" class="ghost huddle-lead" (click)="routingMenu.set(!routingMenu())"
+                      title="Who answers messages that mention nobody">
+                {{ routed() ? 'Router picks' : agentName(lead()) + ' leads' }} <hq-icon name="chevron" [size]="12" class="routing-caret" /></button>
+              @if (routingMenu()) {
+                <div class="backdrop" (click)="routingMenu.set(false)"></div>
+                <div class="member-menu">
+                  <div class="menu-label">Who answers unaddressed messages</div>
+                  <button class="menu-item routing-option" [class.on]="!routed()" (click)="setRouting('lead')">
+                    <strong>Lead</strong> <span class="muted">{{ agentName(lead()) }} answers</span></button>
+                  <button class="menu-item routing-option" [class.on]="routed()" (click)="setRouting('router')">
+                    <strong>Router</strong> <span class="muted">A model picks the best member, or {{ agentName(lead()) }} when it's unsure</span></button>
+                </div>
+              }
+            </span>
           } @else {
             <hq-avatar [agent]="agentById(thread()?.agent_id)" [size]="30" [active]="isActive(thread()?.agent_id)" />
             <strong>{{ agentName(thread()?.agent_id) }}</strong>
@@ -951,7 +965,7 @@ export class ChatPage implements OnInit, OnDestroy {
       case 'huddle':  // someone joined, left, or now leads
         if (!replay) {
           const t = this.thread();
-          if (t) this.ws.upsertThread({ ...t, members: ev['members'], lead_agent_id: ev['lead'], huddle: true });
+          if (t) this.ws.upsertThread({ ...t, members: ev['members'], lead_agent_id: ev['lead'], routing: ev['routing'] ?? t.routing, huddle: true });
         }
         break;
       case 'tool_call': this.log(ev, `${ev['agent']} → ${ev['tool']}(${JSON.stringify(ev['args'])})`, 'call'); break;
@@ -1036,6 +1050,9 @@ export class ChatPage implements OnInit, OnDestroy {
   isMember(id: string | null | undefined) { return !!id && this.members().includes(id); }
   memberMenu = signal<string | null>(null);
   addMenu = signal(false);
+  routingMenu = signal(false);
+  /** A router picks who answers a message that mentions nobody (app/huddle_router.py). */
+  routed = computed(() => !!this.thread()?.huddle && this.thread()?.routing === 'router');
   memberError = signal('');
   /** The agent whose turn is running, from the live "thinking" status. */
   workingAgents = signal<Set<string>>(new Set());
@@ -1049,7 +1066,7 @@ export class ChatPage implements OnInit, OnDestroy {
   placeholder = computed(() => this.busy() && !this.thread()?.huddle
     ? `Add to what ${this.agentName(this.lead())} is doing… it's picked up at the next action (Ctrl+Enter: now)`
     : this.thread()?.huddle
-    ? `Message the huddle… @name for one agent, @huddle for everyone; otherwise ${this.agentName(this.lead())} answers`
+    ? `Message the huddle… @name for one agent, @huddle for everyone; otherwise ${this.routed() ? 'the router picks who' : this.agentName(this.lead())} answers`
     : 'Message…  (Enter to send, Shift+Enter for a new line, @name brings in another agent)');
 
   private applyThread(t: Thread | undefined | null) {
@@ -1080,6 +1097,15 @@ export class ChatPage implements OnInit, OnDestroy {
     this.api.setLead(id, agentId).subscribe({
       next: t => { this.memberError.set(''); this.applyThread(t); },
       error: e => this.memberError.set(e.error?.detail ?? 'Could not change the lead'),
+    });
+  }
+
+  setRouting(routing: HuddleRouting) {
+    const id = this.threadId(); if (!id) return;
+    this.routingMenu.set(false);
+    this.api.setRouting(id, routing).subscribe({
+      next: t => { this.memberError.set(''); this.applyThread(t); },
+      error: e => this.memberError.set(e.error?.detail ?? 'Could not change who answers'),
     });
   }
 

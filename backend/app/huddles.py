@@ -5,7 +5,8 @@
   and moves to the sidebar's Huddles section, keeping its history and address.
 * An @mention addresses an agent; several mentions get answers in the order you wrote them,
   each agent seeing the replies before its own. A message that mentions nobody goes to the
-  lead (Thread.lead_agent_id, else the agent the conversation started with).
+  lead (Thread.lead_agent_id, else the agent the conversation started with), or, in a huddle
+  set to Router, to the member a model picks (app/huddle_router.py).
 * @huddle (or @all) addresses every member at once. They answer at the same time, each as
   soon as it has an answer, so they don't see each other's replies to that message.
 * Agents can @mention other members in their replies, which gives that member the next
@@ -52,6 +53,18 @@ def lead(thread: Thread) -> str:
     if thread.lead_agent_id and thread.lead_agent_id in m:
         return thread.lead_agent_id
     return thread.agent_id if thread.agent_id in m else m[0]
+
+
+ROUTINGS = ("lead", "router")
+
+
+def routed(thread: Thread) -> bool:
+    """Whether a router picks who answers messages that mention nobody. Never in a goal's
+    huddle: its lead runs the board."""
+    from . import workitems
+
+    return (bool(thread.huddle) and thread.routing == "router" and len(members(thread)) > 1
+            and workitems.goal_huddle(thread.id) is None)
 
 
 def is_member(thread: Thread, agent_id: str | None) -> bool:
@@ -229,6 +242,30 @@ def set_lead(thread_id: str, agent_id: str) -> Thread:
         return t
 
 
+def set_routing(thread_id: str, routing: str) -> tuple[Thread, bool]:
+    """Choose who answers messages that mention nobody. Returns the thread and whether that
+    changed anything. Raises HuddleError."""
+    from . import workitems
+
+    if routing not in ROUTINGS:
+        raise HuddleError("routing is lead or router")
+    with db.session() as s:
+        t = s.get(Thread, thread_id)
+        if t is None or t.deleted_at is not None:
+            raise HuddleError("conversation not found")
+        if not t.huddle:
+            raise HuddleError("only a huddle can have a router; add another agent first")
+        if routing == "router" and workitems.goal_huddle(thread_id) is not None:
+            raise HuddleError("in a goal's huddle the lead always answers, since it runs the board")
+        if t.routing == routing:
+            return t, False
+        t.routing = routing
+        s.add(t)
+        s.commit()
+        s.refresh(t)
+        return t, True
+
+
 def forget_agent(s, agent_ids: list[str]) -> list[str]:
     """Take deleted agents out of the huddles they joined (not ones they started: those
     go with them). Returns the checkpoint keys they had there. Uses the caller's session."""
@@ -265,7 +302,11 @@ def roster_note(agent: AgentDef, thread: Thread) -> str:
     lead_id = lead(thread)
     listed = ", ".join(names.get(a, "a removed agent") + (" (lead)" if a == lead_id else "")
                        for a in others)
-    you_lead = " You lead it: you answer messages that mention nobody." if lead_id == agent.id else ""
+    if routed(thread):
+        you_lead = (" A router gives each message that mentions nobody to the member it suits best"
+                    + (", or to you, the lead, when it isn't sure." if lead_id == agent.id else "."))
+    else:
+        you_lead = " You lead it: you answer messages that mention nobody." if lead_id == agent.id else ""
     example = names.get(others[0], "Name")
     return ("This conversation is a huddle: the user and several agents in one chat. "
             f"The other agents here: {listed}.{you_lead} Your replies are shown with your name, "

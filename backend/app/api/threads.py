@@ -31,6 +31,10 @@ class MemberIn(BaseModel):
     agent_id: str
 
 
+class RoutingIn(BaseModel):
+    routing: str  # lead | router
+
+
 class MessageIn(BaseModel):
     content: str = ""
     # Files uploaded with POST /api/threads/{id}/attachments, sent with this message.
@@ -180,6 +184,30 @@ async def set_lead(thread_id: str, body: MemberIn, request: Request,
     await rt.save_message(thread_id, Role.event, f"{agent.name} leads the huddle now.",
                           kind="huddle_lead", agent_id=agent.id)
     await rt.broker.publish(thread_id, "huddle", members=huddles.members(t), lead=huddles.lead(t))
+    return t
+
+
+@router.put("/api/threads/{thread_id}/routing", response_model=Thread)
+async def set_routing(thread_id: str, body: RoutingIn, request: Request,
+                      s: Session = Depends(get_session)):
+    """Choose who answers messages that mention nobody: the lead, or the member a router
+    picks (app/huddle_router.py)."""
+    _live(s, thread_id)
+    try:
+        t, changed = huddles.set_routing(thread_id, body.routing)
+    except huddles.HuddleError as e:
+        raise HTTPException(422, str(e)) from None
+    if changed:
+        rt = request.app.state.runtime
+        lead = s.get(AgentDef, huddles.lead(t))
+        name = lead.name if lead else "the lead"
+        await rt.save_message(
+            thread_id, Role.event,
+            f"A router now picks who answers messages that mention nobody; {name} answers when it isn't sure."
+            if t.routing == "router" else f"{name} answers messages that mention nobody now.",
+            kind="huddle_routing")
+        await rt.broker.publish(thread_id, "huddle", members=huddles.members(t), lead=huddles.lead(t),
+                                routing=t.routing)
     return t
 
 

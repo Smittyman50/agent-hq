@@ -68,6 +68,15 @@ import { ModelPicker } from './model-picker';
       <p class="hint inline-hint">In a huddle an agent can @mention another member to hand them the question (say, to
         check its work); that member answers next. This caps how many such turns follow one message of yours, so two agents
         can't keep passing the floor back and forth. 0 means agents' mentions start nothing.</p>
+      <div class="narrow-picker">
+        <hq-model-picker label="Huddle router model" [providers]="providers()" [optional]="true" noneLabel="The lead's own model"
+          [(providerId)]="c.huddle_router_provider_id" [(modelName)]="c.huddle_router_model" />
+      </div>
+      <label class="narrow">Huddle router: seconds it may take <small>2–60</small>
+        <input type="number" min="2" max="60" [(ngModel)]="c.huddle_router_seconds"></label>
+      <p class="hint inline-hint">For huddles set to Router (in the chat header), where a model picks who answers a message
+        that mentions nobody. If it takes longer than this, the lead answers. On a server that runs one model at a time,
+        keep the lead's own model: a second one would have to be swapped in for every message.</p>
       <div class="actions"><button type="button" (click)="saveConv()">Save</button> @if (convNote()) { <span class="hint">{{ convNote() }}</span> }</div>
     }
 
