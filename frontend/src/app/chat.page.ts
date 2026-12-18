@@ -4,7 +4,7 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
-import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, MessageFeedback, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
+import { AgentDef, Api, Attachment, DesktopState, HqEvent, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
 import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
@@ -259,6 +259,22 @@ function sourcesMd(list: unknown): string {
                   @let mf = split(filesOf(m));
                   @if (mf.images.length) { <hq-files [files]="mf.images" /> }
                                     @if (mf.texts.length || mf.others.length) { <ng-container *ngTemplateOutlet="toOutputs; context: { $implicit: mf }" /> }
+                }
+                @if (pagesOf(m); as pages) {
+                  @if (pages.length) {
+                    <details class="pages">
+                      <summary>Pages opened ({{ pages.length }})<span class="muted"> · {{ linkedCount(pages) }} linked above</span></summary>
+                      <ul>
+                        @for (p of pages; track p.url) {
+                          <li [class.unlinked]="!p.linked">
+                            <a [href]="p.url" target="_blank" rel="noopener noreferrer" [title]="p.url">{{ p.title || p.url }}</a>
+                            <span class="muted"> {{ siteOf(p.url) }}@if (p.date) { · {{ p.date }}}@if (p.by) { · {{ p.by }}}</span>
+                            @if (!p.linked) { <span class="pill" title="Read for this answer, but the answer doesn't link it">not linked</span> }
+                          </li>
+                        }
+                      </ul>
+                    </details>
+                  }
                 }
                 @if (m.meta?.['job_id']) {
                   <div class="rate" [class.rated]="!!fb(m)">
@@ -1214,6 +1230,10 @@ export class ChatPage implements OnInit, OnDestroy {
     if (s.step) return `Picked up before step ${s.step}`;
     return s.where === 'reply' ? 'Picked up before the reply' : `Picked up by ${s.agent}`;
   }
+  /** The web pages opened for an answer, by whoever worked on it (backend app/opened.py). */
+  pagesOf(m: Message): OpenedPage[] { return (m.meta?.['pages'] as OpenedPage[]) ?? []; }
+  linkedCount(pages: OpenedPage[]) { return pages.filter(p => p.linked).length || 'none'; }
+  siteOf(url: string) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } }
   filesOf(m: Message): Attachment[] { return (m.meta?.['attachments'] as Attachment[]) ?? []; }
 
   // ---- Next actions: the steps a request was broken into (app/nextactions.py)

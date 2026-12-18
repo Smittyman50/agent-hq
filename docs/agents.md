@@ -36,7 +36,7 @@ A local model given a big request in one run ("build me a Zork-style text advent
 3. **Fall back and replan per step.** A step that fails moves to the fallback model for that step only; the next step is back on the main model. A step that ends partial or failed first gets one more try at the planning level, when that's higher than the agent's own **Reasoning level** (told what the first try reported, so it checks its own work first). A step that still ends partial or failed, or that asks for a change with a `PLAN:` line in its result, gets a short revise request, also at the planning level: keep the plan, stop, or replace the remaining steps. This happens at most `AHQ_PLAN_MAX_REVISIONS` (3) times per request. New steps can run side by side like the first ones, and the chat says what changed and why (*Duke adjusted the plan after step 2, Collect sources, ended partial: now 4 next actions, 2 still to do*).
 4. **Reply from the results.** A last run, with the conversation's history, writes the reply from the steps' results (or the WorkResult, for a delegated task). The conversation's history keeps that, so follow-ups ("make it harder") know what was done. Each step also returns the sources it opened. They're kept with the plan whole, never shortened like step details are, and listed for the last run, up to 40. For a delegated task, any source a step reported that the final WorkResult leaves out is added back to it, so the delegator always gets every page its delegate reported.
 
-   **Pages it forgot to list.** Agent HQ also keeps its own list of the web pages an agent opens, from its `fetch_page` calls and its desktop browser. The last run is shown the ones no step listed, so it can link them. Any a delegated task's result still leaves out are added to its sources as *opened, but not listed by the agent* (up to 30). That means the page was read, not that it backs up a claim: the delegator matches it to a finding by title and date. Pages that were blocked or empty, search results, and pages on your own network aren't included.
+   **Pages it forgot to list.** Agent HQ also keeps its own list of the web pages an agent opens, as their tool calls return (see [Pages opened](#pages-opened-what-an-answer-was-based-on)). The last run is shown the ones no step listed, so it can link them. Any a delegated task's result still leaves out are added to its sources as *opened, but not listed by the agent* (up to 30). That means the page was read, not that it backs up a claim: the delegator matches it to a finding by title and date.
 
 **What plans:** your messages (in a chat, a huddle, or from Telegram or Discord), scheduled tasks and delegated tasks. **What never plans:** messages under three words (except with Always), goal turns (the board already does this), a goal team member's action, MQTT and webhook events, report-backs and decisions, `@huddle` messages to everyone, sub-agents and test runs. If planning fails, the request runs as one run, as before.
 
@@ -57,6 +57,17 @@ A local model given a big request in one run ("build me a Zork-style text advent
 **Plans live in Valkey while they're worked,** like scratch pads: kept there while the job runs and `AHQ_PAD_TTL_HOURS` (24) hours after it finishes. A plan that finishes (done, partial, failed or stopped) is also written to its job row (`job.plan`), so the Next actions panel still shows how an old request was broken up, and what each step did, long after Valkey's copy expires. An interrupted plan isn't written until it finishes.
 
 **API:** `GET /api/threads/{id}/plans` returns the conversation's plans, oldest first: live ones from Valkey, and finished ones from the database (the newest 50). Live updates come as `plan` events (the whole plan) on the conversation's WebSocket, along with `planning` and `plan_revised`.
+
+## Pages opened: what an answer was based on
+
+Agents are told to link their sources, but a model can forget. So Agent HQ keeps its own record of the web pages each agent opens, and any answer that involved some has a **Pages opened** list under it. It works for every agent, whatever its model: one that does all its work by itself, a lead with a team, or a sub-agent. Nothing depends on the agent remembering.
+
+- **Whose pages:** the answering agent's own, plus those of every agent whose work went into the answer, with that agent's name.
+- **Not linked** marks a page that was read for the answer but that the answer doesn't link. It may have been a dead end, or the source of something stated without one.
+- **What it doesn't tell you** is which page backs which claim, or that a page supports the answer at all. It shows what was read.
+- **What counts:** pages read with `fetch_page`, with the page readers of most other tool servers (tools named like `fetch`, `scrape` or `read_url` that take a `url`), and in a desktop's browser. Pages that were blocked or empty, search results, and pages on your own network don't.
+
+The list is in the chat, not in answers sent to Telegram or Discord. In a goal's huddle, each member's findings have their own. It's kept with the message (`meta.pages`), so older answers don't have one.
 
 ## Messages while an agent is working
 

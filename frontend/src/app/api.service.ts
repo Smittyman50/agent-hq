@@ -440,6 +440,13 @@ export interface Message {
   created_at: string;
 }
 
+/** meta.pages of an answer: a web page opened for it (backend app/opened.py). */
+export interface OpenedPage {
+  url: string; title: string; date: string;
+  /** The agent that opened it, when it wasn't the one answering. */
+  by?: string;
+  linked: boolean;
+}
 /** meta.steer of a message you sent while the agent was working (backend app/steering.py). */
 export interface Steer {
   status: 'waiting' | 'picked_up' | 'stopped' | 'passed_on'; job_id?: string; agent: string;

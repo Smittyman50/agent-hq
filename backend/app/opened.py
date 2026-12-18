@@ -4,7 +4,13 @@ Agents are told to list every page their findings rest on (WorkResult.sources), 
 can forget. Seen 2026-12-17: a delegate reported attacks on utilities as "HNGN Dec 9 2026"
 without the URL, its three steps had answered in plain text with no sources at all, and the
 lead left the finding out of its reply. So each page that opens is recorded as its tool call
-returns, and the ones a result doesn't list are added to it, marked as what they are.
+returns, whatever the agent or the model, and used in two places:
+
+* A delegated result gets the pages it doesn't list, marked as what they are (unlisted), so
+  the agent that asked for the work can match them to what it was told.
+* Every answer in a chat gets the list of pages opened for it (for_answer), shown under it:
+  the agent's own and those of everyone who worked on it, each with whether the answer links
+  it. An agent that does all its work by itself, in one run, gets that too.
 
 Only pages read for real count: an error, a refusal or an empty page doesn't, nor do search
 results and pages on your own network opened in a desktop's browser (an app, not a source).
@@ -12,17 +18,30 @@ results and pages on your own network opened in a desktop's browser (an app, not
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import redact
+from sqlmodel import col, select
+
+from . import db, redact
+from .models import AgentDef, Job
 
 # What a source says when the agent opened the page but didn't list it.
 NOT_LISTED = "opened, but not listed by the agent"
 MAX = 30  # added to one result
+MAX_SHOWN = 100  # kept for one job, and under one answer
+
+# Tools that read one web page given its `url`: the web reader's fetch_page, and the names
+# other tool servers use for the same thing (the official fetch server, Firecrawl, ...).
+_READER = re.compile(r"(?:^|[_\-./])(?:(?:web_?)?(?:fetch|scrape|visit|browse)(?:_(?:page|url|webpage|website|html|"
+                     r"markdown|content|txt|text))?|(?:read|open|get|extract)_(?:page|url|webpage|website))$", re.I)
+_BROWSER = re.compile(r"(?:^|_)browser_(?:navigate|tabs|click)$")
+_FAILED = re.compile(r"\s*(?:<error>|error\b|failed\b|refused\b|not allowed\b|unable to\b|http error\b)", re.I)
+_LINK = re.compile(r"https?://[^\s<>\"'`\]|]+", re.I)
 
 _BLOCKED = re.compile(r"access denied|just a moment|attention required|are you a robot|"
                       r"page not found|\b(403|404|429|50[0-4])\b", re.I)
@@ -56,7 +75,7 @@ def _text(value: Any) -> str:
     if isinstance(value, (list, tuple)):
         return "\n".join(_text(x) for x in value)
     if isinstance(value, dict):
-        return _text(value.get("text") or value.get("content") or "")
+        return _text(value.get("text") or value.get("content") or value.get("markdown") or "")
     return str(getattr(value, "text", "") or "")
 
 
@@ -64,17 +83,17 @@ def from_call(tool: str, args: dict | None, result: Any) -> dict | None:
     """The page a tool call opened, as a source, or None."""
     result = getattr(result, "return_value", result)
     asked = str((args or {}).get("url") or "").strip()
-    if tool.endswith("fetch_page"):
+    if _READER.search(tool) and (asked or isinstance(result, dict)):
         if isinstance(result, str):
-            try:
+            with contextlib.suppress(ValueError):
                 result = json.loads(result)
-            except ValueError:
-                return None
-        if not isinstance(result, dict) or result.get("error") or not str(result.get("text") or "").strip():
+        about = result if isinstance(result, dict) else {}
+        text = _text(result)
+        if about.get("error") or "error" in about and not text or not text.strip() or _FAILED.match(text):
             return None
-        url, title = str(result.get("url") or asked), str(result.get("title") or "")
-        date = str(result.get("published") or "")
-    elif tool.endswith(("browser_navigate", "browser_tabs")) and asked:
+        url, title = str(about.get("url") or asked), str(about.get("title") or "")
+        date = str(about.get("published") or "")
+    elif _BROWSER.search(tool):
         text = _text(result)
         found, named = _PAGE_URL.search(text), _PAGE_TITLE.search(text)
         url = found.group(1) if found else asked
@@ -102,3 +121,68 @@ def unlisted(pages: list[dict], sources: list[dict]) -> list[dict]:
     left = [p for p in pages if key(p["url"]) not in have and key(p.get("asked") or p["url"]) not in have]
     return [{"url": p["url"], "title": p.get("title", ""), "date_shown": p.get("date_shown", ""),
              "supports": NOT_LISTED} for p in left[:MAX]]
+
+
+# --------------------------------------------------------------------------- under an answer
+
+
+def links(text: str) -> set[str]:
+    """The pages a text links or names by URL, as keys."""
+    out = set()
+    for url in _LINK.findall(text or ""):
+        while url and (url[-1] in ".,;:!?*_" or (url[-1] == ")" and url.count(")") > url.count("("))):
+            url = url[:-1]
+        out.add(key(url))
+    return out
+
+
+def keep(job_id: str | None, pages: list[dict], collected: set[str] | None = None) -> None:
+    """Save what a job's agent opened with the job. `collected`: jobs from earlier whose
+    results it asked for."""
+    if not job_id or not (pages or collected):
+        return
+    with db.session() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            return
+        have = list((job.meta or {}).get("opened") or [])  # from an attempt before this one
+        for p in pages:
+            add(have, p)
+        job.meta = {**(job.meta or {}), "opened": have[:MAX_SHOWN],
+                    **({"collected": sorted(collected)} if collected else {})}
+        s.add(job)
+        s.commit()
+
+
+def for_answer(job_id: str, answer: str) -> list[dict]:
+    """The pages opened for an answer: by the agent that gives it, then by every agent whose
+    work went into it. `by` names one that isn't the answering agent; `linked`: the answer
+    links the page."""
+    pages: list[dict] = []
+    with db.session() as s:
+        first = s.get(Job, job_id)
+        if first is None:
+            return []
+        seen: set[str] = set()
+        ask = [first]
+        while ask:
+            job = ask.pop(0)
+            if job.id in seen:
+                continue
+            seen.add(job.id)
+            by = None
+            if job.assignee_agent_id != first.assignee_agent_id:
+                who = s.get(AgentDef, job.assignee_agent_id)
+                by = who.name if who else None
+            for p in (job.meta or {}).get("opened") or []:
+                add(pages, {**p, **({"by": by} if by else {})})
+            meta = job.meta or {}
+            # What it handed out, what it's reporting on, and what it waited for after all.
+            more = [x for x in [meta.get("report_for"), *(meta.get("collected") or [])] if x]
+            ask += s.exec(select(Job).where((Job.parent_job_id == job.id) | col(Job.id).in_(more))
+                          .order_by(Job.created_at)).all()
+    linked = links(answer)
+    return [{"url": p["url"], "title": p.get("title", ""), "date": p.get("date_shown", ""),
+             **({"by": p["by"]} if p.get("by") else {}),
+             "linked": key(p["url"]) in linked or bool(p.get("asked")) and key(p["asked"]) in linked}
+            for p in pages[:MAX_SHOWN]]

@@ -188,6 +188,8 @@ class RunDeps:
     trace: list[dict] = field(default_factory=list)
     # The web pages it opened, for the sources it forgets to list (app/opened.py).
     opened: list[dict] = field(default_factory=list)
+    # Jobs handed out in an earlier turn whose results it asked for (wait_for_job).
+    collected: set[str] = field(default_factory=set)
     # In a test run (app/evals.py): answers tool calls from a recording instead of your lab.
     replay: Any = None
     # Files given with this turn or task (Attachment IDs), see app/attachments.py.
@@ -1474,7 +1476,8 @@ class ObservedToolset(WrapperToolset):
         if self.progress is not None and not isinstance(result, Refusal):
             self.progress.did(name, getattr(getattr(tool, "tool_def", None), "metadata", None), tool_args)
         with contextlib.suppress(Exception):  # bookkeeping: never fail a call over it
-            opened.add(d.opened, opened.from_call(name, tool_args, result))
+            if not isinstance(result, Refusal):
+                opened.add(d.opened, opened.from_call(name, tool_args, result))
         step["result"] = _brief(result)
         step["result_full"] = _brief(result, 8000)
         await self.broker.publish(d.thread_id, "tool_result", agent=self.agent_name,
@@ -2122,6 +2125,7 @@ class Runtime:
                 reply, messages = await self.run_with_plan(agent, prompt, deps, history=history, job=job)
             finally:
                 save_trace(deps.job_id, deps.trace)
+                opened.keep(deps.job_id, deps.opened, deps.collected)
         return {"reply": reply,
                 "history": ModelMessagesTypeAdapter.dump_python(messages, mode="json")}
 
@@ -2175,8 +2179,9 @@ class Runtime:
                 # before its own stop lands. No reply after Stop.
                 await self._stopped(load_job(job.id))
                 return
+            pages = opened.for_answer(job.id, reply)
             msg = await self.save_message(thread_id, Role.agent, reply, agent_id=job.assignee_agent_id,
-                                          job_id=job.id)
+                                          job_id=job.id, **({"pages": pages} if pages else {}))
             await att.link_outputs(self, job.id, msg.id)  # files the agent made this turn
             await notifications.reply_back(self, thread_id, job, reply, _agent_name(job.assignee_agent_id))
             if (job.meta or {}).get("kind") in ("mqtt", "webhook"):
@@ -2306,6 +2311,7 @@ class Runtime:
                     result, _ = await self.run_with_plan(assignee, prompt, deps, as_worker=True, job=job)
                 finally:
                     save_trace(job.id, deps.trace)
+                    opened.keep(job.id, deps.opened, deps.collected)
             result = as_work_result(result)
             result.sources += [Source(**x) for x in opened.unlisted(
                 deps.opened, [x.model_dump() for x in result.sources])]
@@ -2454,8 +2460,10 @@ class Runtime:
             body = "I got partway. " + body
         if (job.meta or {}).get("goal_huddle") and requester is not None:
             body = f"@{requester.name} " + body  # a goal action's result, to its lead
+        pages = opened.for_answer(job.id, body)
         await self.save_message(job.origin_thread_id, Role.agent, body, agent_id=assignee.id,
                                 job_id=job.id, kind="huddle_finding", status=result.status,
+                                **({"pages": pages} if pages else {}),
                                 requester_id=requester.id if requester else None,
                                 requester=requester.name if requester else None)
 
@@ -4580,6 +4588,7 @@ class Runtime:
                 return {"status": "queued", "job_id": job.id,
                         "summary": f"{who.name} is still working. You'll be woken with the result."}
             ctx.deps.left_working.discard(job.id)
+            ctx.deps.collected.add(job.id)
             result = job.result or {"status": "failed", "summary": job.error or "no result"}
             if not await rt.broker.claim_report(job.id):
                 result = {**result, "note": "You're also being woken with this result separately: "

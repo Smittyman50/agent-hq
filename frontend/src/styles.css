@@ -852,3 +852,8 @@ a.file { text-decoration: none; }
 .steer-result { font-size: 11px; color: var(--muted); margin-top: 3px; }
 .steer-result.err { color: var(--bad); }
 .msg.agent .steer-note { text-align: left; }
+.pages { margin-top: 4px; font-size: 12px; }
+.pages > summary { cursor: pointer; color: var(--muted); }
+.pages ul { margin: 6px 0 2px; padding-left: 18px; display: grid; gap: 4px; }
+.pages li { overflow-wrap: anywhere; }
+.pages .pill { font-size: 10px; margin-left: 4px; }
