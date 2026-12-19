@@ -120,23 +120,21 @@ import { Avatar } from './avatar';
         <label class="narrow">Model requests per run <small>blank = 50</small>
           <input name="maxreq" type="number" min="5" max="1000" step="10" [(ngModel)]="d.max_requests"
             placeholder="50"></label>
+        <p class="hint inline-hint">
+          Stops a model that loops on tool calls. A coding agent on a big task needs more than 50 (try 150). Each next
+          action, fresh start and retry gets this many again, and so does the fallback. Near the end of its last try it's
+          told to hand in what it has.
+        </p>
         <label class="narrow">Fresh start after <small>requests without progress; blank = 40, 0 = never</small>
           <input name="freshstart" type="number" min="0" max="1000" step="10" [(ngModel)]="d.fresh_start"
             placeholder="40"></label>
+        <p class="hint inline-hint">{{ freshHint(d) }}</p>
+        @if (freshWarning(d); as w) { <p class="hint inline-hint needs-hint">{{ w }}</p> }
         <p class="hint inline-hint">
-          When it makes this many requests in a row that only look (reading, searching, running code) and change,
-          note or hand over nothing (or runs out of requests and has a fallback), it sums up what it tested and what it only assumed,
-          and starts the task or step again on the same model with that list. Its fallback model is asked only if
-          that doesn't work either. An agent with a workbench is also reminded after this many requests without making or
-          changing a file. Raise it for an agent that reads a lot before it writes.
-        </p>
-        <p class="hint inline-hint">
-          Guardrails for its main model, so a local model that keeps thinking fails in minutes instead
+          Max output tokens and the request time limit are guardrails for its main model, so a local model that keeps thinking fails in minutes instead
           of running on. If it hits one, it tries once more with less thinking, then hands over to its
           fallback model. They don't apply to the fallback. Leave room for big files: one response can
-          hold a whole file the agent writes. Model requests per run stops a model that loops on tool
-          calls; a coding agent on a big task needs more than 50 (try 150). The retry and the
-          fallback each get that many again. With Automatic time limit, each request gets as long
+          hold a whole file the agent writes. With Automatic time limit, each request gets as long
           as its model needs to read the prompt and write a full answer (Max output tokens, or
           16,384 if blank) at the speed measured on earlier requests, plus headroom, so it follows
           the model when you change it.
@@ -263,6 +261,7 @@ import { Avatar } from './avatar';
             }
           </div>
           <p class="hint inline-hint">{{ nextActionsHint(d.next_actions ?? 'auto') }}</p>
+          @if ((d.next_actions ?? 'auto') !== 'off') { <p class="hint inline-hint">{{ splitHint(d) }}</p> }
           <div class="sub-setting">Tasks from another agent's plan</div>
           <div class="seg">
             @for (m of fromPlanModes; track m.value) {
@@ -505,12 +504,39 @@ export class AgentsPage implements OnInit {
   ngOnInit() { this.load(); }
 
   nextActionsHint(mode: string) {
-    if (mode === 'off') return 'Every request runs as one run, as before.';
+    if (mode === 'off') return 'Every request runs as one run, as before. One that gets stuck can start fresh, but has no steps to split.';
     const how = 'it breaks the request into next actions and works them one at a time, each as its own focused ' +
       'run with a fresh request budget, replanning when a step goes wrong, then writes the reply from the results. ' +
       'Local models keep track of big jobs much better this way. You see the steps in the chat\'s Next actions panel.';
     if (mode === 'always') return 'Anything more than chit-chat: ' + how;
     return 'A quick planning request first decides; questions and small changes run as one run as before. For anything bigger, ' + how;
+  }
+
+  /** What happens to a run that gets nowhere, as this agent is set. */
+  freshHint(d: AgentDef) {
+    if (d.fresh_start === 0) return 'Off: when it gets stuck it carries on until its requests run out. It gets no fresh start, ' +
+      'its steps aren\'t split, and it isn\'t reminded to make something.';
+    const n = d.fresh_start ?? 40;
+    const plans = (d.next_actions ?? 'auto') !== 'off';
+    return `After ${n} requests in a row of only looking (reading, searching, running code), it counts as stuck and sums up what ` +
+      'it found. ' + (plans ? 'A next action that was too big is then split into smaller ones. Anything else starts again'
+        : 'It then starts again') + ' on the same model with that summary, at most twice. ' +
+      (d.fallback_model ? 'Running out of requests does the same, once, before the fallback is asked. ' : '') +
+      `With a workbench, it's also reminded after ${n} requests without making or changing a file. ` +
+      'Raise it for an agent that reads a lot before it writes.';
+  }
+
+  /** The stuck limit only works below the request limit. */
+  freshWarning(d: AgentDef) {
+    const n = d.fresh_start ?? 40, max = d.max_requests ?? 50;
+    return n > 0 && n >= max ? `A run ends at ${max} model requests, before it can count as stuck at ${n}. ` +
+      'Lower this or raise Model requests per run.' : '';
+  }
+
+  splitHint(d: AgentDef) {
+    return 'Each next action is one small piece of work with a check that says when it\'s done. ' + (d.fresh_start === 0
+      ? 'One that turns out too big isn\'t split, because Fresh start after is 0.'
+      : 'One that turns out too big is split into smaller ones that carry on from what it found. Fresh start after, above, sets how soon.');
   }
 
   fromPlanHint(mode: string) {
