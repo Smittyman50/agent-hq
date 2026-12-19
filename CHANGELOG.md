@@ -4,7 +4,9 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 
 ## Unreleased
 
-Nothing yet.
+**Upgrading from 1.1.0** changes the database: one schema revision (0038) that only adds a column, applied at the first start.
+
+- **README check:** a README an agent sends has to match the files that come with it. One that explains how to build a program whose source wasn't sent, tells you to run a file that isn't there, or doesn't mention the ready-built program beside it goes back to the agent once, to rewrite it or send what's missing. If it still doesn't match, it's marked **README doesn't match the files sent**. It works for every agent, with no setting and no model deciding. See [README check](docs/memory-and-knowledge.md#readme-check).
 
 ## 1.1.0 (2026-12-18)
 

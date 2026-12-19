@@ -151,8 +151,21 @@ With no vision model and images not sent to its own model, the agent can read do
 - **A name is used once per conversation.** When an agent already gave you `game.zip`, the next one arrives as `game-v2.zip`, then `game-v3.zip`, whichever agent in the conversation sends it. The same bytes aren't attached a second time: the agent is told that its file is identical to the one you have, so a fix that never made it into the file shows. Your own attachments don't count: an agent can return your `hosts.csv`, edited, under its name.
 - **More than two loose files become one zip** (`AHQ_BUNDLE_FILES`, default 2; 0 turns it off), named after the folder they share or the chat, with their folders kept. It happens as they are sent, so the agent's reply names the zip. Pictures stay separate, since the chat shows them; when the zip has code in it they're also put in the zip. Archives the agent made itself are left alone.
 - **Programs can be started first**, per agent: see [Launch check](desktops-and-workbenches.md#launch-check).
+- **A README has to match the files it comes with.** See [README check](#readme-check).
 
 The agent's tool result says what happened each time.
+
+#### README check
+
+An agent can send a finished program with a README that explains how to compile it, without the source to compile. So just before a reply (or a delegate's result) goes out, Agent HQ compares every README in it, loose or inside a `.zip` or `.tar`, with the files you have. No model is involved in the verdict. It looks for:
+
+- **Build steps that can't be followed:** `cargo build` with no `Cargo.toml` sent, `npm install` with no `package.json`, and the same for Go, Python, Make, CMake, .NET, Maven, Gradle and Docker.
+- **Missing files:** one the README tells you to run or open that wasn't sent.
+- **A ready-built program it doesn't mention:** you got an `.exe` (or `.msi`, `.jar`, `.apk`, `.AppImage`...), but the README only explains how to build it.
+
+A README that doesn't match goes back to the agent once, with what's wrong, to rewrite it or send what's missing. If it still doesn't match, you get it marked **README doesn't match the files sent** (hover for what doesn't). It works for every agent and has no setting.
+
+Everything in the conversation counts as sent, your own attachments included. Not checked: a README that is the only thing agents sent in the conversation, one that starts with cloning a repository, and any README in a conversation with an archive Agent HQ can't list (`.7z`, or a damaged one). It compares commands and file names; it doesn't judge whether the rest of the README is right, such as the controls it describes.
 
 **After updating:** rebuild the workbench and desktop images. The file transfers use hidden `ahq_*` tools in them.
 

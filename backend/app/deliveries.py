@@ -18,6 +18,8 @@ of it depends on the agent's instructions or judgement.
    zip, with their folders kept, as they're sent. Pictures stay on their own, since the chat
    shows them, and go into the zip as well when it holds code; archives the agent made stay
    as they are.
+
+Once all are sent, a README among them is compared with the rest (app/readme_check.py).
 """
 
 from __future__ import annotations

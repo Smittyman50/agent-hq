@@ -58,6 +58,7 @@ They cover:
 - Discord, against a fake Discord (REST and Gateway): the token checked and hidden and the invite link, pairing by DM and in a server channel, strangers ignored, a tool approval decided by button (deferred, then answered to the presser) and by reply, the message edited, answers coming back as plain text that pings nobody, chatting with the default agent, a server channel ignoring talk not addressed to the bot, the Message Content intent refused until it's turned on in the portal, and resuming the Gateway after a drop
 - goal teams: your agents (delegate_action) and sub-agents (assign_action) working actions in parallel, dependencies, team slots, one action per agent per goal, results landing on actions with no report turns, a failed result blocking its action, waiting on the team, the done check, approval mode, duplicate refusals pointing to your agent, and Stop
 - workbenches and tool approvals: allow/ask/block per tool, waiting for a decision, "don't ask again", timeouts, and a real workbench over MCP
+- the README check: build steps without their project, missing files, a ready-built program not mentioned, READMEs inside archives, what is left alone, and a mismatch going back once, for a reply and a delegate's result
 - skills: matching, loading, outcomes, versions and rollback, proposals in propose/auto/off modes, diffs and stale warnings
 - Agent Skills import and export: the SKILL.md field mapping, render-then-parse giving back the same skill, export then import being unchanged (a lone SKILL.md, a folder with text and binary files, and export-all zips), zips holding many skills with the broken ones reported, Git repositories and links to folders in them, imports always arriving as proposals that run the evals (even in Auto mode), updates as revisions, re-importing an archived skill restoring it, and one-agent imports
 - skill upkeep: usage, last use, ratings and stale flags on the list, the thresholds, archive and restore (older rows that say "retired" too), the skill review proposing merges and archiving that are tested and only applied when you approve, skipping skills it doesn't know, and running on its schedule or on Run now
@@ -137,6 +138,7 @@ backend/app/
   attachments.py     chat attachments: storage, text, manifests, images to models, workbench transfer
   takestock.py       fresh start on the same model for a run going round in circles
   deliveries.py      files agents send: launch check, names used once per chat, packing loose files into a zip
+  readme_check.py    a README an agent sends against the files that come with it
   memory.py          long-term memory: storage, embeddings, hybrid search, capture, tidy-up
   migrate.py         schema migrations on startup (lock, adopt, upgrade, backups) and the
                      `python -m app.migrate` CLI; revisions in migrations/versions/

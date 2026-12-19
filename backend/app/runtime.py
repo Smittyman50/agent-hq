@@ -65,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
-from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, readme_check, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -216,6 +216,10 @@ class RunDeps:
     # Jobs this turn was waiting on when you interrupted it: they go on, and report back when
     # the turn is over unless the agent collects them with wait_for_job first.
     left_working: set[str] = field(default_factory=set)
+    # A README that didn't match its files was sent back (app/readme_check.py): only once per job.
+    readme_sent_back: bool = False
+    # Out of model requests, with a few more to hand over what there is: nothing is sent back.
+    wrapping_up: bool = False
 
 
 def _first_sentence(text: str, n: int) -> str:
@@ -2807,6 +2811,14 @@ class Runtime:
                     raise ModelRetry(nudge)
                 if (files := untested_changes(ctx.messages)) and not _SAYS_UNTESTED.search(output):
                     raise ModelRetry(UNTESTED_NUDGE.format(files=", ".join(files[:5])))
+            # Last, when the files are final. Not after a step: the reply that follows the
+            # steps is what hands the files over.
+            deps = ctx.deps
+            if (not step and deps.replay is None and not deps.readme_sent_back and not deps.wrapping_up
+                    and ctx.retry < MAX_CONTINUE_NUDGES
+                    and (nudge := readme_check.nudge(deps.thread_id, deps.job_id))):
+                deps.readme_sent_back = True
+                raise ModelRetry(nudge + UNSEEN)
             return output
 
         return built
@@ -3012,6 +3024,7 @@ class Runtime:
                 f"{agent.name} used all {limit} of its model requests for this run; asking it to "
                 f"send its files and report where it got to.", agent_id=agent.id, kind="wrap_up")
             text, resume = resume_from(WRAP_UP_NOTE)
+            deps.wrapping_up = True
             try:
                 return await attempt(on_fallback, text, resume,
                                      limits=UsageLimits(request_limit=WRAP_UP_REQUESTS))

@@ -25,10 +25,12 @@ export function launchLabel(f: Attachment): { text: string; state: string; title
   return { text: built ? 'Builds, but wasn\'t started' : 'Not launch checked', state: 'unchecked', title };
 }
 
-/** The launch check's result beside a file. */
+/** The launch check's result beside a file, and whether its README fits the files it came with. */
 @Component({
   selector: 'hq-launch-mark',
-  template: `@if (label(); as l) { <span class="launch-mark" [class]="'launch-mark ' + l.state" [title]="l.title">{{ l.text }}</span> }`,
+  template: `@if (label(); as l) { <span class="launch-mark" [class]="'launch-mark ' + l.state" [title]="l.title">{{ l.text }}</span> }
+  @if (file().readme?.problems?.length) {
+    <span class="launch-mark unchecked" [title]="file().readme!.problems.join('\n')">README doesn't match the files sent</span> }`,
 })
 export class LaunchMark {
   file = input.required<Attachment>();

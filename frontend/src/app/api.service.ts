@@ -471,6 +471,7 @@ export interface Attachment {
   agent_id: string | null; has_text: boolean; message_id: string | null; created_at: string | null;
   launch?: LaunchCheck | null;   // whether the program in it starts, as Agent HQ found
   contents?: string[] | null;    // what's in a zip Agent HQ packed
+  readme?: { problems: string[] } | null;  // what its README says that doesn't match the files sent
 }
 
 export interface LaunchCheck {

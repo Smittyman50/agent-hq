@@ -16,7 +16,8 @@
   to a website (Playwright MCP's browser_file_upload, or the file dialog). Files made during a turn
   appear on the agent's reply; files made by a delegate appear on its delegation card
   and are listed in its result, so the delegator can pick them up. What happens on the way
-  (launch check, names, bundling) is in app/deliveries.py.
+  (launch check, names, bundling) is in app/deliveries.py; a README is compared with the
+  files it comes with in app/readme_check.py.
 
 Every agent working in a conversation can read every file in it, which is what lets a
 supervisor pass your PDF on to a teammate: delegates work in the same conversation.
@@ -24,6 +25,7 @@ supervisor pass your PDF on to a teammate: delegates work in the same conversati
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -223,6 +225,7 @@ def summary(a: Attachment) -> dict[str, Any]:
     return {"id": a.id, "ref": ref(a.id), "name": a.name, "mime": a.mime, "kind": a.kind,
             "size": a.size, "width": a.width, "height": a.height, "source": a.source,
             "agent_id": a.agent_id, "has_text": a.text is not None, "launch": a.launch,
+            "readme": a.readme,
             "contents": [m["inside"] for m in a.bundle] if a.bundle else None,
             "message_id": a.message_id, "created_at": a.created_at.isoformat() if a.created_at else None}
 
@@ -352,6 +355,9 @@ async def link_outputs(runtime, job_id: str | None, message_id: str | None) -> l
     made = made_by_job(job_id)
     if not made or not message_id:
         return []
+    from . import readme_check
+
+    await asyncio.to_thread(readme_check.mark, made[0].thread_id, job_id)
     with db.session() as s:
         m = s.get(Message, message_id)
         have = list((m.meta or {}).get("attachments") or []) if m else []

@@ -814,6 +814,8 @@ class Attachment(SQLModel, table=True):
     path: str = ""
     launch: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     bundle: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    # What its README says that doesn't match the files sent ({problems}, app/readme_check.py).
+    readme: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     created_at: datetime = Field(default_factory=_now)
 
 
