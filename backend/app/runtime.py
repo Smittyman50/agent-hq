@@ -1078,6 +1078,14 @@ BUDGET_NOTE = (
     "polishing now. Use what's left to make sure the work runs and its tests pass, send the "
     "user the files they need (several send calls in one response), and reply with what's "
     "done, how to use it and what's still open. Put independent tool calls in one response.]")
+# With a fallback still to come. Seen 2026-12-19: a local model had finished its step and was
+# checking it again when its requests ran out, so a cloud model was called in to say it was done.
+HANDOVER_NOTE = (
+    BUDGET_MARK + " this run stops after {left} more model requests, and then another model takes "
+    "over. Stop adding features, polishing or checking again what already works. If the task is "
+    "done, or will be with what's left, make sure the work runs and its tests pass, send any files "
+    "the user needs, and hand in your result now. If it won't be, leave the files in a working "
+    "state and call `escalate` with what's done and what's still to do.]")
 WRAP_UP_REQUESTS = 6
 WRAP_UP_NOTE = (
     "[You have used this run's model requests, so the work stops here. Don't change any "
@@ -1091,7 +1099,7 @@ def budget_warning_at(limit: int) -> int:
     return max(3, min(10, limit // 10))
 
 
-def with_budget_note(messages: list, requests_done: int, limit: int) -> list:
+def with_budget_note(messages: list, requests_done: int, limit: int, text: str = BUDGET_NOTE) -> list:
     """Add the wrap-up note to the request about to go out, once, near the limit."""
     left = limit - requests_done
     if left > budget_warning_at(limit) or not messages or not isinstance(messages[-1], ModelRequest):
@@ -1099,10 +1107,15 @@ def with_budget_note(messages: list, requests_done: int, limit: int) -> list:
     if any(isinstance(p, UserPromptPart) and isinstance(p.content, str) and p.content.startswith(BUDGET_MARK)
            for m in messages if isinstance(m, ModelRequest) for p in m.parts):
         return messages
+    return add_note(messages, text.format(left=left))
+
+
+def add_note(messages: list, text: str) -> list:
+    """The messages with a note to the model in the request about to go out."""
+    if not messages or not isinstance(messages[-1], ModelRequest):
+        return messages
     last = messages[-1]
-    out = list(messages)
-    out[-1] = dataclasses.replace(last, parts=[*last.parts, UserPromptPart(BUDGET_NOTE.format(left=left))])
-    return out
+    return [*messages[:-1], dataclasses.replace(last, parts=[*last.parts, UserPromptPart(text)])]
 
 
 SCRIPT_RULES = """Scripts with tools: when a job takes many tool calls (check each of 40 VMs, gather
@@ -2602,7 +2615,8 @@ class Runtime:
                     knowledge_context: str = "", window: int | None = None,
                     thread_id: str | None = None,
                     model_settings: ModelSettings | None = None,
-                    request_budget: int | None = None, step: bool = False,
+                    request_budget: int | None = None, budget_note: str = BUDGET_NOTE,
+                    step: bool = False, remind_after: int = 0,
                     fresh_after: int = 0, record: takestock.Record | None = None) -> Agent:
         """`step`: one next action of a planned request (app/nextactions.py): it hands in a
         WorkResult like a delegate, without the chat-only tools (goal board, huddle note)."""
@@ -2748,14 +2762,17 @@ class Runtime:
                                        window=window)
         # Times each model request, so a server error can be told apart from a cut-off.
         request_clock = RequestClock()
-        progress = takestock.Progress(fresh_after, record)
+        progress = takestock.Progress(fresh_after, record,
+                                      remind=remind_after if keeps_files(agent) else 0)
 
         def process_history(ctx: RunContext[RunDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
             request_clock.mark(messages)
             progress.request(ctx.usage.requests, messages)  # raises takestock.Stuck
             out = trimmer(messages)
             if request_budget:  # this run's last chance: tell it to wrap up near the limit
-                out = with_budget_note(out, ctx.usage.requests, request_budget)
+                out = with_budget_note(out, ctx.usage.requests, request_budget, budget_note)
+            if note := progress.reminder():
+                out = add_note(out, note)
             return out
 
         async def hear_user(ctx: RunContext[RunDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
@@ -2878,13 +2895,14 @@ class Runtime:
         in_flight: list[int | None] = [None]  # tokens the failed request had written, if known
 
         run_think = think
-        # Taking stock and starting fresh (app/takestock.py) on the main model: once for going
-        # round in circles, once for running out of requests. Not for a sub-agent, whose short
-        # budget its delegator set, nor in a test run.
+        # Taking stock and starting fresh (app/takestock.py) on the main model: for going round
+        # in circles while there are starts left, and once for running out of requests. Not for
+        # a sub-agent, whose short budget its delegator set, nor in a test run.
         record = takestock.Record()
         task = prompt  # what a run that starts over is given
-        fresh_starts = ({"stuck", "spent"} if not agent.is_subagent and deps.replay is None
-                        and takestock.after(agent) > 0 else set())
+        starts_left = (takestock.MAX_STARTS if not agent.is_subagent and deps.replay is None
+                       and takestock.after(agent) > 0 else 0)
+        was_spent = False  # it has had its fresh start for running out of requests
 
         async def attempt(on_fallback: bool, text: str | None, resume: list | None = None,
                           think: str | None = None, limits: UsageLimits | None = None):
@@ -2915,11 +2933,12 @@ class Runtime:
                 # Starting over: the transcript that held these is gone.
                 text = f"{text}\n\n{steering.note(deps.heard)}"
             kw = {**run_kw, "usage_limits": limits} if limits else run_kw
-            # Warn near the limit only when running out would end the turn: not when the
-            # fallback would take over, nor in a sub-agent, whose delegator decides.
+            # Warn near the limit when running out would end the turn or bring in the fallback:
+            # not when a fresh start comes next, nor in a sub-agent, whose delegator decides.
+            before_fallback = has_fallback(agent) and not on_fallback
             budget = (kw["usage_limits"].request_limit
-                      if not limits and not agent.is_subagent and (on_fallback or not has_fallback(agent))
-                      else None)
+                      if not limits and not agent.is_subagent
+                      and not (before_fallback and starts_left and not was_spent) else None)
             pid, model = ((agent.fallback_provider_id, agent.fallback_model) if on_fallback
                           else (agent.provider_id, agent.model))
             started = asyncio.get_running_loop().time()
@@ -2936,9 +2955,11 @@ class Runtime:
                                                     agent, on_fallback=on_fallback, override=think) or {}),
                                                 **limit_settings(agent, on_fallback=on_fallback, timed=not on_fallback)}) or None),
                                             request_budget=budget, step=step,
+                                            budget_note=HANDOVER_NOTE if before_fallback else BUDGET_NOTE,
+                                            remind_after=0 if on_fallback else takestock.after(agent),
                                             fresh_after=(takestock.after(agent)
-                                                         if "stuck" in fresh_starts and not on_fallback else 0),
-                                            record=record if fresh_starts and not on_fallback else None)
+                                                         if starts_left and not on_fallback else 0),
+                                            record=record if starts_left and not on_fallback else None)
                 start = resume if resume is not None else history
                 start = await self._fit_history(agent, pa_agent, start, window, text or "", deps)
                 if resume is None:
@@ -2981,14 +3002,13 @@ class Runtime:
             and set `task` to the same request with what was found, for a run on the same
             model with a clean context. False when this isn't such a case. (Out of requests
             without a fallback, the run wraps up: the limit is yours.)"""
-            nonlocal task
+            nonlocal task, starts_left, was_spent
             stuck = _find_exc(error, takestock.Stuck)
             spent = has_fallback(agent) and _find_exc(error, UsageLimitExceeded) is not None
-            reason = "stuck" if stuck is not None else "spent" if spent else ""
-            if reason not in fresh_starts:
+            if not starts_left or not (stuck is not None or (spent and not was_spent)):
                 return False
-            fresh_starts.discard("stuck")  # once each, and none for being stuck after the last
-            fresh_starts.discard(reason)
+            starts_left -= 1
+            was_spent = was_spent or stuck is None
             if progress[len(history or []):]:
                 record.add(progress)  # its last response, if it ran out of requests
             done = att.strip_images(record.messages)

@@ -101,7 +101,8 @@ async def test_the_fallback_wraps_up_at_its_limit(hq):
 
 
 async def test_a_main_model_with_a_fallback_still_hands_over_at_its_limit(hq):
-    # A looping local model should go to the fallback, not wrap up (and isn't warned).
+    # A looping local model should go to the fallback, not wrap up. It's warned that
+    # the fallback is next, in its last run only.
     SEEN.clear()
     await hq.start_worker()
     w = await hq.agent(name="Helper", description="x", model="fake:worker")
@@ -110,6 +111,7 @@ async def test_a_main_model_with_a_fallback_still_hands_over_at_its_limit(hq):
     t = await hq.thread(a["id"])
     await hq.say(t["id"], "go")
     assert await hq.wait_agent_replies(t["id"], 1, timeout=30) == ["answered by the fallback model"]
+    assert SEEN["warned"]
     assert not await wrap_up_events(hq, t["id"])
 
 

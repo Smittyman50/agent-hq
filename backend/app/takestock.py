@@ -10,14 +10,23 @@ start, the same model fixed and tested the bug in two minutes.
    workbench (the two kinds that are also safe to cut off, app/interrupt.py). Anything else
    is: a file changed, a note taken, work delegated, a message or file sent. After
    AgentDef.fresh_start requests in a row of only looking (AHQ_FRESH_START by default, 0 =
-   never), or when a run with a fallback is out of requests, it stops. Once for
-   each reason: replayed, that run would have been stuck at request 90, before it had any
-   idea of the cause, so what it found later needs a second look before the fallback.
+   never), or when a run with a fallback is out of requests, it stops. At most MAX_STARTS
+   times, and once for being out of requests: replayed, that run would have been stuck at
+   request 90, before it had any idea of the cause, so what it found later needs a second
+   look before the fallback. The last run isn't stopped for looking, only reminded (4).
 2. **Sum up** (digest, RULES). The agent's own model gets a log of the run, its thoughts
    included, and lists what it knows, every explanation or approach it considered, and
    whether it tested each or only reasoned about it.
 3. **Start fresh** (note). The same task again with a clean context, a full budget of
-   requests, and that list: what was never tested comes first.
+   requests, and that list: the next step it chose itself, then what was never tested.
+4. **Remind** (Progress.reminder). Notes and saved findings are progress, but a run can go on
+   finding things out for hours. An agent that can make files is told so after the same
+   number of requests without making or changing one, and again each time that many pass.
+
+Seen 2026-12-19: a coding agent spent 481 requests settling the same colours and tile numbers
+before it wrote the renderer it was asked for, which then took 40. Its first summary said to
+write the code next; the note left that out and sent it to the untested ideas instead. Notes
+and .json dumps kept restarting the count, at 39 requests of 40.
 
 When to stop, what goes in the log and the order of the list are code. What the model writes
 in the list is up to it, so this improves its chances; it promises nothing.
@@ -33,6 +42,8 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Text
 
 from . import interrupt
 from .config import settings
+
+MAX_STARTS = 2          # fresh starts in one run, whatever the reasons
 
 # Tools that only look, or prepare to, without saying so in their metadata.
 # Delegating isn't one of them: handing work over gets something done.
@@ -79,11 +90,14 @@ class Record:
 class Progress:
     """Counts the requests of one run since it last got something done, and keeps its record."""
 
-    def __init__(self, limit: int = 0, record: Record | None = None) -> None:
+    def __init__(self, limit: int = 0, record: Record | None = None, remind: int = 0) -> None:
         self.limit = limit
         self.record = record
+        self.remind = remind  # requests without making anything before a reminder (0 = never)
         self.requests = 0   # of the run so far
         self.last = 0       # when it last got something done
+        self.made = 0       # when it last made something: notes and saved findings don't count
+        self.reminded = 0
 
     def request(self, n: int, messages: list[ModelMessage] = ()) -> None:
         """Before model request n + 1. Raises Stuck when it's time to take stock."""
@@ -95,8 +109,29 @@ class Progress:
 
     def did(self, name: str, metadata: dict | None, args: dict | None = None) -> None:
         """A tool call succeeded."""
-        if not looks_only(name, metadata) or changes_files(args):
+        looked = looks_only(name, metadata)
+        if not looked or changes_files(args):
             self.last = self.requests
+            if name not in NOTING and not (looked and only_saves_data(args)):
+                self.made = self.requests
+
+    def reminder(self) -> str:
+        """What to tell the run now if it has only been finding things out, else ""."""
+        since = self.requests - self.made
+        if not self.remind or self.requests - max(self.made, self.reminded) < self.remind:
+            return ""
+        self.reminded = self.requests
+        return REMINDER.format(n=since)
+
+
+NOTING = {"note", "remember", "forget"}  # progress, but nothing made
+
+REMINDER = """\
+[Progress check: you've made {n} model requests without making or changing a file, apart from notes and
+saved data. If this task needs something written or changed, do that in your next response, even as a
+rough first version: building and testing it settles open questions faster than more looking. What's in
+your notes is settled, so don't work it out again. If the work is already done, hand in your result now.
+If it needs nothing written, go on only if you still lack something you can name.]"""
 
 
 def looks_only(name: str, metadata: dict | None) -> bool:
@@ -109,7 +144,7 @@ def looks_only(name: str, metadata: dict | None) -> bool:
 
 # Code that changes files outside /tmp and /dev: many agents write through the shell.
 _SCRATCH = re.compile(r"\d?>>?\s*(&\d|/dev/\S+|['\"]?/tmp/\S*)")
-_REDIRECT = re.compile(r"""(^|[^-=<>0-9&])>>?\s*[\w./~$"']""", re.M)
+_REDIRECT = re.compile(r"""(^|[^-=<>0-9&])>>?\s*(?![\d.]+([^\w.]|$))[\w./~$"']""", re.M)
 _CHANGES = re.compile(r"""\bsed\s+(-\w+\s+)*-\w*i|\btee\s|\bpatch\s"""
                       r"""|\bgit\s+(commit|apply|push|merge|checkout)\b|(^|[;&|]\s*)(mv|cp|rm)\s+(-\w+\s+)*(?!-|/tmp/)"""
                       r"""|\.write_(text|bytes)\(|\bopen\([^)]*,\s*(mode=)?['"][wax]""", re.M)
@@ -118,14 +153,40 @@ _CHANGES = re.compile(r"""\bsed\s+(-\w+\s+)*-\w*i|\btee\s|\bpatch\s"""
 def changes_files(args: dict | None) -> bool:
     """Whether the code or command in a call looks like it changes files. A guess, and only
     ever in the run's favour: it counts as progress."""
+    return any(_CHANGES.search(text) or _REDIRECT.search(shell) for text, shell in _code(args))
+
+
+def _code(args: dict | None):
+    """Each piece of code in a call, whole and as shell: Python in a heredoc isn't shell, and
+    its `x > y` isn't a redirect."""
     for key in ("command", "code", "script"):
         text = (args or {}).get(key)
-        if not isinstance(text, str):
-            continue
-        text = _SCRATCH.sub(" ", text)
-        if _CHANGES.search(text) or (key == "command" and _REDIRECT.search(text)):
-            return True
-    return False
+        if isinstance(text, str):
+            text = _SCRATCH.sub(" ", text)
+            yield text, _PY_HEREDOC.sub(r"\1 \3\n", text) if key == "command" else ""
+
+
+_PY_HEREDOC = re.compile(r"""(\bpython[\d.]*\b[^\n]*)<<-?\s*['"]?(\w+)['"]?([^\n]*)\n.*?(?:^\s*\2\b|\Z)""",
+                         re.M | re.S)
+# Where code saves to, when it's written out: open("x", "w"), Path("x").write_text(, > x
+_SAVES = re.compile(r"""\bopen\(\s*(?:['"]([^'"]+)['"]|[^,()]+)\s*,\s*(?:mode=)?['"][wax]"""
+                    r"""|(?:['"]([^'"]+)['"]\s*\)|\w)\s*\.write_(?:text|bytes)\(""")
+_SHELL_SAVES = re.compile(r"""(?:^|[^-=<>0-9&])>>?\s*(?![\d.]+(?:[^\w.]|$))['"]?([\w./~$-]+)""", re.M)
+_OTHER_CHANGES = re.compile(r"""\bsed\s+(-\w+\s+)*-\w*i|\btee\s|\bpatch\s"""
+                            r"""|\bgit\s+(commit|apply|push|merge|checkout)\b|(^|[;&|]\s*)(mv|cp|rm)\s""", re.M)
+_DATA = re.compile(r"\.(json|jsonl|txt|csv|tsv|log|npy|npz|pkl|png|ppm|bin)$", re.I)
+
+
+def only_saves_data(args: dict | None) -> bool:
+    """Whether a call that changes files only saves what it found (a .json, a .txt). Anything
+    it can't tell counts as making something."""
+    saved: list[str] = []
+    for text, shell in _code(args):
+        if _OTHER_CHANGES.search(text):
+            return False
+        saved += [m.group(1) or m.group(2) or "" for m in _SAVES.finditer(text)]
+        saved += [m.group(1) for m in _SHELL_SAVES.finditer(shell)]
+    return bool(saved) and all(_DATA.search(p) for p in saved)
 
 
 # --------------------------------------------------------------------------- the log
@@ -189,7 +250,8 @@ FACT: <something you established, with the file and line, command or source it r
 IDEA: <a possible cause, answer or approach> | TESTED | <how, and what came out>
 IDEA: <a possible cause, answer or approach> | REASONED | <why you set it aside>
 IDEA: <a possible cause, answer or approach> | OPEN | <what would settle it>
-NEXT: <the one thing to do first>
+NEXT: <the one thing to do first. If the task is to make or change something and the log shows it isn't
+written yet, that's writing it. If it's to find a cause, the test that could settle the likeliest one>
 
 List every idea that comes up in the log, above all ones you came back to more than once."""
 
@@ -243,11 +305,16 @@ def note(requests: int, reason: str, did: str, said: str) -> str:
     out += block("Tested and settled, so leave these:", found["tested"])
     if not any(found.values()) and said.strip():
         out += f"\n\nWhat you wrote down about it:\n{said.strip()[:4000]}"
+    if found["next"]:
+        out += f"\n\nStart with the next step you chose yourself: {found['next'][0]}"
     if found["untested"]:
-        out += ("\n\nStart with the untested ones. For each, do the smallest thing whose result could prove it "
+        first = ("Then take the untested ones your work depends on, and leave the rest." if found["next"]
+                 else "Start with the untested ones.")
+        out += (f"\n\n{first} For each, do the smallest thing whose result could prove it "
                 "right or wrong (run a few lines, print the value, look up the figure), and believe the result "
                 "over your reasoning: being sure is how they were missed. Only then look further.")
-    elif found["next"]:
-        out += f"\n\nStart with: {found['next'][0]}"
-    return out + ("\n\nUse `note` for each thing you settle. If you don't get there, say what you tested and what's "
-                  "still open.]")
+    if found["facts"]:
+        out += "\n\nWhat you established is settled: use it, don't work it out again."
+    return out + ("\n\nUse `note` for each thing you settle. Once the task is done and tested, hand it in: "
+                  "checking again what already works uses up this run. If you don't get there, say what "
+                  "you tested and what's still open.]")

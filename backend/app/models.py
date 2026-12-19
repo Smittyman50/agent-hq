@@ -172,7 +172,8 @@ class AgentDef(SQLModel, table=True):
     max_requests: int | None = None
     # Requests in a row of only looking (reading, searching, running code, with nothing
     # changed, noted or handed over) before a run takes stock and starts fresh on the same
-    # model (app/takestock.py). None = AHQ_FRESH_START (40), 0 = never.
+    # model (app/takestock.py). Also how many without making or changing a file before an
+    # agent that can is reminded to. None = AHQ_FRESH_START (40), 0 = never.
     fresh_start: int | None = None
     # Skills: whether this agent may propose new skills or improvements (see app/skills.py).
     learning_mode: LearningMode = LearningMode.propose

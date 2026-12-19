@@ -78,6 +78,10 @@ CUT_OK = {"meta": {"agent_hq/interrupt": "ok"}}
     ("wb_run_shell", CUT_OK, {"command": "sed -i 's/a/b/' main.go"}, False),
     ("wb_run_shell", CUT_OK, {"command": "cat > main.go <<'EOF'\npackage main\nEOF"}, False),
     ("wb_run_python", CUT_OK, {"code": "open('out.csv', 'w').write(x)"}, False),
+    ("wb_run_shell", CUT_OK, {"command": "python - <<'PY'\nprint([x for x in r if x > y and x > 0])\nPY"}, True),
+    ("wb_run_shell", CUT_OK, {"command": "python - <<'PY' > src/t.rs\nprint(1)\nPY"}, False),
+    ("wb_run_shell", CUT_OK, {"command": "awk '$1 > 0.5' a.csv"}, True),
+    ("wb_run_shell", CUT_OK, {"command": "go test ./... > 2026.log"}, False),
     ("recall", None, {}, True), ("look", None, {}, True),
     ("note", None, {}, False), ("delegate", None, {}, False), ("wb_write_file", {}, {}, False),
 ])
@@ -102,6 +106,45 @@ def test_it_stops_after_the_limit_and_progress_starts_the_count_again():
     off.request(10_000)  # 0 = never
 
 
+@pytest.mark.parametrize("name,args,made", [
+    ("wb_write_file", {"path": "src/render.rs"}, True),
+    ("wb_run_shell", {"command": "sed -i 's/a/b/' main.go"}, True),
+    ("wb_run_shell", {"command": "cat > main.go <<'EOF'\npackage main\nEOF"}, True),
+    ("wb_run_python", {"code": "p = 'src/render.rs'\nopen(p, 'w').write(s)"}, True),  # can't tell: yes
+    ("wb_run_python", {"code": "from pathlib import Path\nPath('src/a.py').write_text(s)"}, True),
+    ("wb_run_python", {"code": "json.dump(t, open('/work/tiles_full.json', 'w'))"}, False),
+    ("wb_run_shell", {"command": "python - <<'PY'\nopen('map_rows.txt','w').write(r)\nPY"}, False),
+    ("wb_run_shell", {"command": "grep -n x a.rs > found.txt"}, False),
+    ("wb_read_file", {"path": "a.py"}, False), ("note", {"text": "x"}, False), ("delegate", {}, True),
+])
+def test_what_counts_as_making_something(name, args, made):
+    meta = CUT_OK if "run_" in name else READ if "read" in name else None
+    p = takestock.Progress(remind=5)
+    p.request(3)
+    p.did(name, meta, args)
+    assert (p.made == 3) is made
+
+
+def test_notes_put_off_stopping_but_not_the_reminder():
+    """2026-12-19: 481 requests of research, with a note or a .json now and then, before any code."""
+    p = takestock.Progress(limit=40, remind=40)
+    told = []
+    for n in range(121):
+        p.request(n)  # never Stuck
+        if text := p.reminder():
+            told.append((n, text))
+        if n % 30 == 0:
+            p.did("note", None, {})
+    assert [n for n, _ in told] == [40, 80, 120] and "80 model requests" in told[1][1]
+    p.did("wb_write_file", None, {"path": "src/render.rs"})
+    p.request(150)
+    p.did("note", None, {})
+    assert not p.reminder()
+    p.request(160)
+    assert p.reminder()
+    assert not takestock.Progress(limit=40).reminder()  # no workbench: never
+
+
 # -- the log and the list -----------------------------------------------------------------
 
 
@@ -122,13 +165,16 @@ IDEA: the timer is too coarse | untested | would need a longer run
 NEXT: print dt"""
 
 
-def test_untested_ideas_come_first():
+def test_its_own_next_step_comes_first_then_the_untested_ideas():
     got = takestock.parse(SAID)
     assert [i for i, _ in got["untested"]] == ["lastFrame is never set, so dt is 0", "the timer is too coarse"]
     assert [i for i, _ in got["tested"]] == ["assets fail to load"]
     text = takestock.note(41, "and the last 40 changed nothing", "- 40 tool calls", SAID)
     assert text.index("NOT TESTED") < text.index("lastFrame is never set") < text.index("Tested and settled")
-    assert "41 model requests" in text and "Start with the untested ones" in text
+    assert "41 model requests" in text and "Start with the next step you chose yourself: print dt" in text
+    assert text.index("chose yourself: print dt") < text.index("Then take the untested ones")
+    assert "Start with the untested ones" in takestock.note(41, "x", "- did", SAID.replace("NEXT: print dt", ""))
+    assert "settled: use it" in text and "hand it in" in text
 
 
 def test_a_list_in_another_shape_is_passed_on_as_written():
@@ -201,10 +247,43 @@ async def test_out_of_requests_starts_fresh_before_the_fallback(hq):
     assert reply == "dt was 0. Fixed." and "fallback" not in SEEN and "fresh_start" in kinds
 
 
-async def test_once_for_each_reason_then_the_fallback(hq):
+async def test_two_fresh_starts_then_the_fallback(hq):
+    # Stuck twice; the last run isn't stopped for looking, so it uses its requests.
     reply, kinds = await circling(hq, fresh_start=6, fallback_model="fake:rescuer", seen={"hopeless": True})
-    assert reply == "the fallback did it" and SEEN["requests"] == 6 + 50 + 50
+    assert reply == "the fallback did it" and SEEN["requests"] == 6 + 6 + 50
+    assert "Then another model takes over".lower() in SEEN["sent"].lower()  # warned in its last run
     assert kinds.count("fresh_start") == 2 and kinds.count("model_fallback") == 1
+
+
+async def test_out_of_requests_gets_one_fresh_start(hq):
+    reply, kinds = await circling(hq, fresh_start=100, max_requests=6, fallback_model="fake:rescuer",
+                                  seen={"hopeless": True})
+    assert reply == "the fallback did it" and SEEN["requests"] == 6 + 6 and kinds.count("fresh_start") == 1
+
+
+def finisher(messages, info: AgentInfo) -> ModelResponse:
+    """Has finished, but goes on checking until it's told its requests are nearly gone."""
+    text = "\n".join(str(getattr(p, "content", "")) for m in messages for p in m.parts)
+    if "looking back over your own work" in (info.instructions or ""):
+        return ModelResponse(parts=[TextPart("NEXT: check it again")])
+    if "another model takes over" in text:
+        return ModelResponse(parts=[TextPart("Done: 34 tests pass.")])
+    return ModelResponse(parts=[ToolCallPart("job_status", {"job_id": "check"})])
+
+
+SCRIPTS["finisher"] = finisher
+
+
+async def test_finished_work_is_handed_in_without_the_fallback(hq):
+    """2026-12-19: the fallback was called in only to say that the work was done."""
+    SEEN.clear()
+    await hq.start_worker()
+    w = await hq.agent(name="Helper", description="x", model="fake:worker")
+    a = await hq.agent(name="Local", model="fake:finisher", delegates=[w["id"]], max_requests=8,
+                       fallback_model="fake:rescuer")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "draw the sprites")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["Done: 34 tests pass."] and "fallback" not in SEEN
 
 
 async def test_zero_turns_it_off(hq):

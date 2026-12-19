@@ -7,6 +7,7 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 **Upgrading from 1.1.0** changes the database: one schema revision (0038) that only adds a column, applied at the first start.
 
 - **README check:** a README an agent sends has to match the files that come with it. One that explains how to build a program whose source wasn't sent, tells you to run a file that isn't there, or doesn't mention the ready-built program beside it goes back to the agent once, to rewrite it or send what's missing. If it still doesn't match, it's marked **README doesn't match the files sent**. It works for every agent, with no setting and no model deciding. See [README check](docs/memory-and-knowledge.md#readme-check).
+- **Fewer needless fallbacks:** an agent could research a job over and over until its requests ran out, or finish it and keep checking, and then its fallback was called in. Now a fresh start begins with the next step the agent chose itself, not the ideas it hadn't tested. It can get its second fresh start for going round in circles again, not only for running out of requests. An agent with a workbench is reminded when it goes a long time without making or changing a file, and any agent is told when it's nearly out of requests before its fallback takes over. Comparisons in Python code no longer count as changing a file. See [Going round in circles](docs/models.md#going-round-in-circles-a-fresh-start-on-the-same-model).
 
 ## 1.1.0 (2026-12-18)
 

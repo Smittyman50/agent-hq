@@ -61,9 +61,10 @@ async def test_runaway_tool_loop_falls_back(hq):
     await hq.say(t["id"], "go")
     assert await hq.wait_agent_replies(t["id"], 1, timeout=30) == ["answered by the fallback model"]
     events = [m for m in hq.messages(t["id"]) if m.role == Role.event]
-    # Stuck, then out of requests: a fresh start on its own model for each, then the fallback.
+    # Stuck twice: a fresh start on its own model each time. The last run isn't stopped for
+    # being stuck, so it runs out of requests, and then the fallback takes over.
     assert [m.meta["kind"] for m in events] == ["fresh_start", "fresh_start", "model_fallback"]
-    assert [m.meta["stuck"] for m in events[:2]] == [True, False]
+    assert [m.meta["stuck"] for m in events[:2]] == [True, True]
     assert "UsageLimitExceeded" in events[2].content
 
 

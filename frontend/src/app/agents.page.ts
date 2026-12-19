@@ -127,7 +127,8 @@ import { Avatar } from './avatar';
           When it makes this many requests in a row that only look (reading, searching, running code) and change,
           note or hand over nothing (or runs out of requests and has a fallback), it sums up what it tested and what it only assumed,
           and starts the task or step again on the same model with that list. Its fallback model is asked only if
-          that doesn't work either. Raise it for an agent that reads a lot before it writes.
+          that doesn't work either. An agent with a workbench is also reminded after this many requests without making or
+          changing a file. Raise it for an agent that reads a lot before it writes.
         </p>
         <p class="hint inline-hint">
           Guardrails for its main model, so a local model that keeps thinking fails in minutes instead
