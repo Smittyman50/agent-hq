@@ -193,7 +193,7 @@ An agent can read the same files over and over, setting the same idea aside each
 
 1. **When.** After 40 model requests in a row that only look: read-only tools, and code or commands that don't appear to change a file. A changed file, a note, a delegated task or a sent message starts the count again. An agent with a fallback also gets one when it runs out of requests; without a fallback it sends its files and reports, as before.
 2. **Taking stock.** One request, on the same model, over a log of the whole run, with its thoughts before they were shortened: what it established, and every idea it had, marked as tested, only reasoned about, or open.
-3. **Starting fresh.** The same task or step again, with a clean context, a full budget of requests and that list: the next step it chose itself first, then the untested ideas that step depends on. Its files and notes are still there.
+3. **Starting fresh.** The same task or step again, with a clean context, a full budget of requests and that list: the next step it chose itself first, then the untested ideas that step depends on. Its files and notes are still there. A [next action](agents.md#next-actions-big-requests-worked-one-step-at-a-time) that was too big for one run is split into smaller ones instead, and they get the list.
 
 It happens at most twice per run, at most once of those for running out of requests, and a line in the chat says so each time. The second list covers everything since the start. The last attempt isn't stopped for only looking, so it can finish what it's on. If it runs out of requests, the fallback takes over; without a fallback, the agent sends its files and reports where it got to. Sub-agents don't get one, since the agent that started them decides what's next.
 

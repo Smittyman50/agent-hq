@@ -2842,15 +2842,18 @@ class Runtime:
 
     async def run_agent(self, agent: AgentDef, prompt: str, deps: RunDeps, *,
                         history: list | None = None, as_worker: bool = False, step: bool = False,
-                        think: str | None = None, carry: list | None = None, cut_to_plan: bool = False):
+                        think: str | None = None, carry: list | None = None, cut_to_plan: bool = False,
+                        split=None):
         """Run the agent (see _run_agent), then let go of any shared desktop this run took.
         `think` replaces the agent's thinking level for this run (its fallback included).
         `carry`: the transcript of a run that was interrupted, to go on from instead of
         starting with the prompt. `cut_to_plan`: raise Interrupted when cut off, as a step
-        does, rather than going on with the message."""
+        does, rather than going on with the message. `split`: asked, when the run would start
+        fresh, for the smaller steps to raise as nextactions.Split instead (_split_step)."""
         try:
             return await self._run_agent(agent, prompt, deps, history=history, as_worker=as_worker,
-                                         step=step, think=think, carry=carry, cut_to_plan=cut_to_plan)
+                                         step=step, think=think, carry=carry, cut_to_plan=cut_to_plan,
+                                         split=split)
         finally:
             if deps.replay is None:
                 shared = resources.shared_desktops([srv.id for srv in desktop_servers(agent)])
@@ -2862,7 +2865,8 @@ class Runtime:
 
     async def _run_agent(self, agent: AgentDef, prompt: str, deps: RunDeps, *,
                          history: list | None = None, as_worker: bool = False, step: bool = False,
-                         think: str | None = None, carry: list | None = None, cut_to_plan: bool = False):
+                         think: str | None = None, carry: list | None = None, cut_to_plan: bool = False,
+                         split=None):
         """Run on the agent's model; on failure or escalation, rerun on its fallback model.
 
         Every run is written to the usage ledger. Sub-agents run under their caps: a limit
@@ -3016,8 +3020,10 @@ class Runtime:
             because = takestock.why(stuck)
             await self.save_message(
                 deps.thread_id, Role.event,
-                f"{agent.name} made {made} model requests {because}. It's taking stock, then starting "
-                f"{'this step' if step else 'again'} fresh on the same model with what it found.",
+                f"{agent.name} made {made} model requests {because}. It's taking stock, then "
+                + ("splitting this step into smaller ones, or starting it" if split else
+                   f"starting {'this step' if step else 'again'}")
+                + " fresh on the same model with what it found.",
                 agent_id=agent.id, kind="fresh_start", requests=made, stuck=stuck is not None)
             window, _ = await context.window_for(agent)
             room = int((window or 16_384) * takestock.SHARE_OF_WINDOW * 3)
@@ -3031,7 +3037,10 @@ class Runtime:
             except Exception as e:  # what it did is still worth having
                 log.warning("%s couldn't take stock: %s", agent.name, e)
                 said = ""
-            task = f"{prompt}\n\n" + takestock.note(made, because, handover_brief(done), said)
+            did = handover_brief(done)
+            if split is not None and (pieces := await split(made, because, did, said)):
+                raise nextactions.Split(pieces, made, f"{did}{takestock.findings(said)}")
+            task = f"{prompt}\n\n" + takestock.note(made, because, did, said)
             return True
 
         async def wrap_up(on_fallback: bool, error: Exception):
@@ -3402,6 +3411,7 @@ class Runtime:
         batch: list[dict] = []    # the steps that just finished
         results: list[WorkResult] = []
         cuts: list[tuple[dict, interrupt.Interrupted]] = []  # and the ones cut off
+        # (One that was too big is neither: its smaller steps are on the plan in its place.)
         while True:
             said = len(plan.get("messages") or [])
             weighed = await self._weigh_messages(agent, plan, batch, prompt, deps, interrupted=interrupted)
@@ -3429,7 +3439,7 @@ class Runtime:
             if not batch:
                 break
             runs += len(batch)
-            if runs > settings.plan_max_steps * 2:  # replanning in circles: stop here
+            if runs > settings.plan_max_steps * 2 + plan.get("split_steps", 0):  # replanning in circles: stop here
                 plan["stopped_because"] = "too many steps for one request"
                 nextactions.skip_remaining(plan)
                 break
@@ -3452,7 +3462,8 @@ class Runtime:
                     step["status"] = "pending"
                     step["restarts"] = step.get("restarts", 0) + 1  # if it has to start over
                     step["cut_work"], step["cut"] = cut_brief(res)
-            done = [(s, r) for s, r in zip(batch, ended) if not isinstance(r, interrupt.Interrupted)]
+            splits = [(s, r) for s, r in zip(batch, ended) if isinstance(r, nextactions.Split)]
+            done = [(s, r) for s, r in zip(batch, ended) if isinstance(r, WorkResult)]
             batch, results = [s for s, _ in done], [r for _, r in done]
             for step, res in done:
                 step["status"] = res.status
@@ -3463,6 +3474,10 @@ class Runtime:
                                                             res.sources)
                 step["finished_at"] = nextactions._now()
             plan["opened"] = list(deps.opened)
+            for step, res in splits:  # after the others are on the plan: this saves it
+                why = f"because step {step['n']}, {step['title']}, was too big for one run"
+                nextactions.split_step(plan, step, res)
+                await self._plan_changed(agent, plan, deps, nextactions.change_note(agent.name, plan, why))
             await self._save_plan(plan)
 
     async def _weigh_messages(self, agent: AgentDef, plan: dict, batch: list[dict], prompt: str,
@@ -3523,10 +3538,10 @@ class Runtime:
 
     async def _work_step(self, agent: AgentDef, plan: dict, step: dict, prompt: str,
                          deps: RunDeps, as_worker: bool, *,
-                         carry: list | None = None) -> WorkResult | interrupt.Interrupted:
+                         carry: list | None = None) -> WorkResult | interrupt.Interrupted | nextactions.Split:
         """One next action, with one harder try when it doesn't finish. `carry`: it was
         interrupted and goes on from this transcript. Returns the Interrupted if you cut it
-        off again."""
+        off again, or the Split if it was too big."""
         sp = nextactions.step_prompt(plan, step, prompt)
         with step_span(plan, step, sp) as span:
             ctx = span.get_span_context()
@@ -3536,6 +3551,9 @@ class Runtime:
                                        think=step.get("harder") if carry else None)
             if isinstance(res, interrupt.Interrupted):
                 finish_step_span(span, "interrupted", "Interrupted by a message from you")
+                return res
+            if isinstance(res, nextactions.Split):
+                finish_step_span(span, "split", f"Too big for one run: {res}")
                 return res
             # A step that didn't finish gets one more try with more room to reason (the
             # planning level) before the plan is changed around it: most steps are
@@ -3555,6 +3573,9 @@ class Runtime:
                     deps, as_worker, think=harder)
                 if isinstance(res, interrupt.Interrupted):
                     finish_step_span(span, "interrupted", "Interrupted by a message from you")
+                    return res
+                if isinstance(res, nextactions.Split):
+                    finish_step_span(span, "split", f"Too big for one run: {res}")
                     return res
             finish_step_span(span, res.status, res.summary)
         return res
@@ -3608,20 +3629,24 @@ class Runtime:
 
     async def _run_step(self, agent: AgentDef, plan: dict, step: dict, text: str, deps: RunDeps,
                         as_worker: bool, think: str | None = None,
-                        carry: list | None = None) -> WorkResult | interrupt.Interrupted:
+                        carry: list | None = None) -> WorkResult | interrupt.Interrupted | nextactions.Split:
         """One next action as its own run. A tool server that can't be reached (most likely
         being recreated by a deploy) gets a wait and another try before the step fails."""
         tries = 0
+
+        async def split(requests: int, why: str, did: str, said: str) -> list[dict] | None:
+            return await self._split_step(agent, plan, step, deps, requests, why, did, said)
         while True:
             try:
                 # Its own RunDeps (the trace, notes and loaded tools still shared): steps
                 # may run side by side, and work they delegate is marked from_step.
                 out, _ = await self.run_agent(agent, text, dataclasses.replace(deps, in_step=True),
                                               history=None, as_worker=as_worker, step=True, think=think,
-                                              carry=carry)
+                                              carry=carry,
+                                              split=split if nextactions.may_split(plan, step) else None)
                 return as_work_result(out)
-            except interrupt.Interrupted as cut:
-                return cut
+            except (interrupt.Interrupted, nextactions.Split) as ended:
+                return ended
             except asyncio.CancelledError:
                 raise  # Stop or shutdown: run_with_plan decides what that means for the plan
             except Exception as e:  # the step failed (its fallback too, if it has one)
@@ -3704,7 +3729,31 @@ class Runtime:
                                           recent=nextactions.conversation_brief(history))
         await self.broker.publish(deps.thread_id, "planning", agent=agent.name, agent_id=agent.id,
                                   job_id=deps.job_id, depth=deps.depth)
-        return nextactions.parse(await self._ask_planner(agent, rules, text, deps, "planning next actions"))
+        answer = await self._ask_planner(agent, rules, text, deps, "planning next actions")
+        draft = nextactions.parse(answer)
+        if draft and (wrong := nextactions.review(answer)):
+            # Once: a plan that's still vague is better than none.
+            try:
+                draft = nextactions.parse(await self._ask_planner(
+                    agent, rules, text + wrong, deps, "checking next actions")) or draft
+            except Exception as e:
+                log.warning("next actions: couldn't recheck the plan of job %s: %s", deps.job_id, e)
+        return draft
+
+    async def _split_step(self, agent: AgentDef, plan: dict, step: dict, deps: RunDeps,
+                          requests: int, why: str, did: str, said: str) -> list[dict] | None:
+        """The smaller steps that finish a step whose run got nowhere, or None: it's one
+        problem, and starts fresh whole."""
+        rules = nextactions.SPLIT_RULES.format(
+            name=agent.name, requests=requests, why=why,
+            parallel_rule=nextactions.PARALLEL_RULE if self._step_width(agent, deps) > 1 else "")
+        try:
+            return nextactions.parse_split(await self._ask_planner(
+                agent, rules, nextactions.split_prompt(plan, step, did=did, found=said), deps,
+                "splitting a next action"))
+        except Exception as e:
+            log.warning("next actions: couldn't split step %s of job %s: %s", step["n"], deps.job_id, e)
+            return None
 
     async def _revise_plan(self, agent: AgentDef, plan: dict, step: dict | None, deps: RunDeps, *,
                            asked: str | None = None) -> dict:

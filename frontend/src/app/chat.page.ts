@@ -1318,7 +1318,7 @@ export class ChatPage implements OnInit, OnDestroy {
     this.openSteps.update(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
   }
   mark(status: PlanStep['status']) { return STEP_MARK[status] ?? '○'; }
-  /** An interrupted step that was replaced stays on the list, but isn't one of the next actions any more. */
+  /** A step that was replaced (interrupted, or split into smaller ones) stays on the list, but isn't one of the next actions any more. */
   stepCount(p: Plan) { return p.steps.filter(s => s.status !== 'replaced').length; }
   doneCount(p: Plan) { return p.steps.filter(s => ['done', 'partial', 'failed', 'skipped', 'stopped'].includes(s.status)).length; }
   planPill(p: Plan) { return this.isLive(p) ? 'working' : p.status === 'interrupted' ? 'partial' : p.status; }

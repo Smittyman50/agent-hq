@@ -18,7 +18,9 @@ start, the same model fixed and tested the bug in two minutes.
    included, and lists what it knows, every explanation or approach it considered, and
    whether it tested each or only reasoned about it.
 3. **Start fresh** (note). The same task again with a clean context, a full budget of
-   requests, and that list: the next step it chose itself, then what was never tested.
+   requests, and that list: the next step it chose itself, then what was never tested. A next
+   action that was too big is split into smaller ones instead, which get the list
+   (nextactions.SPLIT_RULES).
 4. **Remind** (Progress.reminder). Notes and saved findings are progress, but a run can go on
    finding things out for hours. An agent that can make files is told so after the same
    number of requests without making or changing one, and again each time that many pass.
@@ -285,9 +287,8 @@ def why(stuck: Stuck | None) -> str:
             else "and used up this run's limit before finishing")
 
 
-def note(requests: int, reason: str, did: str, said: str) -> str:
-    """What the fresh start is told, after the task itself. `did`: what the run did (see
-    runtime.handover_brief). `said`: the model's list, "" when it couldn't be had."""
+def findings(said: str) -> str:
+    """The model's list in order: what's established, what isn't tested, what is."""
     found = parse(said)
 
     def block(title: str, rows: list) -> str:
@@ -297,14 +298,21 @@ def note(requests: int, reason: str, did: str, said: str) -> str:
                 for i, r in enumerate(rows, 1)]
         return f"\n\n{title}\n" + "\n".join(text)
 
+    if not any(found.values()):
+        return f"\n\nWhat you wrote down about it:\n{said.strip()[:4000]}" if said.strip() else ""
+    return (block("What you established:", found["facts"])
+            + block("NOT TESTED. You came across these and never put them to a test, even where you decided "
+                    "against them:", found["untested"])
+            + block("Tested and settled, so leave these:", found["tested"]))
+
+
+def note(requests: int, reason: str, did: str, said: str) -> str:
+    """What the fresh start is told, after the task itself. `did`: what the run did (see
+    runtime.handover_brief). `said`: the model's list, "" when it couldn't be had."""
+    found = parse(said)
     out = (f"[You already made {requests} model requests on this {reason}. You're starting fresh, without that "
            f"long transcript. Files you wrote and notes you took are still there.\n\nWhat you did:\n{did}")
-    out += block("What you established:", found["facts"])
-    out += block("NOT TESTED. You came across these and never put them to a test, even where you decided against "
-                 "them:", found["untested"])
-    out += block("Tested and settled, so leave these:", found["tested"])
-    if not any(found.values()) and said.strip():
-        out += f"\n\nWhat you wrote down about it:\n{said.strip()[:4000]}"
+    out += findings(said)
     if found["next"]:
         out += f"\n\nStart with the next step you chose yourself: {found['next'][0]}"
     if found["untested"]:

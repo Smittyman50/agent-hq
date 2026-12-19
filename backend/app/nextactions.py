@@ -10,7 +10,9 @@ way of working to ordinary requests, without the board or your approval:
 1. **Gate.** Short replies, events, reports, goal turns, goal-team actions and sub-agents
    never plan (wants_plan). Everything else gets one quick planning request (no tools,
    less thinking) that answers DIRECT, or a brief of the request plus 2 to
-   AHQ_PLAN_MAX_STEPS next actions (draft, parse).
+   AHQ_PLAN_MAX_STEPS next actions (draft, parse). Each is one small piece of work with a
+   check that shows it's done (SIZE_RULE). A plan with steps that don't say when they're
+   done, or with too many, goes back to the planner once (review).
 2. **Steps.** Each next action runs as its own focused run on the agent's own model and
    tools, with a fresh request budget and no chat history: just the brief, the plan with
    earlier results, and its own step (step_prompt). Notes go on the job's scratch pad,
@@ -23,6 +25,11 @@ way of working to ordinary requests, without the board or your approval:
    whether to keep, stop or replace the remaining steps (MESSAGE_RULES, app/steering.py),
    which doesn't count towards that limit. With Send now (app/interrupt.py) the steps in
    progress are cut off and weighed there and then: kept, they carry on where they were.
+   A step that turns out too big is split: when its run goes round in circles or uses up its
+   requests, the planner breaks what's left of it into smaller steps, and the steps after it
+   stay as they were (SPLIT_RULES, split_step). Seen 2026-12-19: one step to redraw a whole
+   game's graphics took 2.5 hours and 620 requests, starting over whole each time, while the
+   same agent's other steps took 8 to 67. This doesn't count towards the revisions either.
 4. **Restarts.** When the worker running a request shuts down (a deploy) or dies, the job
    is picked up again by a worker and carries on with the same plan: finished steps keep
    their results, the interrupted step runs again (told to check what it already made),
@@ -82,6 +89,18 @@ RESUMABLE = UNFINISHED + ("done", "partial", "failed")  # not "stopped": that wa
 STEP_RETRIES = 2       # a step whose tool server can't be reached is tried again this often,
 STEP_RETRY_WAIT = 20   # waiting this many seconds more each time (a container being recreated)
 
+# How big a next action is, for every planner prompt. The lower bound matters as much: see
+# DIRECT_NESTED for a job cut into 26 steps of under a minute.
+SIZE_RULE = """
+A next action is small: it makes one thing or finds out one thing, and one check shows it's
+done (a test that passes, a file that opens, a question answered with its sources, a service
+that responds). Aim for 10 to 30 model requests each. A step that lists several things to make
+or find out is several steps: "add the player, the enemies, the menu and the sounds" is four,
+and so is "research the vendor's prices, support, security record and rivals". Put first what
+others build on, and leave things working after each. Don't go smaller than that either: each
+step starts afresh and reads again what it needs, so keep together what belongs to one change,
+and the same check over a list of items is one step however long the list."""
+
 PLAN_RULES = """\
 You plan next actions for {name}, an AI agent, before it starts on a request.
 
@@ -94,12 +113,14 @@ from whoever can make one (an agent with a workbench, as the description below s
 anyone else ask for the findings in the step's result. Don't add
 steps for reading the request, planning, or reporting back: the reply is written after the
 last step automatically. Don't turn a detail the user mentions into a conclusion: "it fails on
-my laptop" doesn't say it works elsewhere, so a step to find the cause names no cause.{parallel_rule}
+my laptop" doesn't say it works elsewhere, so a step to find the cause names no cause.
+""" + SIZE_RULE.strip() + """
+If that makes more than {max_steps} steps, put the most closely related ones together.{parallel_rule}
 
 Reply in exactly this format and nothing else:
 BRIEF: <the request in one or two sentences that stand on their own, with anything from the conversation it depends on>
-1. <short step title> | <what to do, and what done looks like>
-2. <short step title> | <what to do, and what done looks like>"""
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>
+2. <short step title> | <what to do>. Done when: <the one check that shows it's done>"""
 
 # Added to PLAN_RULES when the agent's model can run steps side by side (see width_for).
 PARALLEL_RULE = """
@@ -148,8 +169,41 @@ KEEP
 STOP <why, in one sentence>
   (the request can't be finished: a step it depends on failed and can't be worked around)
 or the new remaining steps, numbered from 1, in this format (they replace all remaining steps):
-1. <short step title> | <what to do, and what done looks like>
-At most {max_steps} steps. Don't repeat steps that are done.{parallel_rule}"""
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>
+At most {max_steps} steps. Don't repeat steps that are done.
+""" + SIZE_RULE.strip() + """{parallel_rule}"""
+
+# A step whose run went round in circles or used up its requests (Runtime._split_step).
+SPLIT_RULES = """\
+You keep the plan of next actions for {name}, an AI agent working through a request one
+step at a time. It has made {requests} model requests on one step {why}. Decide whether the step
+was too big, and if so break up what's left of it.
+
+Reply WHOLE (that one word) when what's left is one problem that needs another look, such as
+a bug whose cause isn't found yet: it then starts this step afresh with what it found.
+
+Otherwise reply with the smaller steps that finish this one, usually 2 to 4, or just one when only
+one thing is left. They take its place; the steps after it stay, so don't include those. Leave out
+what's already made and works. What it found out is handed to every one of them, so add no step
+to find it out again: start with the first thing that can be made, or answered, from it.
+""" + SIZE_RULE.strip() + """{parallel_rule}
+
+Reply in exactly this format and nothing else:
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>"""
+MAX_PIECES = 6     # of a step that's split; more are folded into the last
+MAX_SPLITS = 4     # steps of one plan that may be split
+CLIP_FOUND = 6000  # characters of what a split step found out, for the steps that replace it
+
+
+class Split(BaseException):
+    """A step was too big: `steps` finish it. A BaseException, like interrupt.Interrupted, so
+    nothing that handles a failing run takes it for one."""
+
+    def __init__(self, steps: list[dict], requests: int, found: str) -> None:
+        super().__init__(f"split into {len(steps)} smaller steps")
+        self.steps = steps
+        self.requests = requests
+        self.found = found
 
 # When a message from you arrived while the agent worked (app/steering.py).
 MESSAGE_RULES = """\
@@ -167,9 +221,10 @@ Reply in exactly one of these ways:
 The new remaining steps, when anything about them changes. They replace all the remaining
 steps, so include the ones that stay, reworded to fit the message:
 BRIEF: <the request as it now stands, in one or two sentences>
-1. <short step title> | <what to do, and what done looks like>
-2. <short step title> | <what to do, and what done looks like>
-At most {max_steps} steps. Leave out steps that are done and still fit.{parallel_rule}
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>
+2. <short step title> | <what to do>. Done when: <the one check that shows it's done>
+At most {max_steps} steps. Leave out steps that are done and still fit.
+""" + SIZE_RULE.strip() + """{parallel_rule}
 
 KEEP
 when every remaining step is still right exactly as written, or none are left and the reply
@@ -192,7 +247,8 @@ steps in the format above. Reply STOP again only if they called the work off."""
 
 STEP_RULES = """\
 You're working through a request as next actions, one step at a time. This run is one
-step: do it completely with your tools, and only it; later steps run after you. The plan in
+step: do it completely with your tools, and only it; later steps run after you. Once its "Done
+when" check holds, hand in your result. The plan in
 your prompt is your memory of the request: earlier steps' results are in it, their notes are
 on your scratch pad (read_notes), and files they made are still where they left them. Write
 on your scratch pad anything a later step will need. Don't send files to the user from a step
@@ -308,7 +364,41 @@ def _steps(text: str, max_steps: int) -> list[dict]:
             out.append(step)
     for step in out:
         step.pop("n", None)
+    # More than fit: the last one takes on the rest, so none of the work is lost.
+    for extra in out[max_steps:]:
+        last = out[max_steps - 1]
+        last["details"] = f"{last['details']} Then: {extra['title']}. {extra['details']}".strip()
     return out[:max_steps]
+
+
+_DONE_WHEN = re.compile(r"\b(?:done|finished|complete)\s*(?:when|if|once|means|looks like|:)", re.I)
+
+
+def review(text: str, max_steps: int | None = None) -> str:
+    """What's wrong with the planner's plan, to send back with it, or "". Only what code can
+    tell for certain: steps that don't say when they're done, and too many of them."""
+    max_steps = max_steps or settings.plan_max_steps
+    text = _clean(text).strip()
+    steps = _steps(text, 99)
+    wrong = []
+    if vague := [str(i) for i, s in enumerate(steps, 1) if not _DONE_WHEN.search(s["details"])]:
+        wrong.append(f"- No \"Done when:\" in step{'' if len(vague) == 1 else 's'} {', '.join(vague)}. Say what one "
+                     "check shows it's done. If it takes several, it's several steps.")
+    if len(steps) > max_steps:
+        wrong.append(f"- {len(steps)} steps, and at most {max_steps} fit. Put the most closely related ones together.")
+    if not wrong:
+        return ""
+    return (f"\n\nYou answered:\n{_clip(text, 6000)}\n\nFix this first:\n" + "\n".join(wrong)
+            + "\nReply with the whole plan again, in the format above, with every step.")
+
+
+def parse_split(text: str) -> list[dict] | None:
+    """The smaller steps a step is split into, or None: it stays whole (or it can't be read)."""
+    text = _clean(text).strip()
+    first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if re.match(r"^\W*whole\b", first, re.I):
+        return None
+    return _steps(text, MAX_PIECES) or None
 
 
 def parse(text: str, max_steps: int | None = None) -> dict | None:
@@ -421,7 +511,8 @@ FINAL_MARK = "\n\n[You worked through this request as next actions. Results:\n"
 def step_prompt(plan: dict, step: dict, request: str) -> str:
     wanted = set(needs(step))
     done = [s for s in plan["steps"] if s["status"] in FINISHED and s["n"] in wanted and s.get("details")]
-    carried = "".join(f"\n\nWhat step {s['n']} left for the next steps:\n{_clip(s['details'], CLIP_RESULT)}"
+    carried = "".join(f"\n\nWhat step {s['n']} left for the next steps:\n"
+                      f"{_clip(s['details'], CLIP_FOUND if s.get('split') else CLIP_RESULT)}"
                       for s in done)
     again = ""
     if step.get("restarts"):
@@ -466,6 +557,13 @@ def revise_prompt(plan: dict, step: dict) -> str:
     return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
             f"Step {step['n']} ({step['title']}) just finished: {step['status']}.\n"
             f"{_clip(step.get('summary') or '', 800)}\n{_clip(step.get('details') or '', 800)}").strip()
+
+
+def split_prompt(plan: dict, step: dict, *, did: str, found: str) -> str:
+    """For SPLIT_RULES: the plan, the step, and what its run did and found out."""
+    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
+            f"The step it's on: {step['n']}. {step['title']} | {step.get('details') or ''}\n\n"
+            f"What it did on it:\n{did}\n\nWhat it wrote down about it:\n{_clip(found, CLIP_FOUND)}").strip()
 
 
 def message_prompt(plan: dict, messages: list[dict], batch: list[dict], request: str = "") -> str:
@@ -698,7 +796,11 @@ def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> 
     kept = [s for s in plan["steps"] if s["status"] != "pending"]
     for i, s in enumerate(kept, 1):  # steps run side by side can leave a gap where one was replaced
         s["n"] = i
-    room = settings.plan_max_steps if asked else max(0, settings.plan_max_steps - len(kept))
+    # Steps that came from splitting one don't use up the plan's room, and a step that failed
+    # may be replaced by two without the last one falling off a full plan.
+    waiting = len(plan["steps"]) - len(kept)
+    room = settings.plan_max_steps if asked else max(
+        waiting + 2, settings.plan_max_steps - len(kept) + plan.get("split_steps", 0))
     base = len(kept)
     # What a step that waits for nothing new still gets the details of: the last finished step,
     # as any next step does, and the interrupted ones it takes over from.
@@ -722,6 +824,46 @@ def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> 
         plan["redirected"] = plan.get("redirected", 0) + 1
     else:
         plan["revisions"] += 1
+
+
+def may_split(plan: dict, step: dict) -> bool:
+    """Whether a step that turns out too big may be split: not one that came from a split (it
+    starts afresh instead), nor any number of them."""
+    return not step.get("split_from") and plan.get("splits", 0) < MAX_SPLITS
+
+
+def split_step(plan: dict, step: dict, split: Split) -> None:
+    """Put the smaller steps in a step's place, right after it. It stays on the plan, as
+    replaced, with what it found out, and every one of them is given that. Steps that needed
+    it need all of them instead; the rest of the plan stays as it was, renumbered."""
+    n, k = step["n"], len(split.steps)
+    pieces = list(range(n + 1, n + k + 1))
+
+    def moved(after: list[int]) -> list[int]:
+        return sorted({y for x in after for y in (pieces if x == n else [x + k if x > n else x])})
+
+    for s in plan["steps"]:
+        if s["n"] > n:
+            if s.get("after") is not None:
+                s["after"] = moved(s["after"])
+            elif s["n"] == n + 1:
+                s["after"] = list(pieces)
+            s["n"] += k
+    base = sorted({x for x in needs(step) if x > 0} | {n})
+    new = []
+    for i, p in enumerate(split.steps, 1):
+        own = p.get("after")
+        own = [i - 1] if own is None and i > 1 else own or []
+        new.append({"n": n + i, "title": p["title"], "details": p.get("details", ""), "status": "pending",
+                    "summary": "", "started_at": None, "finished_at": None, "split_from": step["title"],
+                    "after": sorted({*base, *(n + x for x in own)})})
+    at = next(i for i, s in enumerate(plan["steps"]) if s is step) + 1
+    plan["steps"][at:at] = new
+    step.update(status="replaced", split=True, finished_at=_now(), details=_clip(split.found, CLIP_FOUND),
+                summary=f"Too big for one run ({split.requests} model requests): split into "
+                        + (f"steps {n + 1} to {n + k}." if k > 1 else f"a smaller one, step {n + 1}."))
+    plan["splits"] = plan.get("splits", 0) + 1
+    plan["split_steps"] = plan.get("split_steps", 0) + k
 
 
 def settle_cut(plan: dict, decision: str, going_on: list[dict] | None = None) -> int:

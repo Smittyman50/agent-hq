@@ -22,9 +22,9 @@ SEEN: dict[str, list] = {}
 
 PLAN = """<think>three parts</think>
 BRIEF: Build a small Zork-style text adventure in Python.
-1. Write the room map | rooms.py with five rooms and their exits
-2. Write the parser | parser.py: go, look, take, inventory
-3. Test the game | run a scripted playthrough and fix what breaks"""
+1. Write the room map | rooms.py with five rooms and their exits. Done when: it imports
+2. Write the parser | parser.py: go, look, take, inventory. Done when: its tests pass
+3. Test the game | fix what breaks. Done when: a scripted playthrough reaches the end"""
 
 
 def _user_prompts(messages: list[ModelMessage]) -> int:
@@ -165,7 +165,34 @@ def note_taker(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
 note_taker.plans = True
 
 
+def big_step(answer: str, plan: str = PLAN):
+    """Goes round in circles on step 2 until it's split, or started fresh; no workbench needed."""
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        rules, first = _instructions(messages), _first_prompt(messages)
+        if rules.startswith("You plan next actions for"):
+            SEEN.setdefault("planned", []).append(first)
+            return ModelResponse(parts=[TextPart(plan if "Fix this first" not in first else PLAN)])
+        if "looking back over your own work" in rules:
+            return ModelResponse(parts=[TextPart("FACT: go and look work (parser.py:3)\nNEXT: write take")])
+        if "Reply WHOLE" in rules:
+            SEEN.setdefault("split", []).append(first)
+            return ModelResponse(parts=[TextPart(answer)])
+        if first.startswith("[Next actions: step"):
+            now = first.rsplit("Your step now: ", 1)[1]
+            if "Write the parser" in now and "starting fresh" not in first:
+                return ModelResponse(parts=[ToolCallPart("job_status", {"job_id": f"j{len(messages)}"})])
+            SEEN.setdefault("worked", []).append(first)
+            return _result(info, "done", "Did " + now.split(". ", 1)[1].splitlines()[0])
+        return ModelResponse(parts=[TextPart("Your game is ready.")])
+    fn.plans = True
+    return fn
+
+
 SCRIPTS.update({
+    "big-step": big_step("1. Take and drop | parser.py. Done when: its test passes\n"
+                         "2. Inventory | parser.py. Done when: it lists what you hold"),
+    "big-step-whole": big_step("WHOLE"),
+    "vague-plan": big_step("WHOLE", plan="BRIEF: b\n1. Map | rooms.py\n2. Everything else | all of it"),
     "planner-parallel": parallel_planner,
     "note-taker": note_taker,
     "planner-delegator": delegating_planner,
@@ -193,7 +220,7 @@ def test_parse_a_plan():
     d = nextactions.parse(PLAN)
     assert d["brief"] == "Build a small Zork-style text adventure in Python."
     assert [s["title"] for s in d["steps"]] == ["Write the room map", "Write the parser", "Test the game"]
-    assert d["steps"][1]["details"] == "parser.py: go, look, take, inventory"
+    assert d["steps"][1]["details"] == "parser.py: go, look, take, inventory. Done when: its tests pass"
 
 
 def test_direct_and_unusable_answers_run_as_one_run():
@@ -213,7 +240,71 @@ def test_parse_tolerates_small_model_formatting():
 
 def test_parse_caps_the_steps():
     text = "BRIEF: b\n" + "\n".join(f"{i}. Step {i} | do {i}" for i in range(1, 15))
-    assert len(nextactions.parse(text, max_steps=8)["steps"]) == 8
+    steps = nextactions.parse(text, max_steps=8)["steps"]
+    assert len(steps) == 8
+    # The last one takes on the rest, rather than the work being dropped without a word.
+    assert steps[7]["details"].startswith("do 8 Then: Step 9. do 9") and steps[7]["details"].endswith("do 14")
+
+
+# --------------------------------------------------------------------------- steps of a workable size
+
+def test_every_planner_prompt_says_how_big_a_step_is():
+    size = " ".join(nextactions.SIZE_RULE.split())
+    for rules in (nextactions.PLAN_RULES, nextactions.REVISE_RULES, nextactions.MESSAGE_RULES,
+                  nextactions.SPLIT_RULES):
+        assert size in " ".join(rules.split()) and "Done when:" in rules
+        rules.format(name="A", max_steps=8, direct_rule="", parallel_rule="", requests=1, why="x")
+    assert "each step starts afresh" in size and "one step however long the list" in size  # nor too small
+
+
+def test_a_plan_that_doesnt_say_when_its_done_is_sent_back():
+    assert nextactions.review(PLAN) == "" and nextactions.review("DIRECT") == ""
+    # 2026-12-19: no check on the step that took 2.5 hours.
+    wrong = nextactions.review("BRIEF: b\n1. Fix the keys | find out why; done when all four work\n"
+                               "2. Rebuild rendering | Pac-Man, ghosts, pellets, fruit and walls\n3. Build it | cargo build")
+    assert 'No "Done when:" in steps 2, 3.' in wrong and "2. Rebuild rendering" in wrong
+    many = "BRIEF: b\n" + "\n".join(f"{i}. S{i} | x. Done when: y" for i in range(1, 11))
+    assert "10 steps, and at most 8 fit" in nextactions.review(many, 8)
+
+
+def _step(n, status="pending", **kw):
+    return {"n": n, "title": f"S{n}", "details": f"do {n}", "status": status, "summary": "", "started_at": None,
+            "finished_at": None, **kw}
+
+
+def test_a_split_step_gives_way_to_smaller_ones():
+    plan = {"brief": "b", "job_id": "j", "revisions": 0, "steps": [
+        _step(1, "done"), _step(2, "running"), _step(3), _step(4, after=[1]), _step(5, after=[2, 4])]}
+    pieces = nextactions.parse_split("1. Player | draw it. Done when: seen\n2. Ghosts | draw them. Done when: seen")
+    step = plan["steps"][1]
+    assert nextactions.may_split(plan, step)
+    nextactions.split_step(plan, step, nextactions.Split(pieces, 122, "yellow is 255,255,0"))
+    s = plan["steps"]
+    assert [(x["n"], x["title"]) for x in s] == [(1, "S1"), (2, "S2"), (3, "Player"), (4, "Ghosts"), (5, "S3"),
+                                                 (6, "S4"), (7, "S5")]
+    assert s[1]["status"] == "replaced" and "split into steps 3 to 4" in s[1]["summary"]
+    assert [nextactions.needs(x) for x in s[2:]] == [[1, 2], [1, 2, 3], [3, 4], [1], [3, 4, 6]]
+    assert not nextactions.may_split(plan, s[2])  # a piece isn't split again
+    for piece in s[2:4]:
+        assert "yellow is 255,255,0" in nextactions.step_prompt(plan, piece, "draw the game")
+    for x in s:
+        x["status"] = "replaced" if x is s[1] else "done"
+    assert nextactions.outcome(plan) == "done"
+
+
+def test_steps_split_off_dont_use_up_the_plans_room(monkeypatch):
+    monkeypatch.setattr(settings, "plan_max_steps", 8)
+    plan = {"brief": "b", "job_id": "j", "revisions": 0, "steps": [_step(1, "running"), *(_step(n) for n in range(2, 9))]}
+    nextactions.split_step(plan, plan["steps"][0], nextactions.Split([{"title": t, "details": ""} for t in "abc"], 9, "f"))
+    for s in plan["steps"][1:4]:
+        s["status"] = "done"
+    nextactions.replace_remaining(plan, [{"title": f"new{i}", "details": ""} for i in range(7)])
+    assert [s["title"] for s in plan["steps"]][-1] == "new6"  # all seven fit
+
+
+def test_whole_or_smaller_steps():
+    assert nextactions.parse_split("WHOLE") is None and nextactions.parse_split("no idea") is None
+    assert len(nextactions.parse_split("1. Only this is left | x. Done when: y")) == 1
 
 
 def test_only_a_real_change_to_the_plan_counts():
@@ -315,6 +406,43 @@ async def test_a_request_is_worked_as_next_actions(hq, planning_on):
     assert [(p["job_id"], p["status"]) for p in got] == [(job.id, "done")]
     assert any(m.role == Role.event and (m.meta or {}).get("kind") == "next_actions"
                and "3 next actions" in m.content for m in hq.messages(t["id"]))
+
+
+async def run_big_step(hq, model: str):
+    await hq.start_worker()
+    w = await hq.agent(name="Helper", description="x", model="fake:worker")
+    a = await hq.agent(name="Researcher", model=f"fake:{model}", delegates=[w["id"]], fresh_start=6,
+                       fallback_model="fake:worker")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "build me a zork inspired text based game")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["Your game is ready."]
+    events = [((m.meta or {}).get("kind"), m.content) for m in hq.messages(t["id"]) if m.role == Role.event]
+    assert not [k for k, _ in events if k == "model_fallback"]
+    return hq.jobs()[-1].plan, events
+
+
+async def test_a_step_thats_too_big_is_split(hq, planning_on):
+    """2026-12-19: it started over whole, twice, for 2.5 hours. Any agent, workbench or not."""
+    plan, events = await run_big_step(hq, "big-step")
+    assert [(s["title"], s["status"]) for s in plan["steps"]] == [
+        ("Write the room map", "done"), ("Write the parser", "replaced"), ("Take and drop", "done"),
+        ("Inventory", "done"), ("Test the game", "done")]
+    assert plan["status"] == "done" and plan["revisions"] == 0 and len(SEEN["split"]) == 1
+    assert "go and look work" in SEEN["split"][0]
+    assert all("go and look work (parser.py:3)" in p for p in SEEN["worked"][1:3])  # both get what it found
+    assert any("Write the parser, was too big for one run: now 4 next actions, 3 still to do" in c for _, c in events)
+
+
+async def test_one_hard_problem_stays_whole_and_starts_fresh(hq, planning_on):
+    plan, _ = await run_big_step(hq, "big-step-whole")
+    assert [s["status"] for s in plan["steps"]] == ["done", "done", "done"]
+    assert len(SEEN["split"]) == 1 and "starting fresh" in SEEN["worked"][1]
+
+
+async def test_a_vague_plan_goes_back_once(hq, planning_on):
+    plan, _ = await run_big_step(hq, "vague-plan")
+    assert len(SEEN["planned"]) == 2 and "Everything else" in SEEN["planned"][1]
+    assert [s["title"] for s in plan["steps"]] == ["Write the room map", "Write the parser", "Test the game"]
 
 
 async def test_a_failed_step_is_replanned(hq, planning_on):
