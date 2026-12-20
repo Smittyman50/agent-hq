@@ -53,6 +53,25 @@ def test_deadline_follows_the_speed_and_the_output_limit():
     assert deadline(Speed(write_tps=0.5), prompt_tokens=10, max_output_tokens=262_144) == 7200
 
 
+def test_with_no_output_limit_the_deadline_allows_for_the_longest_reply_seen():
+    """Seen 2026-12-20: Qwen4 on high wrote replies of 25,000 to 29,000 tokens; two longer ones
+    were cut off at 141 and 144 s, by a deadline made for 16,384 when no limit was set."""
+    s = Speed(write_tps=200.0, read_tps=7000.0)
+    before = deadline(s, prompt_tokens=40_000, max_output_tokens=None)
+    assert update(s, seconds=140, input_tokens=40_000, cached_tokens=38_000, output_tokens=28_000)
+    assert s.longest == 28_000 and speed.writes_up_to(s) == 35_000
+    after = deadline(s, prompt_tokens=40_000, max_output_tokens=None)
+    assert after > before + 80 and after == pytest.approx((40_000 / s.read_tps + 35_000 / s.write_tps) * 1.25 + 30)
+    # A limit set on the agent still wins; short replies let it fade, never below 16,384.
+    assert deadline(s, prompt_tokens=40_000, max_output_tokens=16_384) < after
+    for _ in range(400):
+        update(s, seconds=2, input_tokens=40_000, cached_tokens=39_900, output_tokens=200)
+    assert s.longest < 5000 and speed.writes_up_to(s) == speed.ASSUMED_MAX_OUTPUT
+    # A runaway reply teaches no more than the cap.
+    update(s, seconds=900, input_tokens=1000, cached_tokens=1000, output_tokens=200_000)
+    assert s.longest == speed.LONGEST_CAP
+
+
 def test_automatic_leaves_the_fixed_deadline_out():
     fixed = AgentDef(name="a", model="m", request_timeout_s=420)
     assert limit_settings(fixed)["request_timeout"] == 420

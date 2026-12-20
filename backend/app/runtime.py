@@ -204,6 +204,7 @@ class RunDeps:
     # and the ones not offered on the last request.
     loaded_tools: set[str] = field(default_factory=set)
     hidden_tools: set[str] = field(default_factory=set)
+    shown_tools: set[str] = field(default_factory=set)
     # Working one next action of a plan right now: work it delegates is marked from_step,
     # so the delegate's planner knows it's already a step of a plan (app/nextactions.py).
     in_step: bool = False

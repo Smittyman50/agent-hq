@@ -161,3 +161,53 @@ async def test_recent_tools_need_enough_history(hq):
     tool_offer.forget_cache(a["id"])
     _history(a["id"], t["id"], ["look"], jobs=1)
     assert tool_offer.recent_tools(a["id"]) == {"browser_click", "look"}
+
+
+# --- names without their server's prefix (seen 2026-12-20: try_in_terminal) -----------------
+
+def test_resolve_finds_a_tool_by_its_name_without_the_prefix():
+    have = {"workbench-1_try_in_terminal", "workbench-1_run_shell", "look_at_file", "lab_mon_get_cpu",
+            "lab_mon_get_disk"}
+    assert tool_offer.resolve("workbench-1_try_in_terminal", have) == "workbench-1_try_in_terminal"
+    assert tool_offer.resolve("try_in_terminal", have) == "workbench-1_try_in_terminal"
+    assert tool_offer.resolve("Try-In-Terminal", have) == "workbench-1_try_in_terminal"
+    assert tool_offer.resolve("look at file", have) == "look_at_file"
+    assert tool_offer.resolve("terminal", have) is None      # the end of a tool's own name isn't it
+    assert tool_offer.resolve("in_terminal", have) is None
+    assert tool_offer.resolve("file", have) is None
+    assert tool_offer.resolve("get_cpu", have) == "lab_mon_get_cpu"  # a prefix with an underscore of its own
+    assert tool_offer.resolve("no_such_tool", have) is None
+
+
+def test_resolve_refuses_to_guess_between_two_servers():
+    have = {"workbench-1_run_shell", "desktop-1_run_shell"}
+    assert tool_offer.resolve("run_shell", have) is None
+    assert tool_offer.resolve("desktop-1_run_shell", have) == "desktop-1_run_shell"
+
+
+@dataclasses.dataclass
+class _Deps:
+    hidden_tools: set
+    loaded_tools: set
+    shown_tools: set
+
+
+class _Ctx:
+    def __init__(self, deps):
+        self.deps = deps
+
+
+async def _load(deps, names):
+    fn = tool_offer.toolset().tools["load_tools"].function
+    return await fn(_Ctx(deps), names)
+
+
+async def test_load_tools_takes_a_short_name_and_says_the_full_one():
+    deps = _Deps({"workbench-1_try_in_terminal"}, set(), {"workbench-1_run_shell"})
+    out = await _load(deps, ["try_in_terminal", "run_shell", "nope"])
+    assert out["loaded"] == ["workbench-1_try_in_terminal"]
+    assert deps.loaded_tools == {"workbench-1_try_in_terminal"}
+    assert out["already_offered"] == ["workbench-1_run_shell"]
+    assert out["names"] == {"try_in_terminal": "workbench-1_try_in_terminal",
+                            "run_shell": "workbench-1_run_shell"}
+    assert out["unknown"] == ["nope"]

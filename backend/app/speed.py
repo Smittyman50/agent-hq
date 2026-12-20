@@ -37,7 +37,9 @@ MIN_WRITE_SAMPLE = 300       # output tokens: shorter answers say more about lat
 MIN_READ_SAMPLE = 500        # prompt tokens the model had to read (not served from its cache)
 SHORT_ANSWER = 150           # output tokens: an answer this short is mostly prompt reading
 ASSUMED_READ_TPS = 300.0     # until reading has been measured (on the slow side, so generous)
-ASSUMED_MAX_OUTPUT = 16_384  # when the agent sets no output limit
+ASSUMED_MAX_OUTPUT = 16_384  # when the agent sets no output limit, at the least
+LONGEST_FADE = 0.995         # per request: the longest reply seen counts for less as time goes on
+LONGEST_CAP = 65_536         # a learned longest reply is never taken as more than this
 SAFETY = 1.25                # headroom on top of the computed time
 OVERHEAD_S = 30.0            # connection, model loading, scheduling
 MIN_DEADLINE_S = 60.0
@@ -51,6 +53,11 @@ class Speed:
     read_tps: float | None = None   # uncached prompt tokens a second
     samples: int = 0
     updated: float = 0.0
+    # The longest reply it has finished (thinking included), fading by LONGEST_FADE a request.
+    # With no output limit set, the deadline allows for this rather than ASSUMED_MAX_OUTPUT
+    # alone: seen 2026-12-20, Qwen4 on high wrote replies of 25,000 to 29,000 tokens, and two
+    # that ran longer were timed out at 141 and 144 s, on a deadline made for 16,384.
+    longest: float = 0.0
 
 
 def key(provider_id: str | None, model: str) -> str:
@@ -89,6 +96,8 @@ def update(s: Speed, *, seconds: float, input_tokens: int, cached_tokens: int,
         return False
     read = max(0, input_tokens - cached_tokens)
     learned = False
+    grew = min(output_tokens, LONGEST_CAP) > s.longest  # worth saving now; the fade goes with the next save
+    s.longest = max(min(output_tokens, LONGEST_CAP), s.longest * LONGEST_FADE)
     if output_tokens <= SHORT_ANSWER and read >= MIN_READ_SAMPLE:
         writing = output_tokens / s.write_tps if s.write_tps else 0.0
         if seconds - writing > 0.05:
@@ -101,8 +110,9 @@ def update(s: Speed, *, seconds: float, input_tokens: int, cached_tokens: int,
         learned = True
     if learned:
         s.samples += 1
+    if learned or grew:
         s.updated = time.time()
-    return learned
+    return learned or grew
 
 
 def deadline(s: Speed, *, prompt_tokens: int, max_output_tokens: int | None,
@@ -113,8 +123,14 @@ def deadline(s: Speed, *, prompt_tokens: int, max_output_tokens: int | None,
     if not s.write_tps:
         return float(starting or STARTING_DEADLINE_S)
     reading = prompt_tokens / (s.read_tps or ASSUMED_READ_TPS)
-    writing = (max_output_tokens or ASSUMED_MAX_OUTPUT) / s.write_tps
+    writing = (max_output_tokens or writes_up_to(s)) / s.write_tps
     return min(MAX_DEADLINE_S, max(MIN_DEADLINE_S, (reading + writing) * SAFETY + OVERHEAD_S))
+
+
+def writes_up_to(s: Speed) -> int:
+    """How long a reply to allow for when the agent sets no output limit: the longest this
+    model has written lately, with a quarter more, and never less than ASSUMED_MAX_OUTPUT."""
+    return max(ASSUMED_MAX_OUTPUT, int(s.longest * 1.25))
 
 
 class TimedModel(WrapperModel):
@@ -182,6 +198,8 @@ class TimedModel(WrapperModel):
             span.set_attribute("agent_hq.model.write_tps", round(self.speed.write_tps, 2))
         if self.speed.read_tps:
             span.set_attribute("agent_hq.model.read_tps", round(self.speed.read_tps, 1))
+        if self.speed.longest:
+            span.set_attribute("agent_hq.model.longest_reply", int(self.speed.longest))
         return response
 
 

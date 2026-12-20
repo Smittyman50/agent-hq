@@ -10,6 +10,12 @@ never run. Piping keys into it proved only that it quits. Nobody had pressed a k
 
 The program gets a real terminal (a pty), emulated with pyte. The launch check asks `untried`
 whether a program that reads keys has been tried since its code last changed.
+
+Seen 2026-12-20: a game in raw mode wrote each row with a bare \n, which there only moves down,
+so every row started where the last one ended and the board came out as a staircase. The agent
+called it fine: its picture was taken after Quit and showed only the goodbye line. Now a
+staircase is said in so many words, and the picture is of the last screen before the program
+ended.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ MAX_KEYS = 60
 MAX_SECONDS = 120.0
 FIRST_WAIT = 10.0   # for a first picture: a program may compile or load first
 SHOWN = 6           # changed lines shown per key
+STAIRS = 3          # rows that start where the last one ended before it's called a staircase
 
 _NAMED = {"enter": b"\r", "return": b"\r", "tab": b"\t", "space": b" ", "escape": b"\x1b", "esc": b"\x1b",
           "backspace": b"\x7f", "delete": b"\x1b[3~", "insert": b"\x1b[2~", "pageup": b"\x1b[5~",
@@ -42,6 +49,8 @@ _ARROWS = {"up": b"A", "down": b"B", "right": b"C", "left": b"D", "home": b"H", 
 _FUNCTION = dict(zip((f"f{i}" for i in range(1, 13)), (b"\x1bOP", b"\x1bOQ", b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[17~",
                      b"\x1b[18~", b"\x1b[19~", b"\x1b[20~", b"\x1b[21~", b"\x1b[23~", b"\x1b[24~")))
 _APP_CURSOR = 1 << 5  # DECCKM as pyte keeps it: arrows are then sent as ESC O A
+# What moves the cursor to a column of its own choosing: \r, or CUP, HVP, CHA, VPA, CUB.
+_PLACES = re.compile(rb"\r|\x1b\[[\d;]*[HfGdD]|\x1b8")
 _WAIT = re.compile(r"^wait[: ]\s*(\d+(?:\.\d+)?)$", re.I)
 
 # Code that reads single keys from a terminal, in the languages agents write most. Only for
@@ -92,6 +101,9 @@ class Session:
         self.screen.write_process_input = lambda data: self.send(data.encode())
         self.stream = pyte.ByteStream(self.screen)
         self.reads_keys = False
+        self.stairs = 0  # rows begun mid-line by a bare \n (see _feed)
+        self._pending: tuple[int, int] | None = None  # where a bare \n from mid-line left off
+        self._last = b""
         try:
             self.proc = subprocess.Popen(
                 ["bash", "-c", command], cwd=cwd, env=env | {"TERM": "xterm-256color", "COLUMNS": str(cols), "LINES": str(rows)},
@@ -131,11 +143,40 @@ class Session:
             if not data:
                 break
             said, last = True, time.monotonic()
-            try:
-                self.stream.feed(data)
-            except Exception:  # a sequence the emulator doesn't know: the rest still counts
-                pass
+            self._feed(data)
         return said
+
+    def _feed(self, data: bytes) -> None:
+        """Feed the emulator, counting rows that begin where the last one ended: after a \n
+        that isn't after a \r, from past the first column, text goes on in the next row
+        further right, with no \r or cursor move between. In raw mode the terminal adds no
+        \r, so the rows of a board drawn that way step to the right (Windows consoles hide
+        it). Colour codes in between don't matter; a program that places its cursor does."""
+        pieces = data.split(b"\n")
+        for i, piece in enumerate(pieces):
+            if i:  # a \n came before this piece
+                before = pieces[i - 1][-1:] if pieces[i - 1] else self._last
+                at = (self.screen.cursor.y, self.screen.cursor.x)
+                self._safe_feed(b"\n")
+                self._pending = at if before != b"\r" and at[1] > 0 else None
+                self._last = b"\n"
+            if not piece:
+                continue
+            if self._pending is not None and not _PLACES.search(piece):
+                y, x = self._pending
+                self._safe_feed(piece)
+                if self.screen.cursor.y == min(y + 1, self.screen.lines - 1) and self.screen.cursor.x > x:
+                    self.stairs += 1
+            else:
+                self._safe_feed(piece)
+            self._pending = None
+            self._last = piece[-1:]
+
+    def _safe_feed(self, data: bytes) -> None:
+        try:
+            self.stream.feed(data)
+        except Exception:  # a sequence the emulator doesn't know: the rest still counts
+            pass
 
     def ended(self, grace: float = 0.0) -> bool:
         if grace:
@@ -181,11 +222,16 @@ def use(command: str, keys: list[str], *, cwd: Path, env: dict[str, str], wait: 
         s.read(0.8)
         alone = s.lines() != begin and not s.ended()
         steps, left = [], []
+        live = svg(s.screen) if picture is not None and not s.ended() else None  # last screen while it ran
+        live_lines = s.lines()
         for i, key in enumerate(keys[:MAX_KEYS]):
             if s.ended() or time.monotonic() > end or (stop and stop.is_set()):
                 left = list(keys[i:])
                 break
             before = s.lines()
+            live_lines = before
+            if picture is not None:
+                live = svg(s.screen)
             if m := _WAIT.match(key):
                 s.read(min(float(m[1]), 30.0))
             else:
@@ -196,13 +242,25 @@ def use(command: str, keys: list[str], *, cwd: Path, env: dict[str, str], wait: 
         out = {"screen_at_start": _show(begin), "moves_by_itself": alone, "steps": steps,
                "screen_at_end": _show(s.lines()), "reads_single_keys": s.reads_keys,
                "exit_code": s.proc.returncode if over else None, "still_running": not over}
+        if over and steps and live_lines != s.lines():
+            # A program that quit leaves a goodbye, not what it looked like: show both.
+            out["last_screen_while_running"] = _show(live_lines)
+        if s.stairs >= STAIRS:
+            out["staircase"] = (
+                f"{s.stairs} rows began where the row above ended instead of at the left edge: the "
+                "program ends lines with \\n alone. In raw mode \\n only moves down, so end each line "
+                "with \\r\\n (or place the cursor at each row). Linux and macOS terminals show it like "
+                "this; Windows consoles can hide it. Fix it before calling the screen right.")
         if left:
             out["not_pressed"] = left
         if steps:
             out["note"] = ("Check that each key did what it should, not only that something changed."
                            + (" This screen also changes without keys, so a change may not be the key's doing." if alone else ""))
         if picture is not None:
-            out["picture"] = _picture(s.screen, picture)
+            ran_out = over and live is not None and "last_screen_while_running" in out
+            out["picture"] = _picture(live if ran_out else svg(s.screen), picture)
+            if ran_out:
+                out["picture_of"] = "the last screen before it ended (the screen at the end is its goodbye)"
         return out
     finally:
         s.close()
@@ -249,11 +307,11 @@ def svg(screen) -> str:
     return "".join(out) + "</g></svg>"
 
 
-def _picture(screen, path: Path) -> str:
+def _picture(drawing: str, path: Path) -> str:
     if not shutil.which("rsvg-convert"):
         return "not made: this workbench can't draw pictures of the screen"
     path.parent.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(["rsvg-convert", "-o", str(path)], input=svg(screen).encode(), capture_output=True, timeout=60)
+    r = subprocess.run(["rsvg-convert", "-o", str(path)], input=drawing.encode(), capture_output=True, timeout=60)
     return "saved" if r.returncode == 0 else f"not made: {r.stderr.decode(errors='replace')[:200]}"
 
 

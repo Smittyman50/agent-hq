@@ -35,8 +35,14 @@ const AVATARS = 'avatars';
           <div class="card"><span class="k">Valkey</span><span [class]="s.valkey ? 'ok' : 'bad'">{{ s.valkey ? 'connected' : 'unreachable' }}</span></div>
           <div class="card"><span class="k">MQTT bridge</span>
             <span [class]="s.mqtt === null ? 'muted' : s.mqtt ? 'ok' : 'bad'">{{ s.mqtt === null ? 'disabled' : s.mqtt ? 'connected' : 'reconnecting' }}</span></div>
-          <div class="card"><span class="k">Embedded worker</span><span class="muted">{{ s.embedded_worker ? 'on' : 'off' }}</span></div>
+          @if (showEmbedded()) {
+            <div class="card"><span class="k">Embedded worker</span><span class="muted">{{ s.embedded_worker ? 'on' : 'off' }}</span></div>
+          }
         </div>
+        @if (showEmbedded()) {
+          <p class="hint inline-hint embedded-tip">An embedded worker runs agents' work inside the main Agent HQ process. It suits one small machine; separate
+            workers keep heavy work away from this page. It's set with <code>AHQ_EMBED_WORKER</code> in <code>.env</code>.</p>
+        }
       }
       <h3>Live workers</h3>
       <table class="grid">
@@ -73,6 +79,7 @@ const AVATARS = 'avatars';
     .sys-tabs a:hover { color: var(--text); }
     .sys-tabs a.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
     .cards { flex-wrap: wrap; }
+    .embedded-tip { margin: 0 0 12px; }
   `],
 })
 export class SystemPage implements OnInit, OnDestroy {
@@ -82,6 +89,9 @@ export class SystemPage implements OnInit, OnDestroy {
   workers = signal<WorkerInfo[]>([]);
   queues = signal<QueueInfo[]>([]);
   status = signal<SystemStatus | null>(null);
+  private workersRead = signal(false);
+  /** Only worth showing when it's on, or when nothing is there to do the work. */
+  showEmbedded = computed(() => !!this.status()?.embedded_worker || (this.workersRead() && !this.workers().length));
 
   tabs = signal<SettingTab[]>([]);
   providers = signal<ProviderInfo[]>([]);
@@ -142,7 +152,7 @@ export class SystemPage implements OnInit, OnDestroy {
   served(pool: string) { return this.workers().some(w => w.pools.includes(pool)); }
 
   refresh() {
-    this.api.workers().subscribe(w => this.workers.set(w));
+    this.api.workers().subscribe(w => { this.workers.set(w); this.workersRead.set(true); });
     this.api.queues().subscribe(q => this.queues.set(q));
     this.api.status().subscribe(s => this.status.set(s));
   }

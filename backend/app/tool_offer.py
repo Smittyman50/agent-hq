@@ -143,6 +143,7 @@ def prepare(offer: Offer):
                 continue
             (shown if td.name in loaded or offer.up_front(td.name) else hidden).append(td)
         deps.hidden_tools = {td.name for td in hidden}
+        deps.shown_tools = {td.name for td in shown}
         load = next((td for td in tool_defs if td.name == LOAD), None)
         if hidden and load is not None:
             names = ", ".join(sorted(td.name for td in hidden))
@@ -152,18 +153,65 @@ def prepare(offer: Offer):
     return _prepare
 
 
+def resolve(name: str, names: set[str], every: set[str] | None = None) -> str | None:
+    """The tool a model meant by `name`, among `names`. Exact names first; then, since a
+    server's tools carry its prefix (workbench-1_try_in_terminal) and the model often leaves
+    it off (seen 2026-12-20: Hi-Tech was told he didn't have try_in_terminal and built a
+    tester of his own), the one tool that is that name behind a prefix other tools share
+    too, among `every` tool the agent has (a server's prefix, not part of a tool's own
+    name). Case, spaces and dashes aside. None when no tool fits, or more than one."""
+    name = name.strip()
+    if name in names:
+        return name
+    key = re.sub(r"[\s-]+", "_", name.lower()).strip("_")
+    if not key:
+        return None
+    every = {n.lower() for n in (every or names)}
+
+    def fits(n: str) -> bool:
+        low = n.lower()
+        if re.sub(r"-", "_", low) == key:
+            return True
+        if not low.endswith("_" + key) or len(low) == len(key) + 1:
+            return False
+        prefix = low[:len(low) - len(key)]  # with its underscore
+        return sum(1 for o in every if o.startswith(prefix)) >= 2
+    found = [n for n in names if fits(n)]
+    return found[0] if len(found) == 1 else None
+
+
 def toolset() -> FunctionToolset:
     async def load_tools(ctx: RunContext[Any], names: list[str]) -> dict:
-        """Load tools you have that aren't loaded yet, by their exact names, when your task
-        needs one. They can be called from your next step on, for the rest of this job."""
+        """Load tools you have that aren't loaded yet, by their names, when your task needs
+        one. They can be called from your next step on, for the rest of this job."""
+        deps = ctx.deps
         want = [str(n).strip() for n in names if str(n).strip()]
-        ok = [n for n in want if n in ctx.deps.hidden_tools or n in ctx.deps.loaded_tools]
-        ctx.deps.loaded_tools.update(ok)
+        loadable = set(deps.hidden_tools) | set(deps.loaded_tools)
+        offered = set(getattr(deps, "shown_tools", ()) or ())
+        ok: list[str] = []
+        have: list[str] = []
+        bad: list[str] = []
+        renamed: dict[str, str] = {}
+        for n in want:
+            if (hit := resolve(n, loadable, loadable | offered)) is not None:
+                ok.append(hit)
+            elif (hit := resolve(n, offered, loadable | offered)) is not None:
+                have.append(hit)
+            else:
+                bad.append(n)
+                continue
+            if hit != n:
+                renamed[n] = hit
+        deps.loaded_tools.update(ok)
         out: dict[str, Any] = {"loaded": ok}
-        bad = [n for n in want if n not in ok]
+        if have:
+            out["already_offered"] = have
+            out["note"] = "Those are already yours to call, under these names: call them directly."
+        if renamed:
+            out["names"] = renamed  # what each was called, so the next call uses the full name
         if bad:
             out["unknown"] = bad
-            out["hint"] = ("Those aren't tools you have, or they're already loaded. The names "
-                           "you can load are in this tool's description.")
+            out["hint"] = ("Those aren't tools you have. The names you can load are in this "
+                           "tool's description.")
         return out
     return FunctionToolset([load_tools], id="tools-on-demand")

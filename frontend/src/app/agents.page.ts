@@ -135,9 +135,10 @@ import { Avatar } from './avatar';
           of running on. If it hits one, it tries once more with less thinking, then hands over to its
           fallback model. They don't apply to the fallback. Leave room for big files: one response can
           hold a whole file the agent writes. With Automatic time limit, each request gets as long
-          as its model needs to read the prompt and write a full answer (Max output tokens, or
-          16,384 if blank) at the speed measured on earlier requests, plus headroom, so it follows
-          the model when you change it.
+          as its model needs to read the prompt and write a full answer (Max output tokens; if blank,
+          the longest reply that model has written lately plus a quarter, and at least 16,384) at
+          the speed measured on earlier requests, plus headroom, so it follows the model when you
+          change it.
         </p>
         <label>Worker pool <small>which workers run this agent, e.g. default · gpu · desktop</small>
           <input name="pool" [(ngModel)]="d.pool" list="pools"></label>

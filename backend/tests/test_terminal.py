@@ -102,6 +102,52 @@ def test_the_screen_as_a_picture_has_its_colours(term):
     assert out.count('fill="#c50f1f"') == 2 and 'fill="#ffdc28">A<' in out and "&lt;" in out
 
 
+# A board drawn in raw mode, each row ended with \n alone (\r\n when FIXED), in colour, and a
+# goodbye on q. Seen 2026-12-20: the game's rows stepped right; the picture was taken after Quit.
+BOARD = '''
+import os, sys, termios, tty
+FIXED = %s
+old = termios.tcgetattr(0); tty.setraw(0)
+try:
+    end = "\\r\\n" if FIXED else "\\n"
+    sys.stdout.write("\\x1b[H\\x1b[2J" + "".join(f"\\x1b[34m#####\\x1b[0m row {i}{end}" for i in range(5)))
+    sys.stdout.flush()
+    while os.read(0, 8) != b"q":
+        pass
+finally:
+    termios.tcsetattr(0, termios.TCSADRAIN, old)
+print("\\x1b[H\\x1b[2JBye")
+'''
+
+
+def test_rows_drawn_with_a_bare_newline_are_called_a_staircase(term, tmp_path):
+    r = use(term, tmp_path, BOARD % False, ["x"])
+    assert "staircase" in r and "\\r\\n" in r["staircase"]
+    assert r["screen_at_start"].splitlines()[1].startswith(" ")  # the second row starts to the right
+    r = use(term, tmp_path, BOARD % True, ["x"])
+    assert "staircase" not in r and r["screen_at_start"].splitlines()[1].startswith("#####")
+
+
+def test_a_menu_that_places_its_rows_is_no_staircase(term, tmp_path):
+    src = ("import sys, time\nfor i in range(5):\n    sys.stdout.write(f'\\x1b[{i + 1};1Hrow {i}\\n')\n"
+           "sys.stdout.flush(); time.sleep(3)")
+    assert "staircase" not in use(term, tmp_path, src, ["x"])
+
+
+def test_the_picture_of_a_program_that_quit_is_its_last_screen(term, tmp_path):
+    drawn = []
+    real = term._picture
+    term._picture = lambda drawing, path: drawn.append(drawing) or real(drawing, path)
+    try:
+        r = use(term, tmp_path, BOARD % True, ["q"], picture=tmp_path / "p.png")
+    finally:
+        term._picture = real
+    assert r["exit_code"] == 0 and "Bye" in r["screen_at_end"]
+    assert "row 4" in r["last_screen_while_running"] and "last screen before it ended" in r["picture_of"]
+    assert ">r<" in drawn[0] and ">B<" not in drawn[0]
+    assert (tmp_path / "p.png").exists() == bool(shutil.which("rsvg-convert"))
+
+
 # -- the launch check -------------------------------------------------------------------------
 
 

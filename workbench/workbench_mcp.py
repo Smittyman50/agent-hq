@@ -266,7 +266,9 @@ async def try_in_terminal(command: str, keys: list[str] | None = None, wait: flo
             PageUp, PageDown, F1 to F12, Ctrl+C, or one character. "wait 2" waits two seconds.
             Anything else is typed as it is.
         wait: seconds to watch after each key.
-        picture: save the last screen, with its colours, as this PNG file (then look at it).
+        picture: save the last screen, with its colours, as this PNG file (then look at it). For
+            a program that quit, it's the last screen before it did; last_screen_while_running
+            has that screen as text. If the result has "staircase", rows are drawn askew: fix that.
     """
     import terminal
 
