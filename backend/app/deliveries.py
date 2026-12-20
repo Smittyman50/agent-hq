@@ -47,6 +47,7 @@ log = logging.getLogger("agent_hq.deliveries")
 
 LAUNCH_MODES = ("off", "flag", "block")
 MAX_REFUSALS = 3
+MEDIA = ("image", "video")  # shown or played as they are: not packed into a zip by themselves
 LAUNCH_TIMEOUT = 1800       # two builds (Rust's may take 10 minutes each), Wine's first setup and the runs
 PROGRAM_EXT = (".py", ".go", ".rs")  # source the launch check starts
 # A zip of these with pictures beside them is a project that needs its pictures.
@@ -201,7 +202,7 @@ def deliver(thread_id: str, name: str, data: bytes, *, source: str, agent_id: st
             zipped = fold(thread_id, job_id)
         except Exception:  # loose files are better than none
             log.exception("couldn't pack the files of job %s", job_id)
-        if zipped is not None and new.kind != "image":
+        if zipped is not None and new.kind not in MEDIA:
             if any(m["path"] == path for m in zipped.bundle or []):
                 return Delivery(zipped, asked=name, bundled=[m["path"] for m in zipped.bundle or []])
         return Delivery(new, asked=name, replaced=gone)
@@ -262,7 +263,7 @@ def fold(thread_id: str, job_id: str | None) -> Attachment | None:
         return None
     mine = att.made_by_job(job_id)
     old = next((a for a in mine if a.bundle), None)
-    loose = [a for a in mine if not a.bundle and not _is_archive(a) and a.kind != "image"]
+    loose = [a for a in mine if not a.bundle and not _is_archive(a) and a.kind not in MEDIA]
     if not loose and old is not None:
         loose = []  # a picture was added: it may belong in the zip
     elif old is None and len(loose) <= limit:
@@ -276,7 +277,7 @@ def fold(thread_id: str, job_id: str | None) -> Attachment | None:
         files[a.path or a.name] = (a.data, a.launch)
     if any(PurePosixPath(p).suffix.lower() in CODE_EXT for p in files):
         for a in mine:
-            if a.kind == "image":
+            if a.kind in MEDIA:
                 files[a.path or a.name] = (a.data, None)
     if old is not None and not loose and set(files) == {m["path"] for m in old.bundle or []}:
         return old

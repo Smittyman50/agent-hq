@@ -802,10 +802,10 @@ class Attachment(SQLModel, table=True):
     job_id: str | None = Field(default=None, index=True)  # the run that made it
     name: str
     mime: str = "application/octet-stream"
-    kind: str = "file"             # image | document | text | file
+    kind: str = "file"             # image | video | document | text | file
     size: int = 0
     sha256: str = ""
-    width: int = 0                 # images
+    width: int = 0                 # images and videos
     height: int = 0
     data: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     text: str | None = Field(default=None, sa_column=Column(Text))  # extracted text, if any

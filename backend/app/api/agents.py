@@ -390,7 +390,7 @@ async def purge_agent(agent_id: str, request: Request, s: Session = Depends(get_
 async def agent_context(agent_id: str, request: Request):
     """The agent's context window (and where it came from), and how much of it its
     instructions take before any conversation."""
-    from .. import context
+    from .. import context, video
     from ..runtime import load_agent
 
     try:
@@ -406,10 +406,12 @@ async def agent_context(agent_id: str, request: Request):
             p = s.get(ModelProvider, agent.provider_id)
         if p is not None:
             detected, _ = await context.detect_window(p, agent.model)
-    built = request.app.state.runtime.build_agent(agent, as_worker=False, window=window)
+    watches = await video.watcher(agent)
+    built = request.app.state.runtime.build_agent(agent, as_worker=False, window=window, can_watch=bool(watches))
     used = getattr(built, "ahq_instruction_tokens", 0)
     cfg = context.get_settings()
     return {"window": window, "source": source, "detected": detected, "set": agent.context_window,
+            "video_model": watches[1] if watches else None,  # the one that watches videos for it
             "instruction_tokens": used, "reserve_tokens": cfg["reserve_tokens"],
             "reply_tokens": getattr(built, "ahq_reply_room", 0),
             "room_for_conversation": max(0, int((window - getattr(built, "ahq_reply_room", 0)) * cfg["trigger_ratio"])

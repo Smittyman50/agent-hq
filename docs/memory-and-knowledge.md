@@ -122,6 +122,7 @@ Attach files in the chat: the 📎 button, drag and drop onto the conversation, 
 | `read_attachment` | A document's text, in pages (`next_offset` to continue) |
 | `look_at_attachment` | A question about an image, answered by the agent's **vision model** (the same one that looks at its desktop) |
 | `look_at_file` | The same for a picture or PDF page the agent made or downloaded on its workbench or desktop, so it can check its own charts, pages and drawings. For any agent that has a vision model, or whose own model gets images |
+| `watch_video` | A question about a video or animated GIF: one you attached, or one on the agent's workbench or desktop. Only for agents with a model that takes video; see *Videos* below |
 | `list_attachments` | Every file in the conversation, the user's and the agents' |
 | `attachment_to_workbench` | Copies a file to the agent's workbench (`inbox/<name>` by default) so scripts can work on it |
 | `create_file` | Gives you a file it wrote (a report, CSV, JSON, a script) |
@@ -141,6 +142,13 @@ The reading tools only appear once a conversation has files; `create_file` is al
 - **Send to this agent's model:** for an agent on a multimodal model (qwen3-vl, gpt-4.1, Claude…), image attachments go straight into its turn. They're taken out of the saved history afterwards (a placeholder stays), so a conversation doesn't carry megabytes of pictures; it can look again with `look_at_attachment` (answered by the vision model when there is one). This only covers attachments, not how it sees its desktop.
 
 With no vision model and images not sent to its own model, the agent can read documents but tells you it can't view images.
+
+**Videos:** an agent can watch videos when its vision model, or else its own model, takes them. There's nothing to turn on. Agent HQ goes by the model list of an OpenAI-compatible server: `/v1/models` has to name `video` under the model's `architecture.input_modalities`, as Basalt and OpenRouter do. **Settings → Agents → Vision** shows which model watches for an agent. Good to know:
+- The question goes to the model as a request of its own, and the agent gets the answer as text, so the video doesn't fill its conversation.
+- It can watch part of a video (`start` and `end`), up to 20 minutes at a time. Models look at only a few frames a second, and fewer in a long video, so a shorter part shows more detail.
+- Clips of 30 seconds or less are shown slowed down, so quick changes aren't missed. Times in the answer are the video's own.
+- The model sees the picture, not the sound.
+- MP4, WebM, MOV, MKV, AVI and animated GIFs work, up to the size limit above. To attach longer recordings, raise `AHQ_ATTACHMENT_MAX_BYTES`.
 
 **Delegation:** every agent working in a conversation can read its files, so a supervisor passes your file on by ID: `delegate(agent_name=…, task=…, attachment_ids=["att_…"])`. The delegate gets the manifest with its task; the file shows on the delegation card. Files a delegate makes appear on its card and are listed in its result, so the supervisor can use them too.
 

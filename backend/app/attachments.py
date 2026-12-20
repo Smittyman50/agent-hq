@@ -55,7 +55,8 @@ PREVIEW_CHARS = 1200
 READ_CHARS = 8000
 MAX_READ_CHARS = 30000
 
-def rules(files_here: bool, workbench: bool, desktop: bool, can_see: bool = False) -> str:
+def rules(files_here: bool, workbench: bool, desktop: bool, can_see: bool = False,
+          can_watch: bool = False) -> str:
     """What the agent is told about files, for the tools it actually has."""
     lines = ["Files:"]
     if files_here:
@@ -78,6 +79,9 @@ def rules(files_here: bool, workbench: bool, desktop: bool, can_see: bool = Fals
     if can_see and (workbench or desktop):
         lines.append("- To see a picture or PDF page you made or downloaded, use `look_at_file`. Anything judged by how "
                      "it looks has to be looked at: a file that exists, or the right colours in it, isn't that.")
+    if can_watch and (files_here or workbench or desktop):
+        lines.append("- To watch a video or animation (attached, or on your workbench or desktop), use `watch_video`. "
+                     "You get no sound. For something that moves, one picture of it doesn't show that it works.")
     send = ["`create_file` for text you write (Markdown, CSV, JSON, code)"]
     if workbench:
         send.append("`send_from_workbench` for a file on your workbench")
@@ -113,6 +117,16 @@ def _image_info(data: bytes) -> tuple[str, int, int] | None:
             return IMAGE_FORMATS[im.format], im.size[0], im.size[1]
     except (UnidentifiedImageError, OSError, ValueError):
         return None
+
+
+def _video_info(name: str, data: bytes, mime: str | None = None):
+    """video.Info when the file is a video: going by its name or type first, so no other
+    upload is opened as one."""
+    if not any((t or "").startswith("video/") for t in (mimetypes.guess_type(name)[0], mime)):
+        return None
+    from . import video
+
+    return video.info(data)
 
 
 def _extract(name: str, data: bytes) -> tuple[str | None, str, str]:
@@ -155,15 +169,23 @@ def store(thread_id: str, name: str, data: bytes, *, source: str = "user",
           message_id: str | None = None, mime: str | None = None, path: str = "",
           launch: dict | None = None, bundle: list | None = None) -> Attachment:
     """Validate, extract text and save one file. Raises AttachmentError."""
+    from . import video
+
     if not data:
         raise AttachmentError(f"{name or 'file'} is empty")
     if len(data) > settings.attachment_max_bytes:
         raise AttachmentError(f"{name} is larger than {settings.attachment_max_bytes // (1024 * 1024)} MB")
     name = _safe_name(name)
     img = _image_info(data)
+    film = None if img else _video_info(name, data, mime)
     if img:
         mime, width, height = img
         text, error, kind = None, "", "image"
+    elif film:
+        mime = mimetypes.guess_type(name)[0] or mime
+        width, height = film.width, film.height
+        text, kind = None, "video"
+        error = f"a video, {video.clock(film.seconds)} long" if film.seconds else "a video"
     else:
         width = height = 0
         text, error, kind = _extract(name, data)
@@ -251,8 +273,12 @@ def manifest(atts: list[Attachment], *, preview: bool = True, sees_images: bool 
         desc = f"- {ref(a.id)}: {a.name} ({a.kind}, {human_size(a.size)}"
         if a.kind == "image":
             desc += f", {a.width}x{a.height}"
+        if a.kind == "video":
+            desc += f", {a.width}x{a.height}" + a.text_error.removeprefix("a video")
         desc += ")"
-        if a.kind == "image":
+        if a.kind == "video":
+            desc += " (ask about it with watch_video; without that tool you can't see it, so say so)"
+        elif a.kind == "image":
             desc += (" (shown to you with this message)" if sees_images
                      else " (ask about it with look_at_attachment)")
         elif a.text is not None:
@@ -271,6 +297,9 @@ def manifest(atts: list[Attachment], *, preview: bool = True, sees_images: bool 
 def read_text(a: Attachment, offset: int = 0, max_chars: int = READ_CHARS) -> dict[str, Any]:
     if a.kind == "image":
         return {"error": f"{a.name} is an image; ask about it with look_at_attachment."}
+    if a.kind == "video":
+        return {"error": f"{a.name} is a video; ask about it with watch_video. If you don't have that tool, tell the user "
+                "that none of your models takes video."}
     if a.text is None:
         return {"error": f"{a.name} has no readable text ({a.text_error or 'binary file'}). "
                 "Copy it to your workbench with attachment_to_workbench to work on it with code."}
@@ -319,6 +348,8 @@ def picture(name: str, data: bytes, page: int = 1) -> Attachment:
         with Image.open(io.BytesIO(data)) as im:
             im.verify()
     except Exception:
+        if _video_info(name, data):
+            raise AttachmentError(f"{name} is a video: watch it with watch_video, if you have that tool.") from None
         raise AttachmentError(f"{name} isn't a picture or a PDF. Turn it into a PNG first (a web page, chart, "
                               "document or drawing can be rendered to one), then look at that.") from None
     return Attachment(name=name, data=data, thread_id="")

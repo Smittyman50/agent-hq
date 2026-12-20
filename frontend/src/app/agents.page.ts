@@ -361,6 +361,7 @@ import { Avatar } from './avatar';
               <option [ngValue]="true">Send to this agent's model</option>
             </select></label>
           <p class="hint inline-hint">{{ imagesHint(d) }}</p>
+          <p class="hint inline-hint">{{ videoHint() }}</p>
         </fieldset>
 
         <fieldset>
@@ -572,6 +573,15 @@ export class AgentsPage implements OnInit {
       'This doesn\'t change how it sees its desktop.';
     if (!this.visionName(d)) return 'The agent can read attached documents, but not images.';
     return 'The agent asks about an image when it needs to (look_at_attachment) and gets an answer in text.';
+  }
+
+  videoHint() {
+    const c = this.ctx();
+    if (!c) return 'Once it\'s saved, this shows whether the agent can watch videos.';
+    return c.video_model
+      ? 'Videos: ' + c.video_model + ' takes them, so this agent can watch the ones you attach and the ones on its workbench or desktop ' +
+        '(watch_video). It sees the picture, not the sound.'
+      : 'Videos: not seen. An agent can watch them when its vision model, or its own model, is on a server that says the model takes video.';
   }
 
   learningHint(mode: string) {

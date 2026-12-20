@@ -22,6 +22,7 @@ dependencies = [
   "tzdata",                     # time zones for schedules, even on slim images
   "aiomqtt>=2.5",
   "pillow>=13.0",
+  "av>=17.0",                   # videos: their length, a part of one, other formats (app/video.py)
   "argon2-cffi>=25.1",            # password hashing
   "segno>=1.6",                 # QR code for setting up two-factor sign-in
   "python-multipart>=0.0.34",

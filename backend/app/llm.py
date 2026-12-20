@@ -7,6 +7,7 @@ specific servers or model names lives in the code.
 
 from __future__ import annotations
 
+import functools
 import os
 from collections.abc import Callable
 
@@ -112,6 +113,24 @@ def ollama_root(p: ModelProvider) -> str:
     return url[:-3] if url.endswith("/v1") else url
 
 
+@functools.cache
+def _compatible_chat_model() -> type[Model]:
+    """PydanticAI's Chat Completions model, sending video too. OpenAI's API takes none, so it
+    refuses it; the servers that do take it (Basalt, vLLM, OpenRouter) share one form, a
+    `video_url` part, which PydanticAI only sends from its OpenRouter model."""
+    from pydantic_ai.models.openai import OpenAIChatModel
+
+    class CompatibleChatModel(OpenAIChatModel):
+        _unsupported_file_inputs = frozenset()
+
+        async def _map_binary_content_item(self, item):
+            if item.is_video:
+                return {"type": "video_url", "video_url": {"url": item.data_uri}}
+            return await super()._map_binary_content_item(item)
+
+    return CompatibleChatModel
+
+
 def build_provider_model(p: ModelProvider, model_name: str) -> Model:
     if not model_name:
         raise ValueError(f"no model selected for provider '{p.name}'. Open Settings → Agents, "
@@ -131,8 +150,10 @@ def build_provider_model(p: ModelProvider, model_name: str) -> Model:
             if not p.base_url:
                 raise ValueError(f"provider '{p.name}' needs a base URL")
             key = key or "not-needed"  # most local servers ignore the key but the client wants one
-        return OpenAIChatModel(model_name, provider=OpenAIProvider(base_url=p.base_url or None,
-                                                                   api_key=key))
+        cls = OpenAIChatModel
+        if p.kind == ProviderKind.openai_compatible:
+            cls = _compatible_chat_model()
+        return cls(model_name, provider=OpenAIProvider(base_url=p.base_url or None, api_key=key))
     if p.kind == ProviderKind.anthropic:
         from pydantic_ai.models.anthropic import AnthropicModel
         from pydantic_ai.providers.anthropic import AnthropicProvider

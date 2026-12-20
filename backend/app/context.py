@@ -417,6 +417,14 @@ def is_summary(messages: list[ModelMessage]) -> bool:
 # --------------------------------------------------------------------------- the window
 
 _cache: dict[tuple[str, str], tuple[float, int | None, str]] = {}
+_inputs: dict[tuple[str, str], frozenset[str]] = {}
+
+
+async def model_inputs(p: ModelProvider, model: str) -> frozenset[str]:
+    """What the server's model list says this model takes ("text", "image", "video"); empty when
+    it doesn't say. The last answer is kept while the server can't be reached."""
+    await detect_window(p, model)
+    return _inputs.get((p.id, model), frozenset())
 
 
 async def detect_window(p: ModelProvider, model: str) -> tuple[int | None, str]:
@@ -451,6 +459,9 @@ async def detect_window(p: ModelProvider, model: str) -> tuple[int | None, str]:
                                 headers={"Authorization": f"Bearer {p.api_key}"} if p.api_key else {})
                 if r.status_code == 200:
                     for m in r.json().get("data") or []:
+                        if m.get("id") == model:
+                            takes = (m.get("architecture") or {}).get("input_modalities") or []
+                            _inputs[key] = frozenset(str(x).lower() for x in takes)
                         if m.get("id") == model and (m.get("max_model_len") or m.get("context_length")):
                             found = int(m.get("max_model_len") or m.get("context_length"))
                             source = "the server's model list"

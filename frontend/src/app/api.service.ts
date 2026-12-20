@@ -466,7 +466,7 @@ export interface Steer {
 
 /** A file in a conversation (yours, or one an agent made or sent from its workbench). */
 export interface Attachment {
-  id: string; ref: string; name: string; mime: string; kind: 'image' | 'document' | 'text' | 'file';
+  id: string; ref: string; name: string; mime: string; kind: 'image' | 'video' | 'document' | 'text' | 'file';
   size: number; width: number; height: number; source: 'user' | 'agent' | 'workbench' | 'desktop';
   agent_id: string | null; has_text: boolean; message_id: string | null; created_at: string | null;
   launch?: LaunchCheck | null;   // whether the program in it starts, as Agent HQ found
@@ -744,6 +744,7 @@ export interface ThinkingSupport { supported: boolean | null; note: string; leve
 
 export interface AgentContextInfo {
   window: number; source: string; detected: number | null; set: number | null;
+  video_model: string | null;  // which of its models watches videos, if one can
   instruction_tokens: number; reserve_tokens: number; reply_tokens: number; room_for_conversation: number;
 }
 

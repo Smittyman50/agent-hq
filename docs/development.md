@@ -135,6 +135,8 @@ backend/app/
   sealing.py         column types that keep provider keys, plan sign-ins and source credentials
                      encrypted at rest (AHQ_SECRET_KEY)
   vision.py          look / locate / click_on via a per-agent vision model; questions about attached images
+  video.py           watch_video: which model takes video, the part or format it's sent in
+  video_file.py      reads and cuts video files, always in a process of its own (FFmpeg must not be loaded here)
   attachments.py     chat attachments: storage, text, manifests, images to models, workbench transfer
   takestock.py       fresh start on the same model for a run going round in circles
   deliveries.py      files agents send: launch check, names used once per chat, packing loose files into a zip

@@ -64,7 +64,7 @@ from sqlmodel import select
 
 from . import attachments as att
 from . import knowledge_proposals as kprop
-from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles
+from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
 from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, readme_check, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
@@ -707,14 +707,14 @@ UNTESTED_NUDGE = (
 SEES = ("look", "locate")
 _BY_EYE = re.compile(
     r"\b(?:looks?\s+(?:like|right|correct|good|clean|as\b)|visual(?:ly)?\b|visibl[ey]\b|recogni[sz]abl[ey]|legibl[ey]|screenshots?"
-    r"|(?:image|picture|render(?:ing|ed)?|png|chart|diagram|frame|screen)s?\s+(?:clearly\s+)?shows?|overlap(?:s|ping)?|garbled"
+    r"|(?:image|picture|video|animation|recording|render(?:ing|ed)?|png|chart|diagram|frame|screen)s?\s+(?:clearly\s+)?shows?|overlap(?:s|ping)?|garbled"
     r"|misaligned|cut off|appearance)\b", re.I)
 _NOT_SEEN = re.compile(r"\b(?:not|never|n't|nobody|no one|unable|no way)\b[^.\n]{0,60}\b(?:look|see|seen|view|visual)|\bunseen\b", re.I)
 LOOK_NUDGE = (
     "This step is done when something looks right (\"{check}\"), and you haven't looked at anything. Counting pixels, "
     "checking sizes or reading the code that draws it doesn't show how it looks. Look now: `look_at_file` for a picture "
     "or PDF on your workbench or desktop (make a PNG of it first if there's none), `look_at_attachment` for a file in the "
-    "conversation, `look` for a desktop. Ask what is there before asking whether it's right, fix what's wrong, then hand "
+    "conversation, `look` for a desktop, `watch_video` for something that moves, if you have it. Ask what is there before asking whether it's right, fix what's wrong, then hand "
     "in your result. If you can't, say plainly that nobody has seen it.")
 NO_EYES_NUDGE = (
     "This step is done when something looks right (\"{check}\"), and you have no way to see pictures. Don't report that it "
@@ -2655,9 +2655,11 @@ class Runtime:
                     model_settings: ModelSettings | None = None,
                     request_budget: int | None = None, budget_note: str = BUDGET_NOTE,
                     step: bool = False, remind_after: int = 0,
-                    fresh_after: int = 0, record: takestock.Record | None = None) -> Agent:
+                    fresh_after: int = 0, record: takestock.Record | None = None,
+                    can_watch: bool = False) -> Agent:
         """`step`: one next action of a planned request (app/nextactions.py): it hands in a
-        WorkResult like a delegate, without the chat-only tools (goal board, huddle note)."""
+        WorkResult like a delegate, without the chat-only tools (goal board, huddle note).
+        `can_watch`: one of its models takes video (video.watcher)."""
         instructions = [agent.instructions or f"You are {agent.name}."]
         about_user = profile.context_for(agent)
         if about_user:
@@ -2729,10 +2731,10 @@ class Runtime:
         workbench = any(not desk for _, desk in toolsets[:mcp_count])
         on_desktop = any(desk for _, desk in toolsets[:mcp_count])
         can_see = bool(vision_ref(agent)[1]) or agent.sees_images
-        instructions.append(att.rules(files_here, workbench, on_desktop, can_see))
+        instructions.append(att.rules(files_here, workbench, on_desktop, can_see, can_watch))
         instructions.append(WORK_RULES)
         instructions.append(scratchpad.RULES)
-        toolsets.append((self._attachments_toolset(files_here, workbench, on_desktop, can_see), None))
+        toolsets.append((self._attachments_toolset(files_here, workbench, on_desktop, can_see, can_watch), None))
         toolsets.append((self._scratchpad_toolset(), None))
         script_targets: list = []  # filled once the toolsets are wrapped, below
         if agent.scripts_with_tools and keeps_files(agent):
@@ -3005,6 +3007,7 @@ class Runtime:
                                                     agent, on_fallback=on_fallback, override=think) or {}),
                                                 **limit_settings(agent, on_fallback=on_fallback, timed=not on_fallback)}) or None),
                                             request_budget=budget, step=step,
+                                            can_watch=await video.watcher(agent) is not None,
                                             budget_note=HANDOVER_NOTE if before_fallback else BUDGET_NOTE,
                                             remind_after=0 if on_fallback else takestock.after(agent),
                                             fresh_after=(takestock.after(agent)
@@ -4139,7 +4142,7 @@ class Runtime:
         return FunctionToolset([look, locate, click_on], id="vision")
 
     def _attachments_toolset(self, files_here: bool, workbench: bool, desktop: bool = False,
-                             can_see: bool = False) -> FunctionToolset:
+                             can_see: bool = False, can_watch: bool = False) -> FunctionToolset:
         """Reading the conversation's files, and sending files back to the user."""
 
         def files(ctx: RunContext[RunDeps], ids: list[str]):
@@ -4200,6 +4203,8 @@ class Runtime:
                 (a,) = files(ctx, [attachment_id])
             except att.AttachmentError as e:
                 return str(e)
+            if a.kind == "video":
+                return f"{a.name} is a video; ask about it with watch_video, if you have that tool."
             if a.kind != "image":
                 return f"{a.name} is not an image; read it with read_attachment."
             return await see(ctx, a, question)
@@ -4216,21 +4221,49 @@ class Runtime:
             """
             if ctx.deps.replay is not None:
                 return "(test run: files can't be looked at)"
+            try:
+                name, data = await own_file(ctx, path)
+                return await see(ctx, await asyncio.to_thread(att.picture, name, data, page), question)
+            except att.AttachmentError as e:
+                return str(e)
+
+        async def own_file(ctx: RunContext[RunDeps], path: str) -> tuple[str, bytes]:
+            """A file from the agent's workbench, else its desktop."""
             me, said = load_agent(ctx.deps.agent_id), []
             for have, server in ((workbench, att.workbench_server), (desktop, att.desktop_server)):
                 srv = await server(me) if have else None
                 if srv is None:
                     continue
                 try:
-                    name, data = await att.fetch_file(srv, path, chat=ctx.deps.thread_id)
+                    return await att.fetch_file(srv, path, chat=ctx.deps.thread_id)
                 except Exception as e:
                     said.append(str(e))
-                    continue
-                try:
-                    return await see(ctx, await asyncio.to_thread(att.picture, name, data, page), question)
-                except att.AttachmentError as e:
-                    return str(e)
-            return "; ".join(said) or "you have no workbench or desktop that is reachable"
+            raise att.AttachmentError("; ".join(said) or "you have no workbench or desktop that is reachable")
+
+        async def watch_video(ctx: RunContext[RunDeps], file: str, question: str, start: str = "",
+                              end: str = "") -> dict:
+            """Watch a video or animated GIF and ask a question about it: a screen recording, a clip from
+            a camera or phone, an animation you made. No sound.
+
+            Args:
+                file: an attached file's ID (att_ab12cd34ef56), or a path on your workbench or desktop.
+                question: what you want to know. Ask what happens in it first, rather than "Is it right?".
+                start: where to begin, e.g. "1:30" (default: the beginning).
+                end: where to stop (default: the end). A short part is seen in more detail than a long one.
+            """
+            if ctx.deps.replay is not None:
+                return {"error": "test run: videos can't be watched"}
+            try:
+                if file.strip().startswith("att_"):
+                    (a,) = files(ctx, [file])
+                    name, data = a.name, a.data
+                else:
+                    name, data = await own_file(ctx, file)
+            except att.AttachmentError as e:
+                return {"error": str(e)}
+            out = await video.ask(load_agent(ctx.deps.agent_id), name, data, question, start, end, ctx.deps.thread_id)
+            ctx.deps.looked |= "answer" in out
+            return out
 
         async def see(ctx: RunContext[RunDeps], a, question: str):
             from .vision import ask_image
@@ -4384,6 +4417,8 @@ class Runtime:
                 tools.append(attachment_to_desktop)
         if can_see and (workbench or desktop):
             tools.append(look_at_file)
+        if can_watch and (files_here or workbench or desktop):
+            tools.append(watch_video)
         return FunctionToolset(tools, id="attachments")
 
     def _script_toolset(self, targets: list) -> FunctionToolset:
