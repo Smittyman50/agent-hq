@@ -1,4 +1,7 @@
-"""Runtime settings, read from environment variables (prefix AHQ_)."""
+"""Runtime settings, read from environment variables (prefix AHQ_).
+
+Many can also be changed on Settings → System (app/live_settings.py), which puts the
+saved value on `settings`. So read them when you use them: don't copy one at import."""
 
 from __future__ import annotations
 
@@ -147,6 +150,12 @@ class Settings:
     ocr_languages: str = field(default_factory=lambda: _env("OCR_LANGUAGES", "eng").strip() or "eng")
     ocr_dpi: int = field(default_factory=lambda: int(_env("OCR_DPI", "300")))
     ocr_max_pages: int = field(default_factory=lambda: int(_env("OCR_MAX_PAGES", "200")))
+    # How long a tool call waits for your approval (app/approvals.py), when a sign-in ends
+    # (app/auth.py), and how long the sentry's logs are kept (app/audit.py).
+    approval_timeout_minutes: float = field(default_factory=lambda: float(_env("APPROVAL_TIMEOUT_MINUTES", "30")))
+    session_idle_days: float = field(default_factory=lambda: float(_env("SESSION_IDLE_DAYS", "7")))
+    session_max_days: float = field(default_factory=lambda: float(_env("SESSION_MAX_DAYS", "30")))
+    audit_keep_days: int = field(default_factory=lambda: int(_env("AUDIT_KEEP_DAYS", "90")))
     # How long an agent waits for you after asking you to take over its desktop.
     handoff_timeout: float = field(default_factory=lambda: float(_env("HANDOFF_TIMEOUT", "1800")))
     # Resources (desktops and workbenches made from the UI, see app/resources.py): the Docker

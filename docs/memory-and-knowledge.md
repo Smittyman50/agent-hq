@@ -113,7 +113,7 @@ Attach files in the chat: the 📎 button, drag and drop onto the conversation, 
 
 **Code in replies:** every code block an agent writes has a bar with its language and **Copy** / **Save** buttons. Save downloads the code as a file, named the way the reply names it ("save it as `dungeon_rpg.py`"), or from a `# file: x.py` first line, else `snippet.<ext>` from the language.
 
-**Storage:** files live in the database (Postgres `bytea`), like avatars, so a worker on any machine reads the same bytes; no shared folder needed. Text is pulled out once, on upload: PDF, Word, PowerPoint, Excel, HTML and EPUB through `markitdown`, plus Markdown, CSV, JSON, logs and code as they are. Scanned PDFs are read with OCR (see *Scanned PDFs* under the knowledge library). Limits: `AHQ_ATTACHMENT_MAX_BYTES` (25 MB) per file and `AHQ_ATTACHMENT_MAX_FILES` (10) per message.
+**Storage:** files live in the database (Postgres `bytea`), like avatars, so a worker on any machine reads the same bytes; no shared folder needed. Text is pulled out once, on upload: PDF, Word, PowerPoint, Excel, HTML and EPUB through `markitdown`, plus Markdown, CSV, JSON, logs and code as they are. Scanned PDFs are read with OCR (see *Scanned PDFs* under the knowledge library). Limits: 25 MB per file and 10 files per message, unless you change them on **Settings → System → Files** (up to 200 MB). The size limit also covers files moving to and from workbenches and desktops.
 
 **What the agent gets:** the turn starts with a manifest: each file's ID (`att_…`), name, kind and size, and the first lines of each document. Its tools:
 
@@ -148,7 +148,7 @@ With no vision model and images not sent to its own model, the agent can read do
 - It can watch part of a video (`start` and `end`), up to 20 minutes at a time. Models look at only a few frames a second, and fewer in a long video, so a shorter part shows more detail.
 - Clips of 30 seconds or less are shown slowed down, so quick changes aren't missed. Times in the answer are the video's own.
 - The model sees the picture, not the sound.
-- MP4, WebM, MOV, MKV, AVI and animated GIFs work, up to the size limit above. To attach longer recordings, raise `AHQ_ATTACHMENT_MAX_BYTES`.
+- MP4, WebM, MOV, MKV, AVI and animated GIFs work, up to the size limit above. For longer recordings, raise **Largest file** on **Settings → System → Files**.
 
 **Delegation:** every agent working in a conversation can read its files, so a supervisor passes your file on by ID: `delegate(agent_name=…, task=…, attachment_ids=["att_…"])`. The delegate gets the manifest with its task; the file shows on the delegation card. Files a delegate makes appear on its card and are listed in its result, so the supervisor can use them too.
 
@@ -158,7 +158,7 @@ With no vision model and images not sent to its own model, the agent can read do
 
 - **One copy per request.** When an agent sends a file again in the same run (a turn, a delegated task, or every step of a planned request), the new one replaces the earlier one, which is deleted: the same name, the same bytes, or another archive of the same thing (`game.zip` after `game.tar.gz`). Only files that aren't on a message yet are replaced; anything you've already seen stays. Two files of the same name from different folders are two files.
 - **A name is used once per conversation.** When an agent already gave you `game.zip`, the next one arrives as `game-v2.zip`, then `game-v3.zip`, whichever agent in the conversation sends it. The same bytes aren't attached a second time: the agent is told that its file is identical to the one you have, so a fix that never made it into the file shows. Your own attachments don't count: an agent can return your `hosts.csv`, edited, under its name.
-- **More than two loose files become one zip** (`AHQ_BUNDLE_FILES`, default 2; 0 turns it off), named after the folder they share or the chat, with their folders kept. It happens as they are sent, so the agent's reply names the zip. Pictures stay separate, since the chat shows them; when the zip has code in it they're also put in the zip. Archives the agent made itself are left alone.
+- **More than two loose files become one zip** (the number is on **Settings → System → Files**; 0 turns it off), named after the folder they share or the chat, with their folders kept. It happens as they are sent, so the agent's reply names the zip. Pictures stay separate, since the chat shows them; when the zip has code in it they're also put in the zip. Archives the agent made itself are left alone.
 - **Programs can be started first**, per agent: see [Launch check](desktops-and-workbenches.md#launch-check).
 - **A README has to match the files it comes with.** See [README check](#readme-check).
 
@@ -204,8 +204,8 @@ Everything in the conversation counts as sent, your own attachments included. No
 - **Uploaded files:** PDF, Word, PowerPoint, Excel, HTML, Markdown and text (converted with `markitdown`).
 
 **Scanned PDFs:** pages that are an image with next to no text layer are read with Tesseract OCR, wherever a PDF comes from: uploads, Git, shares, web pages and chat attachments. A PDF with no such pages is converted as before. Otherwise its text is rebuilt page by page under `## Page N` headings (the text layer where a page has one, OCR where it doesn't), so search sections and citations follow the pages. The image installs Tesseract with English.
-  - **Settings:** `AHQ_OCR` (`auto`, the default, is on when Tesseract is installed; `on`; `off`), `AHQ_OCR_LANGUAGES` (`eng`; Tesseract codes joined with `+`, e.g. `eng+deu`), `AHQ_OCR_DPI` (300) and `AHQ_OCR_MAX_PAGES` (200 scanned pages per file; the rest are skipped with a warning in the log).
-  - **Other languages:** build with `--build-arg OCR_LANGS="deu fra"` (Debian's `tesseract-ocr-<lang>` packages) and set `AHQ_OCR_LANGUAGES=eng+deu+fra`.
+  - **Settings:** on **Settings → System → Files**, or as starting values in `.env`: `AHQ_OCR` (`auto`, the default, is on when Tesseract is installed; `on`; `off`), `AHQ_OCR_LANGUAGES` (`eng`; Tesseract codes joined with `+`, e.g. `eng+deu`), `AHQ_OCR_DPI` (300) and `AHQ_OCR_MAX_PAGES` (200 scanned pages per file; the rest are skipped with a warning in the log).
+  - **Other languages:** build with `--build-arg OCR_LANGS="deu fra"` (Debian's `tesseract-ocr-<lang>` packages) and set **Languages** there to `eng+deu+fra`.
   - **Speed:** about a second or two per page on a modern CPU, run in the background. Large scans take a while to show up in the library.
   - **Without OCR:** a fully scanned PDF is refused with the reason (upload) or skipped and logged (Git, shares), rather than stored empty.
 

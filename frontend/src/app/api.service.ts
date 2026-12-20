@@ -728,15 +728,16 @@ export interface EvalSettings {
   draft_from_feedback: boolean; live_read_only: boolean; max_cases: number; keep_traces_days: number;
 }
 
-export interface ConversationSettings {
-  compaction: boolean; trigger_ratio: number; keep_ratio: number; summary_max_tokens: number;
-  reserve_tokens: number; local_window: number; cloud_window: number;
-  provider_id: string | null; model: string; warn_overflow: boolean;
-  /** Huddles: turns agents may start by @mentioning each other, per message of yours. */
-  huddle_agent_turns: number;
-  /** The huddle router: its model (empty: the lead's own) and how long it may take. */
-  huddle_router_provider_id: string | null; huddle_router_model: string; huddle_router_seconds: number;
+export interface ModelChoice { provider_id: string | null; model: string; }
+export type SettingValue = number | string | boolean | string[] | ModelChoice;
+/** One setting of Settings → System (backend/app/live_settings.py). */
+export interface SettingItem {
+  key: string; label: string; help: string; kind: 'int' | 'float' | 'bool' | 'text' | 'choice' | 'several' | 'model';
+  unit: string; min: number; max: number; choices: { value: string; label: string }[]; none: string;
+  value: SettingValue; default: SettingValue; changed: boolean;
 }
+export interface SettingGroup { title: string; hint: string; items: SettingItem[]; }
+export interface SettingTab { id: string; name: string; groups: SettingGroup[]; }
 export type ThinkingLevel = '' | 'off' | 'on' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 // levels: false when the model only turns thinking on or off (no effort levels).
@@ -1190,8 +1191,8 @@ export class Api {
   evalRuns(limit = 50) { return this.http.get<EvalRun[]>('/api/evals/runs', { params: { limit } }); }
   evalRun(id: string) { return this.http.get<EvalRun>(`/api/evals/runs/${id}`); }
 
-  conversationSettings() { return this.http.get<ConversationSettings>('/api/conversations/settings'); }
-  saveConversationSettings(x: ConversationSettings) { return this.http.put<ConversationSettings>('/api/conversations/settings', x); }
+  systemSettings() { return this.http.get<SettingTab[]>('/api/system/settings'); }
+  saveSystemSettings(x: Record<string, SettingValue | null>) { return this.http.put<SettingTab[]>('/api/system/settings', x); }
   agentContext(id: string) { return this.http.get<AgentContextInfo>(`/api/agents/${id}/context`); }
   thinkingSupport(providerId: string | null, model: string) {
     const params: Record<string, string> = { model };

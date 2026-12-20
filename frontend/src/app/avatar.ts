@@ -7,6 +7,8 @@ export type AnimateMode = 'always' | 'active' | 'never';
 @Injectable({ providedIn: 'root' })
 export class AvatarSettings {
   private reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** Before you choose: still, if your system asks for less motion. */
+  readonly start: AnimateMode = this.reduced ? 'never' : 'always';
   mode = signal<AnimateMode>(this.load());
 
   private load(): AnimateMode {
@@ -14,7 +16,7 @@ export class AvatarSettings {
       const v = localStorage.getItem('ahq.avatarAnimate');
       if (v === 'always' || v === 'active' || v === 'never') return v;
     } catch { /* storage unavailable */ }
-    return this.reduced ? 'never' : 'always';
+    return this.start;
   }
 
   set(mode: AnimateMode) {

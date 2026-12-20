@@ -49,7 +49,7 @@ Instead of writing a tool server yourself, look for one someone has already publ
 
 **Nothing is trusted by default.** A listing is the publisher's own description, not a review. A server added from the catalog starts with every tool set to **Ask me** and isn't given to any agent, so it does nothing until you've looked at it: save it, click **Test connection** to see its tools, relax the approvals for the ones you trust, then tick it on the agents that need it. Check the repository first, and remember that whatever the server is sent (your agents' tool arguments) goes to whoever hosts it. The Tools list shows which servers came from the catalog, and the catalog shows which entries you've already added.
 
-The search runs on the API host, which needs to reach the registry. `AHQ_MCP_REGISTRY_URL` points it at another registry that speaks the same API (a sub-registry, or one you host yourself); set it empty to turn the catalog off.
+The search runs on the API host, which needs to reach the registry. **Registry** on **Settings → System → General** points it at another registry that speaks the same API (a sub-registry, or one you host yourself); set it empty to turn the catalog off.
 
 ### Package servers
 
@@ -138,7 +138,7 @@ Two tool-server settings help with any MCP server, yours or someone else's (Sett
 - **On demand:** the rest are named in a `load_tools` tool, by exact name. A tool the agent loads stays offered for the rest of the job, every next action included, and counts as used from then on. An agent that calls a tool that isn't loaded gets it loaded for its next try.
 - **Housekeeping** (`propose_goal`, `propose_skill`, `suggest_knowledge`, `knowledge_targets`, `send_alert`, `remember`, `forget`, `confirm`) is on demand in next actions and delegated tasks unless the agent has used it before. In a chat turn it's always offered.
 
-Test runs (evals) offer everything. `AHQ_TOOLS_ON_DEMAND=0` offers every tool on every request, as before. It's measured: a browsing agent was sent 64 tool definitions (about 7,600 tokens) on each of 315 requests in one job, and called 20 of them.
+Test runs (evals) offer everything. Turning off **Load tools on demand** on **Settings → System → Agents** offers every tool on every request, as before. It's measured: a browsing agent was sent 64 tool definitions (about 7,600 tokens) on each of 315 requests in one job, and called 20 of them.
 
 **Same tool name on two servers.** With **Prefix tool names** off, two of an agent's servers can serve a tool of the same name: every lab tools instance has `capabilities`, for one. The server listed first on the agent keeps the name, and the later one's copy is renamed `<server>_<tool>` (`lab_monitoring_capabilities`), with *(From lab-monitoring.)* at the start of its description. Calls still reach the server under its own name, so its approval rules apply as set.
 
@@ -161,7 +161,7 @@ Every call and its decision (ran, blocked, denied, not approved in time) is logg
 - **Where it shows up:** in the conversation, as a card showing exactly what the agent wants to run, with code and commands shown as code. It also appears in the **Requests** inbox (with the sidebar badge) and on your [notification channels](notifications.md#notifications-telegram-discord-and-mqtt) as a `tool_approval` notice, which you can approve or deny from Telegram or Discord.
 - **Your options:** approve it; approve it and don't ask again for that tool, from that agent, in that conversation, for an hour; or deny it, optionally with a note the agent sees.
 - **While it waits:** the agent's worker slot is freed for other work.
-- **If you don't decide** within `AHQ_APPROVAL_TIMEOUT_MINUTES` (default 30), the call isn't made, and the agent is told it's waiting for approval.
+- **If you don't decide** within 30 minutes (**Wait for your approval** on **Settings → System → Agents**), the call isn't made, and the agent is told it's waiting for approval.
 - **Sub-agents** follow the same rules as everyone else.
 - **Work started by a webhook or MQTT message** asks before any tool not marked read-only, even where the rule says allow. **Ask before tools that change things** turns this off per webhook or subscription (see [Inbound webhooks](architecture.md#inbound-webhooks) and [MQTT events](architecture.md#mqtt-events)).
 

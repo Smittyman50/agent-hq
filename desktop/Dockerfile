@@ -25,7 +25,7 @@ RUN apt-get update \
 
 # httpx, starlette and uvicorn are for playwright_proxy.py (fastmcp may not bring them all).
 RUN python3 -m venv /opt/desktop/venv \
- && /opt/desktop/venv/bin/pip install --no-cache-dir "fastmcp>=2" pillow httpx starlette uvicorn
+ && /opt/desktop/venv/bin/pip install --no-cache-dir "fastmcp>=4.2" pillow httpx starlette uvicorn
 
 COPY desktop_mcp.py tool_token.py playwright_proxy.py /opt/desktop/
 # A build that would leave the browser's tools unreachable fails here instead.

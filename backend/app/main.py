@@ -67,6 +67,11 @@ async def lifespan(app: FastAPI):
         rt = Runtime(broker, saver)
         app.state.runtime = rt
         background: list[asyncio.Task] = []
+        # What you set on Settings → System, before anything below reads it.
+        from . import live_settings
+
+        live_settings.refresh()
+        background.append(asyncio.create_task(live_settings.loop()))
 
         if settings.embed_worker:
             from .worker import Worker

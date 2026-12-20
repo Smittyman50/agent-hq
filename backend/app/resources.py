@@ -693,12 +693,11 @@ async def auto_recreate_pass(r, d: Docker | None = None) -> dict[str, str]:
 
 
 async def auto_recreate_loop(r) -> None:
-    if not settings.auto_recreate:
-        return
     await asyncio.sleep(15)  # let a fresh deploy settle first
     while True:
         try:
-            await auto_recreate_pass(r)
+            if settings.auto_recreate:  # each time: it can be switched on Settings → System
+                await auto_recreate_pass(r)
         except Exception as e:  # never let this loop die
             log.warning("automatic recreate pass failed: %s", e)
         await asyncio.sleep(max(5.0, settings.auto_recreate_interval))

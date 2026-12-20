@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
 from sqlmodel import select
 
-from .. import db
+from .. import db, live_settings
 from ..models import AgentDef
 from ..version import VERSION
 
@@ -28,6 +30,22 @@ async def queues(request: Request):
         length = await broker.r.xlen(broker.stream(p))
         out.append({"pool": p, "entries": length, "in_progress": await broker.pending_count(p)})
     return out
+
+
+@router.get("/settings")
+def system_settings():
+    """What Settings → System and Security can change, by tab, with what's in effect."""
+    return live_settings.describe()
+
+
+@router.put("/settings")
+def save_system_settings(body: dict[str, Any]):
+    """Change some of them: {key: value}, or null to go back to the starting value."""
+    try:
+        live_settings.save(body)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return live_settings.describe()
 
 
 @router.get("/status")

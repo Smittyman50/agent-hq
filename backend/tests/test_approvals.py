@@ -10,6 +10,7 @@ import pytest
 from sqlmodel import select
 
 from app import db
+from app.config import settings
 from app.models import ToolApproval
 
 WB_DIR = Path(__file__).resolve().parents[2] / "workbench"
@@ -187,7 +188,7 @@ async def _setup_named(hq, workdir, name, rules):
 
 
 async def test_no_decision_in_time(hq, workdir, monkeypatch):
-    monkeypatch.setenv("AHQ_APPROVAL_TIMEOUT_MINUTES", "0.02")  # ~1 second
+    monkeypatch.setattr(settings, "approval_timeout_minutes", 0.02)  # ~1 second
     await hq.start_worker()
     _, _, t = await _setup(hq, workdir)
     await hq.say(t["id"], "go")

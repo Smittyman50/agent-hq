@@ -136,6 +136,7 @@ backend/app/
                      encrypted at rest (AHQ_SECRET_KEY)
   vision.py          look / locate / click_on via a per-agent vision model; questions about attached images
   video.py           watch_video: which model takes video, the part or format it's sent in
+  live_settings.py   Settings → System: settings you can change while it runs, .env ones included
   video_file.py      reads and cuts video files, always in a process of its own (FFmpeg must not be loaded here)
   attachments.py     chat attachments: storage, text, manifests, images to models, workbench transfer
   takestock.py       fresh start on the same model for a run going round in circles

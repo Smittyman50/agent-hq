@@ -77,7 +77,7 @@ flowchart LR
 - **Tools on demand:** each model request is offered the tools the agent actually uses, with the rest a `load_tools` call away, so small local models don't re-read dozens of unused tool definitions.
 - **Delegation:** supervisors hand tasks to other agents, in the foreground or the background, and get structured results back, including the sources the work rests on (URL, title, displayed date), so claims can be checked without redoing the research.
 - **Huddles:** several agents in one chat, addressed with @mentions (or @huddle for everyone).
-- **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption. Message an agent while it works and it adjusts at its next action, or right away with Send now. You can steer the agents it delegated to as well.
+- **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption. Every point you asked for has a step, and the reply says which weren't met or checked. Message an agent while it works and it adjusts at its next action, or right away with Send now. You can steer the agents it delegated to as well.
 - **Standing goals:** a Kanban board per agent (Backlog, Ready, In progress, Done) with WIP limits. You approve proposed goals and confirm done claims. With a team, an agent works a goal's actions in parallel with other agents or sub-agents.
 - **Scheduled tasks:** plain-language or cron schedules, each run in its own conversation.
 - **Sub-agents:** off, ask or allowed per agent, with limits and a usage ledger. Agents that may not spawn can request it, and duplicates of an existing agent are refused.
@@ -96,12 +96,13 @@ flowchart LR
 **Desktops and workbenches** ([Desktops and workbenches](docs/desktops-and-workbenches.md))
 - Desktops (a browser the agent drives visually) and workbenches (an agent's own Python environment, network off by default), created in the UI and dedicated or shared.
 - Scripts with tools: many tool calls in one step, each still going through approvals and tracing.
+- Agents try what they build and look at what they make: real key presses in terminal programs, an optional check that a program starts before it's sent, and a look at their own charts and pages.
 - Take control of an agent's desktop yourself, for example to sign in to a site, then hand it back.
 
 **Memory and knowledge** ([Memory and knowledge](docs/memory-and-knowledge.md))
 - Long-term memory with keyword and embedding search.
 - Scratch pads for interim research, kept outside the context window.
-- File attachments in both directions, with images through a vision tool.
+- File attachments in both directions, with images through a vision tool. Agents with a model that takes video can watch videos too.
 - A knowledge library: uploads, web pages, Git repos, your Obsidian vault and NAS shares, searchable with citations. Agents can propose additions for your approval.
 
 **Learning** ([Learning](docs/learning.md))
@@ -113,6 +114,7 @@ flowchart LR
 - Requests and alerts on Telegram, Discord and MQTT, with routing rules. Decide requests and chat with agents from your phone.
 
 **Operations**
+- Time zone, file sizes, waiting times, OCR, webhooks and more change in the UI, without a restart ([Deployment](docs/deployment.md#settings-in-the-ui-and-in-env)).
 - Sign-in with 2FA, API tokens and an audit log, behind HTTPS ([Deployment](docs/deployment.md)).
 - Trust boundaries: which containers can reach which, and what enforces your approvals ([Security](docs/security.md)).
 - A sentry that watches what the agents do and reports to you alone, on a Telegram bot of its own: rules for calls around your approvals, agents changing agent settings, planted instructions, and tampering ([Sentry](docs/sentry.md)).
@@ -148,7 +150,7 @@ To run it from source for development instead, see [Getting started](docs/gettin
 | Guide | What's in it |
 |---|---|
 | [Getting started](docs/getting-started.md) | Running from source on one machine, the example crew |
-| [Deployment](docs/deployment.md) | Docker deploy, more machines and workers, upgrades, sign-in and HTTPS |
+| [Deployment](docs/deployment.md) | Docker deploy, more machines and workers, settings in the UI and in `.env`, upgrades, sign-in and HTTPS |
 | [Auto-deploy](docs/auto-deploy.md) | Deploying on every push with Gitea Actions, behind the test suite |
 | [Architecture](docs/architecture.md) | Jobs, workers and pools, delegation, crash recovery, stopping work, MQTT events, webhooks, observability |
 | [Working with agents](docs/agents.md) | Huddles, next actions, scheduled tasks, standing goals and teams, sub-agents, deleting agents, avatars |
@@ -157,7 +159,7 @@ To run it from source for development instead, see [Getting started](docs/gettin
 | [Lab tools](docs/labtools.md) | The homelab MCP servers and how to set them up |
 | [Lab alerts](docs/lab-alerts.md) | Sending alerts from your systems to agents through webhooks |
 | [Desktops and workbenches](docs/desktops-and-workbenches.md) | Workbenches, scripts with tools, desktops, taking control |
-| [Memory and knowledge](docs/memory-and-knowledge.md) | Long-term memory, scratch pads, attachments, the knowledge library |
+| [Memory and knowledge](docs/memory-and-knowledge.md) | Long-term memory, scratch pads, attachments and videos, the knowledge library |
 | [Learning](docs/learning.md) | Skills, the learning loop, your profile, evals |
 | [Notifications](docs/notifications.md) | Telegram, Discord and MQTT channels |
 | [Sentry](docs/sentry.md) | The independent watcher: its rules, alerts, separation of duty, setup |

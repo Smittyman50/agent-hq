@@ -97,7 +97,7 @@ def _validate(s: Session, body: WebhookIn, own_id: str | None = None) -> None:
 
 @router.get("/settings")
 def webhook_settings():
-    """Server-wide webhook settings (from .env), for the Events page."""
+    """Server-wide webhook settings (Settings → System), for the Events page."""
     return {"encryption": wh.encryption_on(), "default_networks": settings.webhook_networks,
             "default_rate_per_minute": settings.webhook_rate_per_minute,
             "keep_days": settings.webhook_keep_days, "keep_per_hook": settings.webhook_keep_deliveries,

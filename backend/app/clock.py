@@ -28,7 +28,7 @@ def zone(name: str | None = None) -> tzinfo:
     except (ZoneInfoNotFoundError, ValueError):
         if name not in _warned:
             _warned.add(name)
-            log.warning("unknown time zone %r (AHQ_TIMEZONE); agents get UTC", name)
+            log.warning("unknown time zone %r (Settings → System); agents get UTC", name)
         return timezone.utc
 
 

@@ -28,6 +28,8 @@ from typing import Any
 from sqlalchemy import delete, event, inspect
 from sqlmodel import Session
 
+from .config import settings
+
 log = logging.getLogger("agent_hq.audit")
 
 SYSTEM: dict[str, Any] = {"kind": "system", "id": "", "name": "", "via": "", "job_id": None}
@@ -48,7 +50,7 @@ WATCHED: dict[str, tuple[str, str, set[str]]] = {
 _ALWAYS_IGNORED = {"created_at"}
 # SystemSetting rows watched like tables: key -> target kind. The sentry's own run settings
 # (app/sentry/deploy.py) are its settings too, so a change not made from your browser is R2.
-WATCHED_SETTINGS: dict[str, str] = {"sentry_deploy": "sentry"}
+WATCHED_SETTINGS: dict[str, str] = {"sentry_deploy": "sentry", "system": "settings"}
 
 
 def set_user(name: str, user_id: str, via: str):
@@ -217,7 +219,7 @@ def mode_source(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | 
 
 
 def keep_days() -> int:
-    return int(os.environ.get("AHQ_AUDIT_KEEP_DAYS", "90"))
+    return settings.audit_keep_days
 
 
 def prune() -> None:

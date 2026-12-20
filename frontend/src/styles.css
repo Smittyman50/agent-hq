@@ -869,3 +869,6 @@ a.file { text-decoration: none; }
 .pages ul { margin: 6px 0 2px; padding-left: 18px; display: grid; gap: 4px; }
 .pages li { overflow-wrap: anywhere; }
 .pages .pill { font-size: 10px; margin-left: 4px; }
+
+/* A model picker in a settings row (setting-rows.ts): its two fields under each other. */
+.set-control .model-row { flex-direction: column; gap: 0; max-width: 360px; }

@@ -39,6 +39,7 @@ from typing import Any
 from PIL import Image, UnidentifiedImageError
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
+from sqlalchemy.orm import defer
 from sqlmodel import select
 
 from . import db
@@ -235,8 +236,10 @@ def in_thread(thread_id: str, ids: list[str]) -> list[Attachment]:
 
 
 def for_thread(thread_id: str) -> list[Attachment]:
+    """Every file in the conversation, without its bytes: get() one to read it."""
     with db.session() as s:
-        return list(s.exec(select(Attachment).where(Attachment.thread_id == thread_id)
+        # A conversation may hold hundreds of megabytes of video.
+        return list(s.exec(select(Attachment).options(defer(Attachment.data)).where(Attachment.thread_id == thread_id)
                            .order_by(Attachment.created_at)).all())
 
 

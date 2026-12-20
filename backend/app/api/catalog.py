@@ -188,7 +188,7 @@ def draft(entry: dict, remote_index: int) -> dict:
 
 async def _get(path: str, params: dict) -> dict:
     if not settings.mcp_registry_url:
-        raise HTTPException(404, "the MCP server catalog is off (AHQ_MCP_REGISTRY_URL is empty)")
+        raise HTTPException(404, "the MCP server catalog is off (no registry is set on Settings → System)")
     key = (settings.mcp_registry_url, path, tuple(sorted(params.items())))
     hit = _cache.get(key)
     if hit and time.monotonic() - hit[0] < _CACHE_SECONDS:

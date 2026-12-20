@@ -1,9 +1,11 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import { Api, SettingGroup } from './api.service';
 import { Session } from './session';
+import { SettingEdits, SettingRows, SettingSave } from './setting-rows';
 
 interface SessionRow { id: string; ip: string; user_agent: string; created_at: string; last_seen_at: string; expires_at: string; current: boolean; }
 interface TokenRow { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; expires_at: string | null; }
@@ -12,7 +14,7 @@ interface EventRow { id: string; at: string; kind: string; username: string; ip:
 /** Your account: password, two-factor sign-in, signed-in browsers, API tokens, sign-in log. */
 @Component({
   selector: 'hq-security',
-  imports: [FormsModule, DatePipe],
+  imports: [FormsModule, DatePipe, SettingRows, SettingSave],
   template: `
   <div class="editor wide">
     <h2>Security</h2>
@@ -69,6 +71,14 @@ interface EventRow { id: string; at: string; kind: string; username: string; ip:
     @if (sessions().length > 1) {
       <div class="actions"><button class="ghost" (click)="endOthers()">Sign out all other browsers</button></div>
     }
+    @if (stay().length) {
+      <div class="stay">
+        <hq-setting-rows [groups]="stay()" [(edits)]="stayEdits" />
+        @if (stayCount() || msg['stay']) {
+          <hq-setting-save [count]="stayCount()" [error]="msg['stay'] ?? ''" (save)="saveStay()" (cancel)="stayEdits.set({}); msg['stay'] = ''" />
+        }
+      </div>
+    }
 
     <h3>API tokens</h3>
     <p class="hint inline-hint">For scripts, Home Assistant or curl: <code>Authorization: Bearer ahq_…</code>.
@@ -109,6 +119,7 @@ interface EventRow { id: string; at: string; kind: string; username: string; ip:
       }
     </table>
   </div>`,
+  styles: ['.stay { margin-top: 14px; }'],
 })
 export class SecurityPage implements OnInit {
   private http = inject(HttpClient);
@@ -127,7 +138,22 @@ export class SecurityPage implements OnInit {
   tokenName = '';
   tokenDays: number | null = 90;
 
-  ngOnInit() { this.load(); }
+  /** How long a browser stays signed in: settings like those on System (backend/app/live_settings.py). */
+  private api = inject(Api);
+  stay = signal<SettingGroup[]>([]);
+  stayEdits = signal<SettingEdits>({});
+  stayCount = computed(() => Object.keys(this.stayEdits()).length);
+  saveStay() {
+    this.api.saveSystemSettings(this.stayEdits()).subscribe({
+      next: t => { this.stay.set(t.find(x => x.id === 'security')?.groups ?? []); this.stayEdits.set({}); this.msg['stay'] = ''; this.load(); },
+      error: e => this.msg['stay'] = this.err(e),
+    });
+  }
+
+  ngOnInit() {
+    this.load();
+    this.api.systemSettings().subscribe(t => this.stay.set(t.find(x => x.id === 'security')?.groups ?? []));
+  }
 
   load() {
     this.http.get<SessionRow[]>('/api/auth/sessions').subscribe(s => this.sessions.set(s));

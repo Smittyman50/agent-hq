@@ -38,7 +38,7 @@ RUN apt-get update \
  && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       apt-get install -y --no-install-recommends wine wine64 gcc-mingw-w64-x86-64-win32; fi \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir "fastmcp>=2" "pyte>=0.8.2" \
+ && pip install --no-cache-dir "fastmcp>=4.2" "pyte>=0.8.2" \
  && pip download --no-cache-dir -d /opt/workbench/wheels pytest \
  && useradd --create-home --uid 1000 agent \
  && mkdir -p /work && chown agent:agent /work

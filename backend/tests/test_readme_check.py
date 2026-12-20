@@ -218,7 +218,7 @@ async def test_a_delegates_readme_goes_back_too(hq):
     await hq.say(t["id"], "Build me a game")
     (reply,) = await hq.wait_agent_replies(t["id"], 1, timeout=60)
     assert "Built it." in reply
-    files = att.for_thread(t["id"])
+    files = [att.get(f.id) for f in att.for_thread(t["id"])]  # the list comes without the bytes
     assert sorted(f.name for f in files) == ["README.md", "pacman.exe"]
     assert all(f.readme is None for f in files)
     assert b"Double-click" in next(f for f in files if f.name == "README.md").data

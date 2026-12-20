@@ -17,6 +17,7 @@ Agents never see them: they use attachment_to_desktop / list_desktop_files / sen
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import json
 import os
@@ -47,7 +48,12 @@ _scale = 1.0  # screen pixels per screenshot pixel, updated by each screenshot
 HOME = Path(os.environ.get("DESKTOP_FILES_HOME") or os.environ.get("HOME") or "/config").resolve()
 BROWSER_OUT = Path(os.environ.get("PLAYWRIGHT_OUTPUT_DIR", "/tmp/playwright-mcp")).resolve()
 UPLOADS = HOME / "Uploads"
-MAX_TRANSFER = int(os.environ.get("DESKTOP_MAX_TRANSFER", str(25 * 1024 * 1024)))
+# The largest file this container moves at all. Below it Agent HQ's own limit decides
+# (Settings -> System -> Largest file), which it sends along or checks itself.
+MAX_TRANSFER = int(os.environ.get("DESKTOP_MAX_TRANSFER", str(200 * 1024 * 1024)))
+# The MCP library refuses requests over 4 MB, so a file over about 3 MB (base64 makes it a third
+# larger) never arrived: seen 2026-12-20. The bearer token is checked before this.
+mcp.http_app = functools.partial(mcp.http_app, max_request_body_size=MAX_TRANSFER * 4 // 3 + 1024 * 1024)
 ALLOW = {"agent_hq/approval": "allow"}
 
 
@@ -163,7 +169,7 @@ def ahq_get_file(path: str, max_bytes: int = MAX_TRANSFER) -> str:
         return json.dumps({"error": f"no file {path} on the desktop"})
     size, cap = p.stat().st_size, min(max_bytes, MAX_TRANSFER)
     if size > cap:
-        return json.dumps({"error": f"{path} is {size} bytes, more than the {cap} allowed"})
+        return json.dumps({"error": f"{path} is {size / 1048576:.1f} MB, more than the {cap / 1048576:g} MB allowed"})
     return json.dumps({"name": p.name, "bytes": size, "data_b64": base64.b64encode(p.read_bytes()).decode()})
 
 

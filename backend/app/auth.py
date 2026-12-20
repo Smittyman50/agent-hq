@@ -24,7 +24,6 @@ import base64
 import hashlib
 import hmac
 import logging
-import os
 import secrets
 import struct
 import time
@@ -37,6 +36,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from sqlmodel import func, select
 
 from . import db
+from .config import settings
 from .models import ApiToken, AuthEvent, AuthSession, SystemSetting, User
 
 log = logging.getLogger("agent_hq.auth")
@@ -63,11 +63,11 @@ def aware(dt: datetime | None) -> datetime | None:
 
 
 def idle_days() -> float:
-    return float(os.environ.get("AHQ_SESSION_IDLE_DAYS", "7"))
+    return settings.session_idle_days
 
 
 def max_days() -> float:
-    return float(os.environ.get("AHQ_SESSION_MAX_DAYS", "30"))
+    return settings.session_max_days
 
 
 def sha256(raw: str) -> str:

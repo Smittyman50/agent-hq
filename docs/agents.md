@@ -50,7 +50,7 @@ By default the lead answers a message that mentions nobody. Click **"<lead> lead
 - **Order:** your message shows in the chat straight away. Messages sent while the router is still picking wait for it, so they're handed out in the order you sent them.
 - **Goal huddles** don't have a router. Their lead runs the board, so it always answers.
 
-**Its model and time limit** are under **Settings → System → Long conversations**. It's the lead's own model unless you pick another, at little or no reasoning. A small, fast model works well if your server can keep it loaded next to the others. On a server that runs one model at a time, keep the lead's own model: another would be swapped in for every message. The limit includes waiting for a free slot on the provider, so a busy server means the lead answers more often. Each pick is one short request, counted under the lead in **Reports**.
+**Its model and time limit** are under **Settings → System → Conversations**. It's the lead's own model unless you pick another, at little or no reasoning. A small, fast model works well if your server can keep it loaded next to the others. On a server that runs one model at a time, keep the lead's own model: another would be swapped in for every message. The limit includes waiting for a free slot on the provider, so a busy server means the lead answers more often. Each pick is one short request, counted under the lead in **Reports**.
 
 ## Next actions: big requests worked one step at a time
 
@@ -72,7 +72,7 @@ A local model given a big request in one run ("build me a Zork-style text advent
 
 **Plans inside plans.** A task delegated from inside another agent's next action is already one step of a plan, so its planner is told that and answers DIRECT unless the task has stages that depend on each other (find sources, then read them, then reconcile them). Without this, a plan's step delegated research, whose steps delegated page checks that were planned again one page per step: 26 steps averaging under a minute, each a fresh run re-reading its instructions and tools. An agent set to **Always** still plans these. **Tasks from another agent's plan** (Settings → Agents → Next actions) sets this per agent: **Decide** (the default) is the above, or **Always one run**, which never plans such a task. Use it for an agent whose handed-over work is short, like a browsing agent opening a few pages; an agent whose delegated work needs planning keeps Decide. Nothing is assumed from an agent's tools.
 
-**Per agent** (Settings → Agents → Next actions): **When it helps** (`auto`, the default), **Always** (anything but chit-chat) or **Off**. `AHQ_NEXT_ACTIONS=0` turns it off for every agent.
+**Per agent** (Settings → Agents → Next actions): **When it helps** (`auto`, the default), **Always** (anything but chit-chat) or **Off**. **Settings → System → Agents** turns it off for every agent, and holds the limits named here (steps in a plan, changes to it, steps side by side).
 
 **In the chat,** the **Next actions** panel on the right, below Outputs, shows each request's steps as they run: pending, running, done, partial, failed or skipped, with each step's result, how many times the plan was replanned, and when it's writing the reply. A delegate's plan sits indented under the plan that delegated to it. The panel opens by itself when a plan starts, and stays shut once you close it until the next one. The live activity log shows each step starting and finishing too.
 
@@ -362,7 +362,7 @@ Each agent can also have **pronouns** (he/him, she/her, they/them…). Teammates
 Give each agent a face on the **Settings → Agents** page: **Upload avatar** accepts a GIF (animated is fine), PNG, JPEG or WebP image up to 3 MB (`AHQ_AVATAR_MAX_BYTES`). Avatars appear in the agent list, the conversation list, the chat header, next to each reply, and on desktop-help banners. Agents without one get their initials on a colour derived from their name.
 
 - **Storage:** images are kept in the database, so every machine serves the same ones, and they're included in agent export and import.
-- **Animation:** how animated GIFs behave is a per-browser setting on the **Settings → System** page:
+- **Animation:** how animated GIFs behave is a per-browser setting on **Settings → System → General**:
   - *Always animate*
   - *Only while the agent is working*
   - *Never*: shows the first frame; hovering plays the animation.

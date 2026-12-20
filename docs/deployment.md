@@ -24,6 +24,17 @@ Valkey settings that matter (already set in the infra compose file):
 - `maxmemory-policy noeviction`: Valkey never quietly discards stream entries.
 - `requirepass`: a password, which goes in `AHQ_REDIS_URL` as `redis://:password@host:6379/0`.
 
+### Settings in the UI and in `.env`
+
+**Settings → System** holds what you may want to adjust while Agent HQ runs, on tabs: **General** (time zone, this site's address, avatars, records, tool catalog), **Conversations** (long conversations, huddles), **Agents** (how long they wait for you, keeping on track, next actions), **Files** (sizes, scanned PDFs), **Desktops** (recreating after an update, sharing) and **Webhooks and MQTT**. **Find a setting** searches all of them. How long you stay signed in is on **Settings → Security**. A change is saved in the database and reaches every worker within seconds, with no restart. If the same setting is in `.env`, that's the value it starts from and goes back to when you press **Reset**.
+
+`.env` is still needed for what Agent HQ has to know before it can read its database, or what belongs to the containers:
+- the addresses and passwords of the database, Valkey and MQTT, and `AHQ_SECRET_KEY`
+- the site's name, certificates and ports
+- worker names, pools and slots, container images and networks
+- switches for one process (`AHQ_SCHEDULER`, `AHQ_GOALS`, `AHQ_CHANNELS`) and its internal timers
+- tracing, and the safeguards on what is recorded (`AHQ_TRACE_REDACT`, `AHQ_AUDIT_TOOL_CALLS`)
+
 ### Upgrading
 
 Releases are Git tags named after their version, such as `v1.0.0`. `main` is the development version. **Settings → System** shows which version is running; a build of anything other than a release also names its commit, like `1.0.0+ee1f6e6`.
@@ -53,7 +64,7 @@ The UI and API need a sign-in. Agents and workers are unaffected, since they tal
 - **First run:** with no account yet, the API process logs a one-time setup code. Find it with `docker compose logs hq | grep "setup code"`. The first visit to the UI asks for it, so nobody else on your network can claim the instance before you do.
 - **Passwords** are stored as Argon2id hashes and need at least 10 characters.
 - **Two-factor sign-in** is optional. Turn it on under **Settings → Security** by scanning the QR code with any authenticator app.
-- **Sessions** use an HttpOnly cookie that is marked Secure over HTTPS. A session ends after `AHQ_SESSION_IDLE_DAYS` without use (default 7) and after `AHQ_SESSION_MAX_DAYS` in any case (default 30). **Settings → Security** lists your signed-in browsers and can sign any of them out. Changing your password signs out every other browser.
+- **Sessions** use an HttpOnly cookie that is marked Secure over HTTPS. A session ends after 7 days without use and after 30 days in any case (**Settings → Security → Sign out browsers** changes both). **Settings → Security** lists your signed-in browsers and can sign any of them out. Changing your password signs out every other browser.
 - **Locked out?** `docker compose exec hq python -m app.auth set-password <username>`. The same tool can also `reset-2fa <username>`, `sign-out-all` and `unlock`.
 
 **Protections**

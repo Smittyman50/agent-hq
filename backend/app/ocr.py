@@ -47,7 +47,7 @@ def tesseract() -> str | None:
         return None
     path = shutil.which("tesseract")
     if not path and mode == "on":
-        log.warning("AHQ_OCR=on but tesseract is not installed")
+        log.warning("OCR is set to Always but tesseract is not installed")
     return path
 
 
@@ -142,13 +142,13 @@ def pdf_text(data: bytes) -> str | None:
     binary = tesseract()
     if not binary:
         if len(info.scanned) == len(info.texts) or not any(info.texts):
-            why = "OCR is turned off (AHQ_OCR=off)" if settings.ocr_mode == "off" \
+            why = "OCR is turned off (Settings → System)" if settings.ocr_mode == "off" \
                 else "Tesseract isn't installed"
             raise OcrUnavailable(f"scanned PDF with no text layer, and {why}")
         return None  # some text: markitdown's is better than nothing
     todo = info.scanned[: settings.ocr_max_pages]
     if len(info.scanned) > len(todo):
-        log.warning("ocr: %d scanned pages, reading the first %d (AHQ_OCR_MAX_PAGES)",
+        log.warning("ocr: %d scanned pages, reading the first %d (Settings → System)",
                     len(info.scanned), len(todo))
     read = ocr_pages(data, todo, binary)
     log.info("ocr: read %d of %d pages", len(read), len(info.texts))

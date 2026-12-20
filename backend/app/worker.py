@@ -24,7 +24,7 @@ import contextlib
 import logging
 import signal
 
-from . import db
+from . import db, live_settings
 from .broker import Broker
 from .config import settings
 from .runtime import Runtime, open_checkpointer, slot_var
@@ -192,6 +192,8 @@ class Worker:
 async def run_worker(name: str, pools: list[str], concurrency: int) -> None:
     setup_telemetry(service_suffix="worker")
     db.init_db()
+    live_settings.refresh()  # what you set on Settings → System
+    limits = asyncio.create_task(live_settings.loop())
     broker = Broker(settings.redis_url)
     async with open_checkpointer() as saver:
         worker = Worker(Runtime(broker, saver), name=name, pools=pools, concurrency=concurrency)
@@ -206,6 +208,7 @@ async def run_worker(name: str, pools: list[str], concurrency: int) -> None:
         finally:
             log.info("shutting down; finishing in-flight jobs")
             await worker.stop(graceful=True, deadline=settings.worker_stop_deadline)
+            limits.cancel()
             await broker.close()
 
 

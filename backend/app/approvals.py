@@ -21,13 +21,13 @@ the whole server so), and asks otherwise. Servers you add start with that rule.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlmodel import func, select
 
 from . import db
+from .config import settings
 from .models import ToolApproval, ToolServer
 
 MODES = ("allow", "ask", "block")
@@ -37,7 +37,7 @@ LIKE_KEY = "agent_hq/approval_like"  # the tool whose rule covers this one until
 
 
 def timeout_seconds() -> float:
-    return float(os.environ.get("AHQ_APPROVAL_TIMEOUT_MINUTES", "30")) * 60
+    return settings.approval_timeout_minutes * 60
 
 
 def suggested(meta: dict[str, Any] | None) -> str | None:

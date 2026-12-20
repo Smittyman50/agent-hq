@@ -18,6 +18,7 @@ Tools that run code declare that they should be approved first ("agent_hq/approv
 from __future__ import annotations
 
 import asyncio
+import functools
 import hmac
 import json
 import keyword
@@ -613,7 +614,12 @@ def list_files(path: str = ".", depth: int = 2) -> list[str]:
 # Agent HQ moves chat attachments in and out with these two. They are hidden from the
 # agent itself (Agent HQ drops ahq_* tools from its tool list); agents use
 # attachment_to_workbench / send_from_workbench, which call them.
-MAX_TRANSFER = int(os.environ.get("WORKBENCH_MAX_TRANSFER", str(25 * 1024 * 1024)))
+# The largest file this container moves at all. Below it Agent HQ's own limit decides
+# (Settings -> System -> Largest file), which it sends along or checks itself.
+MAX_TRANSFER = int(os.environ.get("WORKBENCH_MAX_TRANSFER", str(200 * 1024 * 1024)))
+# The MCP library refuses requests over 4 MB, so a file over about 3 MB (base64 makes it a third
+# larger) never arrived: seen 2026-12-20. The bearer token is checked before this.
+mcp.http_app = functools.partial(mcp.http_app, max_request_body_size=MAX_TRANSFER * 4 // 3 + 1024 * 1024)
 
 
 @mcp.tool(meta=ALLOW)
@@ -640,7 +646,7 @@ def ahq_get_file(path: str, max_bytes: int = MAX_TRANSFER) -> str:
         return json.dumps({"error": f"no file {path} in your workspace"})
     size = p.stat().st_size
     if size > min(max_bytes, MAX_TRANSFER):
-        return json.dumps({"error": f"{path} is {size} bytes, more than the {min(max_bytes, MAX_TRANSFER)} allowed"})
+        return json.dumps({"error": f"{path} is {size / 1048576:.1f} MB, more than the {min(max_bytes, MAX_TRANSFER) / 1048576:g} MB allowed"})
     return json.dumps({"name": p.name, "bytes": size,
                        "data_b64": base64.b64encode(p.read_bytes()).decode()})
 
