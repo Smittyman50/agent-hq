@@ -49,6 +49,8 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from terminal import raw_mode, reads_keys, untried
+
 SECONDS = float(os.environ.get("WORKBENCH_LAUNCH_SECONDS", "8"))
 BUILD_TIMEOUT = 300
 RUST_BUILD_TIMEOUT = 600   # per system; the first build compiles every crate
@@ -267,10 +269,10 @@ class Screen:
 
 
 def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float,
-           done: threading.Event | None = None) -> tuple[int | None, bytes]:
+           done: threading.Event | None = None, saw: dict | None = None) -> tuple[int | None, bytes]:
     """Start a program in its own terminal, 100 by 30, and watch it: (exit code, or None when
     it was still running; the last of its output). Nothing is typed into it. `done`: stop
-    watching when it's set."""
+    watching when it's set. `saw["keys"]`: it put the terminal in the mode for single keys."""
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
@@ -287,6 +289,8 @@ def launch(argv: list[str], cwd: Path, env: dict[str, str], seconds: float,
         try:
             while True:
                 rc = proc.poll()
+                if saw is not None and rc is None and raw_mode(master):
+                    saw["keys"] = True
                 left = end - time.monotonic()
                 # Once it has exited, only take what's already there: a child it left behind
                 # may hold the terminal open.
@@ -370,7 +374,10 @@ class Bench:
     def run(self, target: str, argv: list[str], cwd: Path, env: dict[str, str], seconds: float, gui: bool) -> dict:
         """Start it, on a virtual screen that's watched when it has a window, and judge it."""
         if not gui or not shutil.which("Xvfb") or not shutil.which("xdotool"):
-            return judge(target, *launch(argv, cwd, env, seconds))
+            saw: dict = {}
+            found = judge(target, *launch(argv, cwd, env, seconds, saw=saw))
+            # Not under Wine: it puts the terminal in that mode for any console program.
+            return found | {"keys": True} if saw.get("keys") and target == LINUX else found
         no_screen = one(target, "unchecked", "it has a window, and the virtual screen for it didn't work")
         with Screen(self.scratch / f"screen-{uuid.uuid4().hex[:6]}") as screen:
             if not screen.up():
@@ -885,12 +892,25 @@ def _check(path: Path, workspace: Path, scratch: Path, bench: Bench) -> dict:
     return out
 
 
+def needs_trying(found: dict, path: Path, workspace: Path, cache: Path) -> bool:
+    """A program that takes single keys and starts, but that nobody has used with keys since
+    its code last changed. Whatever it is: starting says nothing about its controls."""
+    targets = found.get("targets") or []
+    if found.get("status") not in ("passed", "unchecked") or not any(t["status"] == "passed" for t in targets):
+        return False
+    takes_keys = any(t.get("keys") for t in targets)
+    if not takes_keys and not any(t["target"] == LINUX for t in targets):
+        takes_keys = reads_keys(project_of(path, workspace), SKIP)  # only a Windows program: go by its source
+    return takes_keys and untried(cache, workspace, SKIP)
+
+
 async def check(path: Path, *, workspace: Path, work: Path, env: dict[str, str], python: Path,
                 cache: Path, seconds: float = SECONDS) -> dict:
     """Check one file about to be sent. One at a time: builds and Wine need the memory."""
     scratch = work / ".launch" / uuid.uuid4().hex[:12]
     async with _lock:
         try:
-            return await asyncio.to_thread(_check, path, workspace, scratch, Bench(env, python, cache, seconds, scratch))
+            found = await asyncio.to_thread(_check, path, workspace, scratch, Bench(env, python, cache, seconds, scratch))
+            return found | {"untried": True} if needs_trying(found, path, workspace, cache) else found
         finally:
             await asyncio.to_thread(shutil.rmtree, scratch, True)

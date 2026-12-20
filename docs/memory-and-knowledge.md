@@ -121,6 +121,7 @@ Attach files in the chat: the 📎 button, drag and drop onto the conversation, 
 |---|---|
 | `read_attachment` | A document's text, in pages (`next_offset` to continue) |
 | `look_at_attachment` | A question about an image, answered by the agent's **vision model** (the same one that looks at its desktop) |
+| `look_at_file` | The same for a picture or PDF page the agent made or downloaded on its workbench or desktop, so it can check its own charts, pages and drawings. For any agent that has a vision model, or whose own model gets images |
 | `list_attachments` | Every file in the conversation, the user's and the agents' |
 | `attachment_to_workbench` | Copies a file to the agent's workbench (`inbox/<name>` by default) so scripts can work on it |
 | `create_file` | Gives you a file it wrote (a report, CSV, JSON, a script) |

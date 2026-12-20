@@ -22,9 +22,12 @@ SEEN: dict[str, list] = {}
 
 PLAN = """<think>three parts</think>
 BRIEF: Build a small Zork-style text adventure in Python.
-1. Write the room map | rooms.py with five rooms and their exits. Done when: it imports
-2. Write the parser | parser.py: go, look, take, inventory. Done when: its tests pass
-3. Test the game | fix what breaks. Done when: a scripted playthrough reaches the end"""
+ASKS:
+a. A text based game
+b. Inspired by Zork
+1. Write the room map | rooms.py with five rooms and their exits. Done when: it imports | covers: b
+2. Write the parser | parser.py: go, look, take, inventory. Done when: its tests pass | covers: a
+3. Test the game | fix what breaks. Done when: a scripted playthrough reaches the end | covers: a, b"""
 
 
 def _user_prompts(messages: list[ModelMessage]) -> int:
@@ -189,6 +192,9 @@ def big_step(answer: str, plan: str = PLAN):
 
 
 SCRIPTS.update({
+    "step-partial": lambda messages, info: (
+        _result(info, "partial", "Most of it; the look is for step 3") if _first_prompt(messages).startswith("[Next actions: step")
+        else ModelResponse(parts=[TextPart("fallback")])),
     "big-step": big_step("1. Take and drop | parser.py. Done when: its test passes\n"
                          "2. Inventory | parser.py. Done when: it lists what you hold"),
     "big-step-whole": big_step("WHOLE"),
@@ -221,6 +227,8 @@ def test_parse_a_plan():
     assert d["brief"] == "Build a small Zork-style text adventure in Python."
     assert [s["title"] for s in d["steps"]] == ["Write the room map", "Write the parser", "Test the game"]
     assert d["steps"][1]["details"] == "parser.py: go, look, take, inventory. Done when: its tests pass"
+    assert d["asks"] == [{"id": "a", "text": "A text based game"}, {"id": "b", "text": "Inspired by Zork"}]
+    assert [s["covers"] for s in d["steps"]] == [["b"], ["a"], ["a", "b"]]
 
 
 def test_direct_and_unusable_answers_run_as_one_run():
@@ -263,8 +271,49 @@ def test_a_plan_that_doesnt_say_when_its_done_is_sent_back():
     wrong = nextactions.review("BRIEF: b\n1. Fix the keys | find out why; done when all four work\n"
                                "2. Rebuild rendering | Pac-Man, ghosts, pellets, fruit and walls\n3. Build it | cargo build")
     assert 'No "Done when:" in steps 2, 3.' in wrong and "2. Rebuild rendering" in wrong
-    many = "BRIEF: b\n" + "\n".join(f"{i}. S{i} | x. Done when: y" for i in range(1, 11))
+    many = "BRIEF: b\nASKS:\na. all of it\n" + "\n".join(f"{i}. S{i} | x. Done when: y" for i in range(1, 11))
     assert "10 steps, and at most 8 fit" in nextactions.review(many, 8)
+
+
+REPORT = """BRIEF: Compare three backup tools, readable by a manager on one page.
+ASKS:
+a. Compare three backup tools on price and restore speed
+b. Short enough for one page
+c. Easy to follow for a manager
+1. Gather prices | from the vendors. Done when: each price has its source | covers: a | after: none
+2. Gather restore speeds | from tests. Done when: each figure has its source | after: none | covers: a
+3. Write the comparison | in plain words. Done when: it fits one page | covers: b"""
+
+
+def test_every_point_of_the_request_has_to_be_covered():
+    """2026-12-19: how it should look was in the brief and in no step, and the user had to ask
+    again. Any kind of work: here it's who has to understand a report."""
+    wrong = nextactions.review(REPORT)
+    assert "No step covers c (Easy to follow for a manager)" in wrong and "Done when" not in wrong.split("Fix this first:")[1]
+    good = REPORT.replace("covers: b", "covers: b, c")
+    assert nextactions.review(good) == ""
+    assert "No ASKS list" in nextactions.review("\n".join(x for x in good.splitlines() if x[:2] not in ("AS", "a.", "b.", "c.")))
+    d = nextactions.parse(good)
+    assert [s["after"] for s in d["steps"][:2]] == [[], []] and d["steps"][1]["covers"] == ["a"]  # in either order
+    assert d["steps"][0]["details"] == "from the vendors. Done when: each price has its source"
+
+
+def test_the_points_reach_the_step_the_replan_and_the_reply():
+    job = SimpleNamespace(id="j", origin_thread_id="t", parent_job_id=None, kind="turn")
+    plan = nextactions.new_plan(job=job, agent=SimpleNamespace(id="a", name="A"), depth=0,
+                                draft=nextactions.parse(REPORT.replace("covers: b", "covers: b, c")))
+    text = nextactions.step_prompt(plan, plan["steps"][2], "compare them")
+    assert "has to meet: Short enough for one page; Easy to follow for a manager" in text
+    assert "has to meet" not in nextactions.recall_text(text)
+    assert "still has to cover every point" in nextactions.revise_prompt(plan, plan["steps"][0])
+    for s in plan["steps"]:
+        s["status"] = "done"
+    final = nextactions.final_prompt("compare them", plan, worker=False)
+    assert "c. Easy to follow for a manager" in final and "No finished step covers" not in final
+    nextactions.replace_remaining(plan, [])
+    plan["steps"][2]["status"] = "failed"
+    assert "No finished step covers: Short enough for one page; Easy to follow for a manager." in nextactions.final_prompt(
+        "compare them", plan, worker=False)
 
 
 def _step(n, status="pending", **kw):
@@ -406,6 +455,20 @@ async def test_a_request_is_worked_as_next_actions(hq, planning_on):
     assert [(p["job_id"], p["status"]) for p in got] == [(job.id, "done")]
     assert any(m.role == Role.event and (m.meta or {}).get("kind") == "next_actions"
                and "3 next actions" in m.content for m in hq.messages(t["id"]))
+
+
+async def test_the_fallbacks_work_isnt_done_over_by_the_weaker_model(hq, planning_on):
+    """2026-12-19: the fallback handed in "partial", and the local model did the step again, for 25 minutes."""
+    model = _leveled_model()
+    await hq.start_worker()
+    a = await hq.agent(name="Ops", model=model, thinking="medium", fallback_model="fake:step-partial")
+    t = await hq.thread(a["id"])
+    SEEN["break_on"] = 2
+    await hq.say(t["id"], "build me a zork inspired text based game")
+    await hq.wait_agent_replies(t["id"], 1)
+    kinds = [(m.meta or {}).get("kind") for m in hq.messages(t["id"])]
+    assert "model_fallback" in kinds and "step_harder" not in kinds
+    assert [lv for who, lv in SEEN["levels"] if who == "step 2"] == ["medium"]
 
 
 async def run_big_step(hq, model: str):
@@ -701,6 +764,8 @@ def leveled_planner(fail_first_try_of: int | None = None):
             tries[n] = tries.get(n, 0) + 1
             SEEN.setdefault("levels", []).append((f"step {n}", level(info)))
             SEEN.setdefault("step_texts", []).append(prompt)
+            if n == SEEN.get("break_on"):
+                raise RuntimeError("the model server is gone")
             if n == fail_first_try_of and tries[n] == 1:
                 return _result(info, "failed", "The barrel tests still fail.")
             return _result(info, "done", f"Did step {n}")

@@ -17,7 +17,9 @@ export function launchLabel(f: Attachment): { text: string; state: string; title
   const title = l.targets.map(t => `${t.target}: ${t.detail}` + (t.status === 'failed' && t.output ? `\n${t.output}` : ''))
     .join('\n') || l.detail || '';
   if (l.status === 'failed') return { text: `Failed launch check${on('failed') ? ' on ' + on('failed') : ''}`, state: 'failed', title };
-  if (l.status === 'passed') return { text: `Starts on ${on('passed')}`, state: 'passed', title };
+  if (l.status === 'passed') return l.untried
+    ? { text: `Starts on ${on('passed')}, keys not tried`, state: 'unchecked', title: title + '\nIt is used with keys, and nobody pressed any since its code last changed.' }
+    : { text: `Starts on ${on('passed')}`, state: 'passed', title };
   if (l.status === 'still') return { text: `Starts, but nothing moves on ${on('still')}`, state: 'still', title };
   const ok = on('passed');
   if (ok) return { text: `Starts on ${ok}, not checked on ${on('unchecked')}`, state: 'unchecked', title };

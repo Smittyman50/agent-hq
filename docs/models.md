@@ -185,7 +185,7 @@ The switch shows up in the conversation and the live activity panel, and **Repor
 
 **A failing tool call doesn't end the run.** When a tool server reports an error (edit_file can't find the text, a command fails), the model gets it back as a failed tool result and carries on. PydanticAI's default would count it as a retry, and the fourth miss on the same tool in a row ended the whole run with no reply. Repeated failures are still bounded by **Model requests per run**.
 
-When the main model hits either one, it gets one more try on the same model with less thinking (low effort, or thinking off for Ollama models that only have on/off), carrying on from where it stopped. If that fails too, the fallback takes over. The guardrails don't apply to the fallback.
+When the main model hits either one, it gets one more try on the same model with less thinking (low effort, or thinking off for Ollama models that only have on/off), carrying on from where it stopped. An agent already on Low or Minimal gets the try too, at the same level, with a note to think briefly and act. With reasoning off, there's nothing to reduce, so it goes straight on. If that fails too, the fallback takes over. The guardrails don't apply to the fallback.
 
 ### Going round in circles: a fresh start on the same model
 

@@ -218,6 +218,11 @@ class RunDeps:
     left_working: set[str] = field(default_factory=set)
     # A README that didn't match its files was sent back (app/readme_check.py): only once per job.
     readme_sent_back: bool = False
+    # The next action being worked: what it has to do and when it's done. Whether this run
+    # looked at anything, and whether the fallback model took it over (see _work_step).
+    step_task: str = ""
+    looked: bool = False
+    took_over: bool = False
     # Out of model requests, with a few more to hand over what there is: nothing is sent back.
     wrapping_up: bool = False
 
@@ -681,7 +686,7 @@ def file_link_nudge(output: str, messages: list[ModelMessage]) -> str | None:
 # Tools that change code, and tools that run it, by name (workbench tools come prefixed
 # with their server's name, e.g. workbench-2_edit_file).
 _CHANGES_CODE = ("write_file", "edit_file", "save_script")
-_RUNS_CODE = ("run_python", "run_shell", "run_script")
+_RUNS_CODE = ("run_python", "run_shell", "run_script", "try_in_terminal")
 # Changes to these don't need a run to prove them.
 _NOT_CODE = (".md", ".txt", ".rst", ".csv", ".log")
 # A reply may say plainly that it couldn't test; then it isn't sent back.
@@ -692,6 +697,37 @@ UNTESTED_NUDGE = (
     "haven't checked. Run the code or its tests now (run_shell or run_python), read the "
     "result and fix what fails. If it can't run in the workbench, say so plainly in your "
     "reply and tell the user how to test it." + UNSEEN)
+
+
+# A step that's done when something looks right, in any kind of work: a chart, a page, a
+# document, a screen. Seen 2026-12-19: a step to verify pictures made them, counted their
+# pixels by colour, and reported that they looked right; nobody had looked.
+# A file that was looked at says so itself (see() in _attachments_toolset), so a look that went
+# wrong doesn't count; these are the rest, and any desktop's own screenshot tool.
+SEES = ("look", "locate")
+_BY_EYE = re.compile(
+    r"\b(?:looks?\s+(?:like|right|correct|good|clean|as\b)|visual(?:ly)?\b|visibl[ey]\b|recogni[sz]abl[ey]|legibl[ey]|screenshots?"
+    r"|(?:image|picture|render(?:ing|ed)?|png|chart|diagram|frame|screen)s?\s+(?:clearly\s+)?shows?|overlap(?:s|ping)?|garbled"
+    r"|misaligned|cut off|appearance)\b", re.I)
+_NOT_SEEN = re.compile(r"\b(?:not|never|n't|nobody|no one|unable|no way)\b[^.\n]{0,60}\b(?:look|see|seen|view|visual)|\bunseen\b", re.I)
+LOOK_NUDGE = (
+    "This step is done when something looks right (\"{check}\"), and you haven't looked at anything. Counting pixels, "
+    "checking sizes or reading the code that draws it doesn't show how it looks. Look now: `look_at_file` for a picture "
+    "or PDF on your workbench or desktop (make a PNG of it first if there's none), `look_at_attachment` for a file in the "
+    "conversation, `look` for a desktop. Ask what is there before asking whether it's right, fix what's wrong, then hand "
+    "in your result. If you can't, say plainly that nobody has seen it.")
+NO_EYES_NUDGE = (
+    "This step is done when something looks right (\"{check}\"), and you have no way to see pictures. Don't report that it "
+    "looks right: hand in your result again, saying what you checked instead and that nobody has seen it yet.")
+
+
+def unseen_check(task: str, report: str, *, looked: bool, can_see: bool) -> str | None:
+    """The nudge for a step judged by eye that nobody looked at, or None."""
+    done = re.split(r"\bdone when\b\s*:?", task or "", flags=re.I)
+    check = done[-1].strip() if len(done) > 1 else ""
+    if looked or not _BY_EYE.search(check) or _NOT_SEEN.search(report or ""):
+        return None
+    return (LOOK_NUDGE if can_see else NO_EYES_NUDGE).format(check=_brief(check, 200))
 
 
 def untested_changes(messages: list[ModelMessage]) -> list[str]:
@@ -1492,6 +1528,8 @@ class ObservedToolset(WrapperToolset):
         await activity.tool_finished(self.broker.r, agent_id=d.agent_id, agent=self.agent_name,
                                      job_id=d.job_id, tool=name, started=timed,
                                      error=str(result)[:200] if isinstance(result, Refusal) else None)
+        if (name in SEES or "screenshot" in name) and not isinstance(result, Refusal):
+            d.looked = True
         if self.progress is not None and not isinstance(result, Refusal):
             self.progress.did(name, getattr(getattr(tool, "tool_def", None), "metadata", None), tool_args)
         with contextlib.suppress(Exception):  # bookkeeping: never fail a call over it
@@ -2690,10 +2728,11 @@ class Runtime:
         files_here = bool(thread_id) and att.has_any(thread_id)
         workbench = any(not desk for _, desk in toolsets[:mcp_count])
         on_desktop = any(desk for _, desk in toolsets[:mcp_count])
-        instructions.append(att.rules(files_here, workbench, on_desktop))
+        can_see = bool(vision_ref(agent)[1]) or agent.sees_images
+        instructions.append(att.rules(files_here, workbench, on_desktop, can_see))
         instructions.append(WORK_RULES)
         instructions.append(scratchpad.RULES)
-        toolsets.append((self._attachments_toolset(files_here, workbench, on_desktop), None))
+        toolsets.append((self._attachments_toolset(files_here, workbench, on_desktop, can_see), None))
         toolsets.append((self._scratchpad_toolset(), None))
         script_targets: list = []  # filled once the toolsets are wrapped, below
         if agent.scripts_with_tools and keeps_files(agent):
@@ -2828,6 +2867,13 @@ class Runtime:
                     raise ModelRetry(nudge)
                 if (files := untested_changes(ctx.messages)) and not _SAYS_UNTESTED.search(output):
                     raise ModelRetry(UNTESTED_NUDGE.format(files=", ".join(files[:5])))
+            if (step and ctx.deps.step_task and ctx.retry < MAX_CONTINUE_NUDGES
+                    and getattr(output, "status", "done") == "done"
+                    and (nudge := unseen_check(
+                        ctx.deps.step_task, output if isinstance(output, str) else f"{output.summary}\n{output.details}",
+                        looked=ctx.deps.looked, can_see=can_see))):
+                ctx.deps.looked = True  # once
+                raise ModelRetry(nudge)
             # Last, when the files are final. Not after a step: the reply that follows the
             # steps is what hands the files over.
             deps = ctx.deps
@@ -3167,16 +3213,20 @@ class Runtime:
                 # A local model that thought itself past its output or time limit usually
                 # does fine with less thinking: try that once before paying for the fallback.
                 why = ran_out(err)
-                if why is None or (agent.thinking or "").lower() in ("off", "minimal", "low"):
+                level = (run_think or agent.thinking or "").lower()
+                if why is None or level == "off":
                     raise err
+                # Already thinking as little as it can, it still gets the one more try, with the
+                # note alone: one long thought isn't a reason to change models (seen 2026-12-19).
+                less = level not in ("minimal", "low")
                 await self.save_message(
                     deps.thread_id, Role.event,
-                    f"{agent.name} stopped because {why}; trying again on the same model with "
-                    f"less thinking.", agent_id=agent.id, kind="think_less")
+                    f"{agent.name} stopped because {why}; trying again on the same model"
+                    f"{' with less thinking' if less else ', told to act sooner'}.", agent_id=agent.id, kind="think_less")
                 text, resume = resume_from(
                     f"[Your last attempt stopped because {why}. Think briefly and act: take the "
                     "next step with a tool call.]")
-                return await attempt(False, text, resume, think="less")
+                return await attempt(False, text, resume, think="less" if less else None)
 
         try:
             text, resume = (None, carry) if carry else (prompt, None)
@@ -3203,6 +3253,7 @@ class Runtime:
                 raise down
             if not has_fallback(agent):
                 return await wrap_up(False, e)
+            deps.took_over = True
             esc = _find_exc(e, Escalation)
             reason = f"escalated: {esc.reason}" if esc else f"{type(e).__name__}: {e}"
             target = describe_model(agent.fallback_provider_id, agent.fallback_model)
@@ -3557,8 +3608,10 @@ class Runtime:
                 return res
             # A step that didn't finish gets one more try with more room to reason (the
             # planning level) before the plan is changed around it: most steps are
-            # routine and run lighter, a hard one gets the reasoning it needs.
-            harder = nextactions.harder_retry_level(agent)
+            # routine and run lighter, a hard one gets the reasoning it needs. Not after the
+            # fallback worked on it: the agent's own model would do a stronger one's work over
+            # (seen 2026-12-19, 25 minutes). The plan is changed around what it left, if needed.
+            harder = None if step.get("took_over") else nextactions.harder_retry_level(agent)
             if res.status in ("failed", "partial") and harder and not step.get("harder"):
                 step["harder"] = harder
                 await self.save_message(
@@ -3640,10 +3693,14 @@ class Runtime:
             try:
                 # Its own RunDeps (the trace, notes and loaded tools still shared): steps
                 # may run side by side, and work they delegate is marked from_step.
-                out, _ = await self.run_agent(agent, text, dataclasses.replace(deps, in_step=True),
+                own = dataclasses.replace(deps, in_step=True, looked=False, took_over=False,
+                                          step_task=f"{step['title']}. {step.get('details') or ''}")
+                out, _ = await self.run_agent(agent, text, own,
                                               history=None, as_worker=as_worker, step=True, think=think,
                                               carry=carry,
                                               split=split if nextactions.may_split(plan, step) else None)
+                if own.took_over:
+                    step["took_over"] = True
                 return as_work_result(out)
             except (interrupt.Interrupted, nextactions.Split) as ended:
                 return ended
@@ -4081,7 +4138,8 @@ class Runtime:
 
         return FunctionToolset([look, locate, click_on], id="vision")
 
-    def _attachments_toolset(self, files_here: bool, workbench: bool, desktop: bool = False) -> FunctionToolset:
+    def _attachments_toolset(self, files_here: bool, workbench: bool, desktop: bool = False,
+                             can_see: bool = False) -> FunctionToolset:
         """Reading the conversation's files, and sending files back to the user."""
 
         def files(ctx: RunContext[RunDeps], ids: list[str]):
@@ -4138,15 +4196,47 @@ class Runtime:
                 attachment_id: e.g. att_ab12cd34ef56
                 question: what you want to know, e.g. "What error message is shown?"
             """
-            from .vision import ask_image
-
             try:
                 (a,) = files(ctx, [attachment_id])
             except att.AttachmentError as e:
                 return str(e)
             if a.kind != "image":
                 return f"{a.name} is not an image; read it with read_attachment."
+            return await see(ctx, a, question)
+
+        async def look_at_file(ctx: RunContext[RunDeps], path: str, question: str, page: int = 1):
+            """Look at a picture or a PDF page you made or downloaded, and ask a question about it: a
+            chart, a screenshot, a rendered page, a drawing, a scan.
+
+            Args:
+                path: the file on your workbench (e.g. "out/chart.png") or your desktop.
+                question: what you want to know. Ask what it shows first, e.g. "Describe what is in
+                    this picture and anything that looks wrong", rather than "Is it right?".
+                page: which page, for a PDF.
+            """
+            if ctx.deps.replay is not None:
+                return "(test run: files can't be looked at)"
+            me, said = load_agent(ctx.deps.agent_id), []
+            for have, server in ((workbench, att.workbench_server), (desktop, att.desktop_server)):
+                srv = await server(me) if have else None
+                if srv is None:
+                    continue
+                try:
+                    name, data = await att.fetch_file(srv, path, chat=ctx.deps.thread_id)
+                except Exception as e:
+                    said.append(str(e))
+                    continue
+                try:
+                    return await see(ctx, await asyncio.to_thread(att.picture, name, data, page), question)
+                except att.AttachmentError as e:
+                    return str(e)
+            return "; ".join(said) or "you have no workbench or desktop that is reachable"
+
+        async def see(ctx: RunContext[RunDeps], a, question: str):
+            from .vision import ask_image
+
             me = load_agent(ctx.deps.agent_id)
+            ctx.deps.looked = True
             if vision_ref(me)[1]:
                 return await ask_image(me, question, att.image_png(a), ctx.deps.thread_id)
             if me.sees_images:
@@ -4217,9 +4307,9 @@ class Runtime:
                 launch = None
                 if where == "workbench" and me.launch_check in ("flag", "block"):
                     launch = await deliveries.launch_check(srv, path, ctx.deps.thread_id)
-                    if (launch and launch["status"] in ("failed", "still") and me.launch_check == "block"
+                    if ((wrong := deliveries.problem(launch)) and me.launch_check == "block"
                             and await deliveries.refuse(self.broker.r, ctx.deps.job_id,
-                                                        f"{ctx.run_id}:{ctx.run_step}", launch["status"])):
+                                                        f"{ctx.run_id}:{ctx.run_step}", wrong)):
                         return deliveries.refusal(name or fname, launch)
                 # Files from a desktop have no project folder to keep
                 return await deliver(ctx, name or fname, data, source=where, launch=launch,
@@ -4292,6 +4382,8 @@ class Runtime:
             tools += [list_desktop_files, send_from_desktop]
             if files_here:
                 tools.append(attachment_to_desktop)
+        if can_see and (workbench or desktop):
+            tools.append(look_at_file)
         return FunctionToolset(tools, id="attachments")
 
     def _script_toolset(self, targets: list) -> FunctionToolset:

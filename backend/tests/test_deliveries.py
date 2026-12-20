@@ -356,3 +356,14 @@ async def test_a_frozen_window_goes_back_once(hq, chat):
     note = chat.send("g.zip", b"z", launch=STILL).result()["note"]
     assert "Starts, but nothing moves" in note
     assert dl.worst([{"status": "passed"}, STILL, {"status": "unchecked"}]) is STILL
+
+
+async def test_a_program_worked_with_keys_goes_back_once(hq):
+    """Whatever it is: starting says nothing about its controls (seen 2026-12-19)."""
+    launch = {"status": "passed", "program": "menu.py", "untried": True,
+              "targets": [{"target": "Linux", "status": "passed", "detail": "started and kept running", "output": ""}]}
+    assert dl.problem(launch) == "untried" and dl.problem({**launch, "untried": False}) == "" and dl.problem(None) == ""
+    assert "try_in_terminal" in dl.refusal("menu.py", launch)["next"]
+    r = hq.runtime.broker.r
+    assert await dl.refuse(r, "j1", "run:1", "untried") and not await dl.refuse(r, "j1", "run:2", "untried")
+    assert await dl.refuse(r, "j1", "run:3", "failed")  # counted apart

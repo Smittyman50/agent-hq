@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -69,7 +70,9 @@ mcp = FastMCP("workbench", instructions=(
     "(pkill -f also matches the shell it runs in, which stops your own command: give it a "
     "run_shell call of its own and write the pattern like pkill -f '[u]vicorn'). Programs can't "
     "be run from /tmp: keep anything you execute in your workspace. Tkinter works; there is no "
-    "screen, so run a desktop program with xvfb-run -a python app.py to test it, and press keys in it with xdotool. Save scripts "
+    "screen, so run a desktop program with xvfb-run -a python app.py to test it, and press keys in it with xdotool. Use a program "
+    "that runs in a terminal and is worked with keys through try_in_terminal before you call it done: it presses real "
+    "keys and shows what each one did. Save scripts "
     "you'll want again with save_script. "
     "node is installed to check JavaScript (node --check file.js) and run it; there is no npm "
     "registry access. The workspace isn't a git repository: run git init and commit a baseline "
@@ -245,6 +248,41 @@ async def run_shell(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     # Not a login shell (-l): Debian's /etc/profile resets PATH, which dropped the venv, so
     # pytest was "command not found" and python was the system one (seen 2026-12-07).
     return await _run(["bash", "-c", command], timeout)
+
+
+@mcp.tool(meta={**RUN, "agent_hq/approval_like": "run_shell"})
+async def try_in_terminal(command: str, keys: list[str] | None = None, wait: float = 0.5, cols: int = 100,
+                          rows: int = 30, picture: str = "") -> dict:
+    """Use a terminal program as a person does: start it in a real terminal, press keys one at a
+    time, and get the screen at the start, what changed after each key, and the screen at the end.
+
+    For anything used by hand in a terminal (a menu, a prompt, an editor, a dashboard, a game).
+    Press every control it has, and check that each does what it should. It's ended afterwards.
+
+    Args:
+        command: how to start it, e.g. "python app.py" or "cd tool && go run .".
+        keys: in order: Up, Down, Left, Right, Enter, Space, Tab, Escape, Backspace, Home, End,
+            PageUp, PageDown, F1 to F12, Ctrl+C, or one character. "wait 2" waits two seconds.
+            Anything else is typed as it is.
+        wait: seconds to watch after each key.
+        picture: save the last screen, with its colours, as this PNG file (then look at it).
+    """
+    import terminal
+
+    stop = threading.Event()
+    where = _path(picture) if picture else None
+    if where and where.suffix.lower() != ".png":
+        raise ValueError("picture must be a .png file")
+    root = _root()
+    try:
+        out = await asyncio.to_thread(terminal.use, command, [str(k) for k in keys or []], cwd=root, env=_env(), wait=wait,
+                                      cols=cols, rows=rows, picture=where, stop=stop)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
+    if out["steps"] and out["reads_single_keys"]:
+        terminal.tried(CACHE, root)
+    return out
 
 
 @mcp.tool(meta=ASK)

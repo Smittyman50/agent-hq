@@ -55,7 +55,7 @@ PREVIEW_CHARS = 1200
 READ_CHARS = 8000
 MAX_READ_CHARS = 30000
 
-def rules(files_here: bool, workbench: bool, desktop: bool) -> str:
+def rules(files_here: bool, workbench: bool, desktop: bool, can_see: bool = False) -> str:
     """What the agent is told about files, for the tools it actually has."""
     lines = ["Files:"]
     if files_here:
@@ -75,6 +75,9 @@ def rules(files_here: bool, workbench: bool, desktop: bool) -> str:
                 "  click through). Without browser tools, type the path into the file dialog (ctrl+l, the",
                 "  path, Return).",
             ]
+    if can_see and (workbench or desktop):
+        lines.append("- To see a picture or PDF page you made or downloaded, use `look_at_file`. Anything judged by how "
+                     "it looks has to be looked at: a file that exists, or the right colours in it, isn't that.")
     send = ["`create_file` for text you write (Markdown, CSV, JSON, code)"]
     if workbench:
         send.append("`send_from_workbench` for a file on your workbench")
@@ -296,6 +299,29 @@ def model_image(a: Attachment) -> BinaryContent:
             frame.save(buf, format="JPEG", quality=88)
             media = "image/jpeg"
     return BinaryContent(data=buf.getvalue(), media_type=media, identifier=ref(a.id))
+
+
+def picture(name: str, data: bytes, page: int = 1) -> Attachment:
+    """A file that isn't in the conversation, as an image to look at (a PDF: one page of it)."""
+    if data[:5] == b"%PDF-":
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(data)
+        try:
+            if not 1 <= page <= len(pdf):
+                raise AttachmentError(f"{name} has {len(pdf)} pages")
+            buf = io.BytesIO()
+            pdf[page - 1].render(scale=1.6).to_pil().convert("RGB").save(buf, format="PNG")
+            data = buf.getvalue()
+        finally:
+            pdf.close()
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+    except Exception:
+        raise AttachmentError(f"{name} isn't a picture or a PDF. Turn it into a PNG first (a web page, chart, "
+                              "document or drawing can be rendered to one), then look at that.") from None
+    return Attachment(name=name, data=data, thread_id="")
 
 
 def image_png(a: Attachment) -> bytes:

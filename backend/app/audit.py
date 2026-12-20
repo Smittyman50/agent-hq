@@ -204,7 +204,7 @@ def mode_source(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | 
     from . import approvals
 
     rules = rules or {}
-    if rules.get(tool) in approvals.MODES:
+    if approvals.own_rule(rules, tool, meta):
         return "rule"
     if rules.get("*") in approvals.MODES:
         return "server"

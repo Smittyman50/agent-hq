@@ -33,6 +33,7 @@ from .models import ToolApproval, ToolServer
 MODES = ("allow", "ask", "block")
 ASK_CHANGES = "ask_changes"  # only for "*": ask unless suggested otherwise or read-only
 META_KEY = "agent_hq/approval"
+LIKE_KEY = "agent_hq/approval_like"  # the tool whose rule covers this one until it has its own
 
 
 def timeout_seconds() -> float:
@@ -42,6 +43,15 @@ def timeout_seconds() -> float:
 def suggested(meta: dict[str, Any] | None) -> str | None:
     mode = (meta or {}).get(META_KEY)
     return mode if mode in MODES else None
+
+
+def own_rule(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | None) -> str | None:
+    """Your rule for this tool, or for the one it counts as: a new way to run code on a
+    workbench follows what you decided for run_shell, rather than asking all over again."""
+    for key in (tool, (meta or {}).get(LIKE_KEY)):
+        if key and (rules or {}).get(key) in MODES:
+            return rules[key]
+    return None
 
 
 def starting_rules(desktop: bool = False) -> dict[str, str]:
@@ -55,9 +65,10 @@ def mode_for(rules: dict[str, str] | None, tool: str, meta: dict[str, Any] | Non
     """The mode for one tool: its own rule, else the server's "*" rule, else the server's
     suggestion, else allow (with "*" on ask_changes: allow if it's read-only, else ask)."""
     rules = rules or {}
-    for key in (tool, "*"):
-        if rules.get(key) in MODES:
-            return rules[key]
+    if mode := own_rule(rules, tool, meta):
+        return mode
+    if rules.get("*") in MODES:
+        return rules["*"]
     if mode := suggested(meta):
         return mode
     return "ask" if rules.get("*") == ASK_CHANGES and not read_only else "allow"

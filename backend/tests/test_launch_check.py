@@ -162,7 +162,7 @@ async def test_go_is_started_on_every_system_it_is_for(check, lc, monkeypatch):
     monkeypatch.setattr(lc, "build", build)
     monkeypatch.setattr(lc.Bench, "wine_ready", lambda self: "")
     monkeypatch.setattr(lc.Bench, "wine_stop", lambda self: None)
-    monkeypatch.setattr(lc, "launch", lambda argv, *a: (1, b"input error: invalid console handle")
+    monkeypatch.setattr(lc, "launch", lambda argv, *a, **k: (1, b"input error: invalid console handle")
                         if argv[0] == "wine" else (None, b""))
     files = {"g/go.mod": "module g\n", "g/main.go": "package main\n", "g/input_windows.go": "package main\n"}
     r = await check(files, "g/main.go")
@@ -207,7 +207,7 @@ def fake_go(lc, monkeypatch):
         def up(self):
             return self.works
 
-    def launch(argv, cwd, env, *a):
+    def launch(argv, cwd, env, *a, **k):
         name = Path(argv[-1]).read_text()
         how = ("wine" if "wine" in argv else "linux") + ("+display" if env.get("DISPLAY") == ":7" else "")
         started.append((name, how))

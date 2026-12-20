@@ -112,6 +112,19 @@ async def test_overthinking_retries_on_the_same_model_before_the_fallback(hq):
     assert "think_less" in kinds and "model_fallback" not in kinds
 
 
+async def test_at_low_reasoning_it_still_gets_one_more_try(hq):
+    # 2026-12-19: one request of 144 s, at low reasoning, brought in the cloud model at once.
+    STATE.update(calls=0)
+    await hq.start_worker()
+    a = await hq.agent(name="Local", model="fake:overthinker", fallback_model="fake:strong",
+                       max_output_tokens=4096, thinking="low")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "check the disks")
+    assert await hq.wait_agent_replies(t["id"], 1) == ["Summary: did it with less thinking."]
+    said = [m.content for m in hq.messages(t["id"]) if (m.meta or {}).get("kind") == "think_less"]
+    assert len(said) == 1 and "told to act sooner" in said[0]
+
+
 async def test_a_server_error_retries_once_asking_for_smaller_tool_calls(hq):
     # Regression (2026-11-18): three 5-minute 500s in one run, each a write_file cut off at
     # the 8,192-token limit and quietly re-sent by the SDK.

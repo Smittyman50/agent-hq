@@ -155,7 +155,8 @@ async def test_cutting_a_call_off_ends_what_it_started(wb, monkeypatch, tmp_path
 async def test_running_code_may_be_interrupted_and_installing_may_not(wb):
     meta = {t.name: (t.meta or {}) for t in await wb.mcp.list_tools()}
     assert {n for n, m in meta.items() if m.get("agent_hq/interrupt") == "ok"} == {
-        "run_python", "run_shell", "run_script"}
+        "run_python", "run_shell", "run_script", "try_in_terminal"}
+    assert meta["try_in_terminal"]["agent_hq/approval_like"] == "run_shell"
     assert meta["run_shell"]["agent_hq/approval"] == "ask"
 
 

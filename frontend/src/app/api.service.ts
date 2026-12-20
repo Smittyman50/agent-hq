@@ -475,7 +475,7 @@ export interface Attachment {
 }
 
 export interface LaunchCheck {
-  status: 'passed' | 'failed' | 'still' | 'unchecked'; program: string; detail?: string;
+  status: 'passed' | 'failed' | 'still' | 'unchecked'; program: string; detail?: string; untried?: boolean;
   targets: { target: string; status: 'passed' | 'failed' | 'still' | 'unchecked'; detail: string; output: string }[];
 }
 

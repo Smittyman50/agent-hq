@@ -40,7 +40,9 @@ dev = ["pytest>=9.2", "pytest-asyncio>=1.5", "httpx>=0.29.0", "amqtt>=0.12.2",
        # for tests/test_webreader.py (the web-reader server runs in its own container)
        "fastmcp>=4.2", "feedparser", "trafilatura",
        # for tests/test_ocr.py (builds scanned PDFs to read back)
-       "fpdf2"]
+       "fpdf2",
+       # for tests/test_terminal.py (the workbench's terminal emulator, in its own container)
+       "pyte>=0.8.2"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

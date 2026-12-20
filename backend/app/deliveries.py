@@ -347,22 +347,40 @@ async def _launch_check(srv, path: str, chat: str | None) -> dict | None:
                          else "the check couldn't run")
     if r.get("error") or r.get("status") in (None, "none"):
         return None
-    return {k: r.get(k) for k in ("status", "program", "targets")}
+    return {k: r.get(k) for k in ("status", "program", "targets")} | ({"untried": True} if r.get("untried") else {})
 
 
 async def refuse(r, job_id: str | None, step: str, status: str = "failed") -> bool:
     """Count a launch check that went wrong; True while the file should go back to the agent:
-    MAX_REFUSALS times when it failed, once when its window stays still. Files sent in the
-    same response count once: six files of one broken project are one try."""
+    MAX_REFUSALS times when it failed, once when its window stays still or its keys were
+    never tried. Files sent in the same response count once: six files of one broken project
+    are one try."""
     if not job_id:
         return False
-    key = f"ahq:launch:{job_id}" + (":still" if status == "still" else "")
+    once = status in ("still", "untried")
+    key = f"ahq:launch:{job_id}" + (f":{status}" if once else "")
     await r.sadd(key, step)
     await r.expire(key, 7 * 24 * 3600)
-    return int(await r.scard(key)) <= (1 if status == "still" else MAX_REFUSALS)
+    return int(await r.scard(key)) <= (1 if once else MAX_REFUSALS)
+
+
+def problem(launch: dict | None) -> str:
+    """Why a checked program should go back to the agent: "failed", "still", "untried" or ""."""
+    if not launch:
+        return ""
+    return launch["status"] if launch["status"] in ("failed", "still") else "untried" if launch.get("untried") else ""
 
 
 def refusal(name: str, launch: dict) -> dict[str, Any]:
+    if problem(launch) == "untried":
+        return {"attached": False, "launch_check": "untried", "program": launch.get("program"),
+                "error": f"{name} was not sent: the program in it starts, but it's worked with keys, and nobody has "
+                         "pressed any since its code last changed.",
+                "next": "Use try_in_terminal on your workbench: start the program, press each of its controls, and "
+                        "check on the screen that each does what it should. A self-test that calls functions directly, "
+                        "or keys piped into it, skips the code that reads keys. Fix what's wrong, then send it again. "
+                        "If it can only run on another system, say in your reply which controls nobody has tried, and "
+                        "send it again: it goes through the second time."}
     if launch.get("status") == "still":
         still = [t for t in launch.get("targets") or [] if t["status"] == "still"]
         return {"attached": False, "launch_check": "still", "program": launch.get("program"),

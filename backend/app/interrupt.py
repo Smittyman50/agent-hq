@@ -36,7 +36,7 @@ log = logging.getLogger("agent_hq.interrupt")
 META_KEY = "agent_hq/interrupt"  # on a tool: "ok" = a call to it may be cut off
 # Agent HQ's own tools that wait or only look. Its other tools are quick, and finish.
 CUTTABLE_TOOLS = {"delegate", "spawn_subagent", "wait_for_job", "ask_user_to_take_over",
-                  "run_with_tools", "look", "locate", "look_at_attachment"}
+                  "run_with_tools", "look", "locate", "look_at_attachment", "look_at_file"}
 
 CUT_OFF = ("Cut off: the user interrupted you before this returned. It may or may not have taken "
            "effect, so check before you do it again.")

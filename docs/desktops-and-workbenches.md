@@ -10,6 +10,7 @@ A workbench is a small container per agent that gives it somewhere to write and 
 |---|---|---|
 | `run_python` | runs Python in the workbench's own virtual environment | ask |
 | `run_shell` | runs a bash command in the workspace | ask |
+| `try_in_terminal` | starts a terminal program in a real terminal, presses keys one at a time, and shows what each one changed on the screen; can save the screen as a picture | ask (follows your rule for `run_shell`) |
 | `pip_install` | installs packages into the venv (they persist) | ask |
 | `add_dependency` | adds Rust crates (`cargo add`) or Go modules (`go get`) to a project in the workspace | ask |
 | `run_script` | runs a saved script by name, with JSON arguments | ask |
@@ -63,6 +64,8 @@ Tests can pass on a program that doesn't start. With **Launch check** on (Settin
 
 **Frozen windows.** A program that opens a window (Go, Rust and Python libraries such as Ebitengine, Fyne, macroquad, winit, egui, tkinter and pygame, and Windows programs that aren't console ones) runs on a virtual screen, which is watched. Once the picture has settled, the check presses Enter, Space, the arrows, Tab, A and D. When nothing on the screen changes, or no window opens, the file is marked *Starts, but nothing moves*. With **Send back to fix** it goes back to the agent once, since some programs are meant to be still: sent again, it goes through with the mark.
 
+**Keys nobody tried.** A program that's worked with single keys in a terminal (a menu, an editor, a dashboard, a game) can start fine while its keys do nothing. If the agent hasn't used it with `try_in_terminal` since its code last changed, it's marked *keys not tried*. With **Send back to fix** it goes back once, so the agent presses the keys and looks at what they do, or tells you which ones nobody has tried. Programs that read whole lines aren't affected. For a program that only runs on Windows, the check goes by its source code.
+
 **On which systems:** Rust projects on both Linux and Windows (see below). Others on Linux, and on Windows too when a Go project has code for it (a `_windows.go` file, a `windows` build tag, or a check of `runtime.GOOS`) or opens a window (Ebitengine, Fyne, SDL, raylib and the like), or the file is an `.exe`. Programs with a window get a virtual display. Windows programs run under Wine, which is in the workbench image on amd64. The first one takes a minute or so longer while Wine sets up its folder in the workbench's volume (about 700 MB in `/work/.cache/wine`).
 
 **Rust projects** are built and started on Linux and on Windows, whatever they are. For a program meant for one system only, name it in `Cargo.toml`; the other one then shows as not checked, with that reason:
@@ -78,7 +81,7 @@ They are debug builds, with the stable Rust in the image. The first check of a p
 
 **In Phoenix**, each check is a `launch check` span inside the `send_from_workbench` call, with what it found on each system.
 
-**The mark** shows beside the file in the chat and in Outputs: *Starts on Linux and Windows*, *Failed launch check on Windows* (hover for the output), or *Not launch checked* with the reason. A system that couldn't be checked is always named, never hidden behind one that passed. Not checked: Windows behaviour of Python programs, a project with more than three programs and no clear main one, and Windows programs and Windows builds of Rust projects on an arm64 host.
+**The mark** shows beside the file in the chat and in Outputs: *Starts on Linux and Windows*, *Starts on Linux, keys not tried*, *Failed launch check on Windows* (hover for the output), or *Not launch checked* with the reason. A system that couldn't be checked is always named, never hidden behind one that passed. Not checked: Windows behaviour of Python programs, a project with more than three programs and no clear main one, and Windows programs and Windows builds of Rust projects on an arm64 host.
 
 **Good to know:**
 - It shows that a program starts and that its window isn't frozen, not that it works.

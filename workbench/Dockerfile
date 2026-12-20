@@ -38,7 +38,7 @@ RUN apt-get update \
  && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       apt-get install -y --no-install-recommends wine wine64 gcc-mingw-w64-x86-64-win32; fi \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir "fastmcp>=2" \
+ && pip install --no-cache-dir "fastmcp>=2" "pyte>=0.8.2" \
  && pip download --no-cache-dir -d /opt/workbench/wheels pytest \
  && useradd --create-home --uid 1000 agent \
  && mkdir -p /work && chown agent:agent /work
@@ -70,7 +70,7 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
  && chmod -R a+rX /usr/local/rustup /usr/local/cargo \
  && /usr/local/cargo/bin/rustc --version && /usr/local/cargo/bin/cargo --version
 
-COPY workbench_mcp.py launch_check.py /opt/workbench/
+COPY workbench_mcp.py launch_check.py terminal.py /opt/workbench/
 COPY --chmod=755 chromium-headless /usr/local/bin/chromium-headless
 USER agent
 WORKDIR /work

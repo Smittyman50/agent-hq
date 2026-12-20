@@ -11,8 +11,10 @@ way of working to ordinary requests, without the board or your approval:
    never plan (wants_plan). Everything else gets one quick planning request (no tools,
    less thinking) that answers DIRECT, or a brief of the request plus 2 to
    AHQ_PLAN_MAX_STEPS next actions (draft, parse). Each is one small piece of work with a
-   check that shows it's done (SIZE_RULE). A plan with steps that don't say when they're
-   done, or with too many, goes back to the planner once (review).
+   check that shows it's done (SIZE_RULE). It also lists what you asked for, point by point,
+   and which step covers each (ASKS). A plan that leaves a point out, has steps that don't
+   say when they're done, or has too many, goes back to the planner once (review). Seen
+   2026-12-19: "I want it to look like the old one" was in the brief and in no step.
 2. **Steps.** Each next action runs as its own focused run on the agent's own model and
    tools, with a fresh request budget and no chat history: just the brief, the plan with
    earlier results, and its own step (step_prompt). Notes go on the job's scratch pad,
@@ -117,10 +119,20 @@ my laptop" doesn't say it works elsewhere, so a step to find the cause names no 
 """ + SIZE_RULE.strip() + """
 If that makes more than {max_steps} steps, put the most closely related ones together.{parallel_rule}
 
+List under ASKS everything the user asked for, one point per line, close to their words: what it
+should do or find out, what it should look or read like, the limits they set, where it has to
+work. A quality ("like the original", "short enough for one page", "easy to follow") is a point
+like any other, and the easiest to lose. Then end each step with the points it covers. A step
+covers a point only if its check would show the point isn't met: for how something looks that's
+looking at it, for how it's used that's using it that way, for a fact that's its source.
+
 Reply in exactly this format and nothing else:
 BRIEF: <the request in one or two sentences that stand on their own, with anything from the conversation it depends on>
-1. <short step title> | <what to do>. Done when: <the one check that shows it's done>
-2. <short step title> | <what to do>. Done when: <the one check that shows it's done>"""
+ASKS:
+a. <one thing they asked for>
+b. <another>
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done> | covers: a
+2. <short step title> | <what to do>. Done when: <the one check that shows it's done> | covers: a, b"""
 
 # Added to PLAN_RULES when the agent's model can run steps side by side (see width_for).
 PARALLEL_RULE = """
@@ -248,17 +260,21 @@ steps in the format above. Reply STOP again only if they called the work off."""
 STEP_RULES = """\
 You're working through a request as next actions, one step at a time. This run is one
 step: do it completely with your tools, and only it; later steps run after you. Once its "Done
-when" check holds, hand in your result. The plan in
+when" check holds, hand in your result, and say how you checked it and what that showed. The
+check has to go through the real thing: a test that skips the part in question, or that passes
+whatever happens, shows nothing. To fix something reported broken, first make it fail the way
+it was reported; if you couldn't, say that the cause is a guess. The plan in
 your prompt is your memory of the request: earlier steps' results are in it, their notes are
 on your scratch pad (read_notes), and files they made are still where they left them. Write
 on your scratch pad anything a later step will need. Don't send files to the user from a step
 (create_file, send_from_workbench...) unless this step is the one that delivers them: leave
 work files where they are and name them in your result. The reply after the last step sends
 the finished files, once. Then return a WorkResult: status done,
-partial or failed; summary: what you did and what it produced, in a few sentences with file
-names; details: anything the next steps need; sources: every page, document or file this
-step's findings rest on that you actually opened (exact URL or path, its title, the date it
-shows, and what it supports), so nobody has to look them up again. If what you learned changes the plan (a later
+partial or failed (work left for a later step doesn't make yours partial); summary: what you
+did and what it produced, in a few sentences with file names; details: anything the next steps
+need; sources: every page, document or file this step's findings rest on that you actually
+opened (exact URL or path, its title, the date it shows, and what it supports), so nobody has
+to look them up again. If what you learned changes the plan (a later
 step isn't needed, or a new one is), start a line of the summary with "PLAN:" and say how. When
 it doesn't, leave "PLAN:" out."""
 
@@ -317,6 +333,33 @@ def _clean(text: str) -> str:
 _AFTER = re.compile(r"(?:^|\|)\s*after\s*:\s*([\w ,]*?)\s*\.?\s*$", re.I)
 
 
+_COVERS = re.compile(r"\|\s*covers?\s*:\s*([a-z](?:\s*(?:,|and|&)?\s*[a-z])*)\s*\.?\s*(?=\||$)", re.I)
+_ASK = re.compile(r"^\s*(?:[-*]\s*)?\(?([a-z])[.):]\s+(.+?)\s*$", re.I)
+
+
+def _covers(line: str) -> tuple[str, list[str]]:
+    """A step's `| covers: a, b`, wherever it is on the line, and the line without it."""
+    m = _COVERS.search(line)
+    if not m:
+        return line, []
+    letters = re.findall(r"\b[a-z]\b", re.sub(r"\band\b", ",", m.group(1).lower()))
+    return (line[:m.start()].rstrip() + " " + line[m.end():].lstrip()).strip(), letters
+
+
+def _asks(text: str) -> list[dict]:
+    """The points under ASKS, before the first step."""
+    out: list[dict] = []
+    on = False
+    for line in text.splitlines():
+        if re.match(r"^\W*ASKS\b", line, re.I):
+            on = True
+        elif _STEP.match(line):
+            break
+        elif on and (m := _ASK.match(line)):
+            out.append({"id": m.group(1).lower(), "text": m.group(2)})
+    return out
+
+
 def _after(details: str, n: int) -> tuple[str, list[int] | None]:
     """A step's `| after: ...` ending: the earlier steps it needs ([] = none), or None when
     it doesn't say (it waits for the step before it)."""
@@ -337,6 +380,11 @@ def _steps(text: str, max_steps: int) -> list[dict]:
         m = _STEP.match(line)
         if not m:
             if out and line.strip() and not line.strip().upper().startswith("BRIEF:"):
+                line, covers = _covers(line)
+                if covers:
+                    out[-1]["covers"] = covers
+                    if not line.strip(" |"):
+                        continue
                 rest, after = _after(line.strip(), out[-1]["n"])
                 if after is not None and not rest:  # "| after: 1, 2" on a line of its own
                     out[-1]["after"] = after
@@ -346,7 +394,8 @@ def _steps(text: str, max_steps: int) -> list[dict]:
         # The after: ending first, from the whole line: a planner that writes "Title — what to
         # do | after: none" (one pipe, a dash for the first) would otherwise have it taken for
         # the details and lost, and steps it marked independent ran in turn (2026-12-15).
-        body, after = _after(m.group(2).strip(), len(out) + 1)
+        body, covers = _covers(m.group(2).strip())
+        body, after = _after(body, len(out) + 1)
         title, _, details = body.partition("|")
         if not details:
             for sep in (" — ", " -- ", ": "):
@@ -361,6 +410,8 @@ def _steps(text: str, max_steps: int) -> list[dict]:
             step = {"title": title, "details": details.strip(), "n": len(out) + 1}
             if after is not None:
                 step["after"] = after
+            if covers:
+                step["covers"] = covers
             out.append(step)
     for step in out:
         step.pop("n", None)
@@ -368,6 +419,8 @@ def _steps(text: str, max_steps: int) -> list[dict]:
     for extra in out[max_steps:]:
         last = out[max_steps - 1]
         last["details"] = f"{last['details']} Then: {extra['title']}. {extra['details']}".strip()
+        if covers := sorted({*last.get("covers", []), *extra.get("covers", [])}):
+            last["covers"] = covers
     return out[:max_steps]
 
 
@@ -376,14 +429,24 @@ _DONE_WHEN = re.compile(r"\b(?:done|finished|complete)\s*(?:when|if|once|means|l
 
 def review(text: str, max_steps: int | None = None) -> str:
     """What's wrong with the planner's plan, to send back with it, or "". Only what code can
-    tell for certain: steps that don't say when they're done, and too many of them."""
+    tell for certain: points of the request that no step covers, steps that don't say when
+    they're done, and too many of them."""
     max_steps = max_steps or settings.plan_max_steps
     text = _clean(text).strip()
     steps = _steps(text, 99)
+    if not steps:  # DIRECT: there's no plan to judge
+        return ""
     wrong = []
     if vague := [str(i) for i, s in enumerate(steps, 1) if not _DONE_WHEN.search(s["details"])]:
         wrong.append(f"- No \"Done when:\" in step{'' if len(vague) == 1 else 's'} {', '.join(vague)}. Say what one "
                      "check shows it's done. If it takes several, it's several steps.")
+    asks, covered = _asks(text), {c for s in steps for c in s.get("covers", [])}
+    if not asks:
+        wrong.append("- No ASKS list. List everything the user asked for, how it should look or read included, and end "
+                     "each step with the points it covers.")
+    elif missed := [a for a in asks if a["id"] not in covered]:
+        wrong.append("- No step covers " + "; ".join(f"{a['id']} ({_clip(a['text'], 120)})" for a in missed)
+                     + ". Add it to a step whose check would show it isn't met, or add a step for it.")
     if len(steps) > max_steps:
         wrong.append(f"- {len(steps)} steps, and at most {max_steps} fit. Put the most closely related ones together.")
     if not wrong:
@@ -416,7 +479,7 @@ def parse(text: str, max_steps: int | None = None) -> dict | None:
     steps = _steps(text, max_steps)
     if len(steps) < 2:
         return None
-    return {"brief": brief, "steps": steps}
+    return {"brief": brief, "steps": steps, "asks": _asks(text)}
 
 
 _PLAN_SAYS = re.compile(r"PLAN:\W*(.*)")
@@ -508,12 +571,29 @@ STEP_HEAD = "[Next actions: step "
 FINAL_MARK = "\n\n[You worked through this request as next actions. Results:\n"
 
 
+def uncovered(plan: dict) -> list[dict]:
+    """Points of the request that none of the plan's steps covers, as it stands: replanning
+    can lose one. Nothing when its steps don't say what they cover."""
+    steps = active(plan)
+    if not any(s.get("covers") for s in steps):
+        return []
+    has = {c for s in steps if s["status"] not in ("skipped", "stopped", "failed") for c in s.get("covers") or []}
+    return [a for a in plan.get("asks") or [] if a["id"] not in has]
+
+
+def _asked(plan: dict) -> str:
+    return "\n".join(f"{a['id']}. {a['text']}" for a in plan.get("asks") or [])
+
+
 def step_prompt(plan: dict, step: dict, request: str) -> str:
     wanted = set(needs(step))
     done = [s for s in plan["steps"] if s["status"] in FINISHED and s["n"] in wanted and s.get("details")]
     carried = "".join(f"\n\nWhat step {s['n']} left for the next steps:\n"
                       f"{_clip(s['details'], CLIP_FOUND if s.get('split') else CLIP_RESULT)}"
                       for s in done)
+    mine = [a["text"] for a in plan.get("asks") or [] if a["id"] in (step.get("covers") or [])]
+    meets = ("\n\n[What the user asked for that this step has to meet: " + "; ".join(mine)
+             + ". Judge your work by that too, not only by the check.]") if mine else ""
     again = ""
     if step.get("restarts"):
         again = ("\n\n[This step was started before and interrupted (a worker restart, a tool "
@@ -523,7 +603,7 @@ def step_prompt(plan: dict, step: dict, request: str) -> str:
             f"Request: {plan.get('brief') or _clip(request, 1500)}\n\n"
             f"The user's message:\n{_clip(request, 3000)}{messages_text(plan)}\n\n"
             f"Plan:\n{_plan_lines(plan, step['n'])}{carried}\n\n"
-            f"Your step now: {step['n']}. {step['title']}\n{step.get('details') or ''}".rstrip() + again)
+            f"Your step now: {step['n']}. {step['title']}\n{step.get('details') or ''}".rstrip() + meets + again)
 
 
 # Where a delegated task's pointer to its agent's earlier scratch pads starts (Runtime.
@@ -539,7 +619,9 @@ def recall_text(prompt: str) -> str:
     prompt = prompt.split(EARLIER_PADS_MARK, 1)[0]
     if prompt.startswith(STEP_HEAD):
         req = prompt.split("\nRequest: ", 1)[-1].split("\n\nThe user's message:", 1)[0]
-        task = prompt.rsplit("\nYour step now: ", 1)[-1].split("\n\n[This step was started", 1)[0]
+        task = prompt.rsplit("\nYour step now: ", 1)[-1]
+        for added in ("\n\n[What the user asked for", "\n\n[This step was started"):
+            task = task.split(added, 1)[0]
         return f"{req.strip()}\n{task.strip()}".strip() or prompt
     if FINAL_MARK in prompt:
         return prompt.split(FINAL_MARK, 1)[0].strip() or prompt
@@ -553,15 +635,23 @@ def _remaining(plan: dict) -> str:
     return "\n\nThe remaining steps in full:\n" + ("\n".join(rows) or "(none left)")
 
 
+def _keep_covered(plan: dict) -> str:
+    """For a replan: the points of the request, which the new steps still have to cover."""
+    if not plan.get("asks"):
+        return ""
+    return (f"\n\nWhat the user asked for:\n{_asked(plan)}\nThe plan still has to cover every point. End each new "
+            "step with the ones it covers: | covers: a, b")
+
+
 def revise_prompt(plan: dict, step: dict) -> str:
-    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
+    return (f"Request: {plan.get('brief')}{_keep_covered(plan)}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
             f"Step {step['n']} ({step['title']}) just finished: {step['status']}.\n"
             f"{_clip(step.get('summary') or '', 800)}\n{_clip(step.get('details') or '', 800)}").strip()
 
 
 def split_prompt(plan: dict, step: dict, *, did: str, found: str) -> str:
     """For SPLIT_RULES: the plan, the step, and what its run did and found out."""
-    return (f"Request: {plan.get('brief')}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
+    return (f"Request: {plan.get('brief')}{_keep_covered(plan)}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}\n\n"
             f"The step it's on: {step['n']}. {step['title']} | {step.get('details') or ''}\n\n"
             f"What it did on it:\n{did}\n\nWhat it wrote down about it:\n{_clip(found, CLIP_FOUND)}").strip()
 
@@ -583,7 +673,7 @@ def message_prompt(plan: dict, messages: list[dict], batch: list[dict], request:
     before = ("\n\nThe user had already added:\n" + "\n\n".join(_clip(m["text"], 1000) for m in earlier)
               if earlier else "")
     asked = f"\n\n{'The task as it was given' if plan.get('kind') == 'task' else 'The user' + chr(39) + 's original message'}:\n{_clip(request, 3000)}" if request else ""
-    return (f"Request: {plan.get('brief')}{asked}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}"
+    return (f"Request: {plan.get('brief')}{asked}{_keep_covered(plan)}\n\nPlan:\n{_plan_lines(plan)}{_remaining(plan)}"
             f"{ran}{before}\n\n"
             "The user's new message:\n" + "\n\n".join(_clip(m["text"], 3000) for m in messages))
 
@@ -658,6 +748,12 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
                 "came from one, " + ("put it in your sources with what it supports" if worker
                                      else "link it") + "; leave out the rest:\n"
                 + source_lines([{**x, "supports": ""} for x in more]))
+    if plan.get("asks"):
+        why += (f"\nWhat was asked for, point by point:\n{_asked(plan)}\nGo through it before you write. Say plainly "
+                "which points aren't met, and which nobody has checked in real use; don't call something checked "
+                "when a step's result doesn't say how.")
+        if missed := uncovered(plan):
+            why += " No finished step covers: " + "; ".join(a["text"] for a in missed) + "."
     to = ("Return your WorkResult to whoever delegated this" if worker
           else "Write your reply to the user")
     if files:
@@ -682,11 +778,12 @@ def new_plan(*, job, agent, draft: dict, depth: int) -> dict:
         "job_id": job.id, "thread_id": job.origin_thread_id, "agent_id": agent.id,
         "agent": agent.name, "parent_job_id": job.parent_job_id, "depth": depth,
         "kind": getattr(job.kind, "value", job.kind),
-        "brief": draft.get("brief") or "", "status": "working", "revisions": 0,
+        "brief": draft.get("brief") or "", "asks": draft.get("asks") or [], "status": "working", "revisions": 0,
         "stopped_because": "", "created_at": now, "updated_at": now,
         "steps": [{"n": i, "title": s["title"], "details": s.get("details", ""),
                    "status": "pending", "summary": "", "started_at": None, "finished_at": None,
-                   **({"after": s["after"]} if s.get("after") is not None else {})}
+                   **({"after": s["after"]} if s.get("after") is not None else {}),
+                   **({"covers": s["covers"]} if s.get("covers") else {})}
                   for i, s in enumerate(draft["steps"], 1)],
     }
 
@@ -809,6 +906,8 @@ def replace_remaining(plan: dict, steps: list[dict], *, asked: bool = False) -> 
         step = s.get("goes_on") or {
             "title": s["title"], "details": s.get("details", ""), "status": "pending", "summary": "",
             "started_at": None, "finished_at": None}
+        if s.get("covers"):
+            step["covers"] = s["covers"]
         step["n"] = base + i
         step.pop("after", None)  # a step that goes on: its old numbers mean nothing now
         after = s.get("after")
@@ -856,6 +955,8 @@ def split_step(plan: dict, step: dict, split: Split) -> None:
         own = [i - 1] if own is None and i > 1 else own or []
         new.append({"n": n + i, "title": p["title"], "details": p.get("details", ""), "status": "pending",
                     "summary": "", "started_at": None, "finished_at": None, "split_from": step["title"],
+                    # Between them they cover what it did, unless they say which does what.
+                    "covers": p.get("covers") or list(step.get("covers") or []),
                     "after": sorted({*base, *(n + x for x in own)})})
     at = next(i for i, s in enumerate(plan["steps"]) if s is step) + 1
     plan["steps"][at:at] = new
