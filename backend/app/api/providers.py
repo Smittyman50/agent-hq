@@ -266,6 +266,20 @@ async def grok_cancel(provider_id: str, request: Request, s: Session = Depends(g
     await grok.cancel_sign_in(request.app.state.broker.r, provider_id)
 
 
+@router.post("/{provider_id}/grok/check", response_model=ProviderOut)
+async def grok_check(provider_id: str, s: Session = Depends(get_session)):
+    """Ask xAI again whether the signed-in account has a plan (after subscribing, say)."""
+    p = _grok_provider(s, provider_id)
+    if not grok.status(p)["connected"]:
+        raise HTTPException(409, "sign in with xAI first")
+    try:
+        await grok.check_plan(provider_id)
+    except UserError as e:
+        raise HTTPException(422, str(e)) from e
+    s.expire_all()
+    return out(s.get(ModelProvider, provider_id))
+
+
 @router.post("/{provider_id}/grok/disconnect", response_model=ProviderOut)
 def grok_disconnect(provider_id: str, s: Session = Depends(get_session)):
     _grok_provider(s, provider_id)

@@ -19,6 +19,11 @@ with nothing extra to install:
 
 Inference goes through the OpenAI-compatible Chat Completions API, with Grok's model
 profile so PydanticAI's unified thinking setting becomes xAI's `reasoning_effort`.
+
+Any xAI account can sign in, but only one with a plan can run anything: xAI answers a
+free account's requests with a 429 whose limit is 0. Agent HQ checks once right after
+sign-in (and on Check again), keeps the answer on the provider so the Models page can say
+so, and turns that 429 in an agent turn into a message that names the cause.
 """
 
 from __future__ import annotations
@@ -27,7 +32,9 @@ import base64
 import json
 import logging
 import os
+import re
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -36,6 +43,7 @@ import httpx2
 import redis.asyncio as aioredis
 from pydantic import TypeAdapter
 from pydantic_ai.exceptions import UserError
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.grok import grok_model_profile
 from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer, OpenAIModelProfile
@@ -66,8 +74,17 @@ _NOT_ENTITLED = ("xAI refused this account (HTTP 403). OAuth access is tied to y
                  "check that the account you approved with has an active SuperGrok plan, or an "
                  "X Premium+ subscription on a linked X account. Some tiers are refused; use an "
                  "xAI API key with an OpenAI-compatible provider (https://api.x.ai/v1) instead.")
+_NO_PLAN = ("xAI accepted the sign-in, but this account has no Grok plan for agents to run on: "
+            "xAI gives it a request limit of 0. The Grok plan provider needs an active SuperGrok "
+            "subscription, or X Premium+ on a linked X account; a free xAI account isn't enough. "
+            "Sign in again with an account that has a plan, or use an xAI API key with prepaid "
+            "credits through an OpenAI-compatible provider (https://api.x.ai/v1) instead.")
 # Models /v1/models lists that agents can't chat with.
 _NOT_CHAT = ("imagine", "image", "video", "tts", "voice", "embed", "realtime", "stt")
+# How xAI answers a signed-in account with no plan behind it: a 429 whose limit is 0
+# ("Requests per Minute (actual/limit): 0/0"), not the 403 a refused sign-in gets.
+# Seen 2026-12-21 with a free xAI account, on every model it listed.
+_ZERO_LIMIT = re.compile(r"\(actual/limit\):\s*\d+\s*/\s*0\b")
 
 # Tests swap in an httpx2 transport that fakes xAI.
 _transport: Any = None
@@ -79,6 +96,24 @@ def client_id() -> str:
 
 class NotConnected(UserError):
     pass
+
+
+class NoPlan(UserError):
+    """The signed-in xAI account has no plan to run requests on."""
+
+
+def no_plan(e: BaseException | None) -> bool:
+    """Whether an error from api.x.ai (or one it caused) is xAI's "no plan" answer."""
+    seen: set[int] = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, NoPlan):
+            return True
+        if getattr(e, "status_code", None) == 429 and _ZERO_LIMIT.search(
+                f"{getattr(e, 'body', None) or ''} {e}"):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
 
 
 # --------------------------------------------------------------------------- credentials
@@ -135,6 +170,8 @@ def status(p: ModelProvider) -> dict:
         "connected": connected,
         "account": (claims.get("email") or claims.get("name")) if connected else None,
         "connected_at": o.get("connected_at") if connected else None,
+        # "ok", "none" (signed in, but no plan behind the account), or None: not known yet
+        "plan": o.get("plan") if connected else None,
     }
 
 
@@ -167,7 +204,23 @@ def _store(provider_id: str, creds: GrokCredentials, *, new_sign_in: bool = Fals
         o["updated_at"] = now
         if new_sign_in or not o.get("connected_at"):
             o["connected_at"] = now
+        if new_sign_in:  # maybe another account: its plan isn't known yet
+            o.pop("plan", None)
+            o.pop("plan_checked_at", None)
         p.oauth = o  # reassign so the JSON column is marked dirty
+        s.add(p)
+        s.commit()
+
+
+def _set_plan(provider_id: str, plan: str) -> None:
+    with db.session() as s:
+        p = s.get(ModelProvider, provider_id)
+        if p is None or not p.oauth:
+            return
+        o = dict(p.oauth)
+        o["plan"] = plan
+        o["plan_checked_at"] = datetime.now(timezone.utc).isoformat()
+        p.oauth = o
         s.add(p)
         s.commit()
 
@@ -267,10 +320,88 @@ def make_provider(p: ModelProvider) -> GrokPlanProvider:
     return GrokPlanProvider(p.id, http_client=_http_client())
 
 
+class GrokPlanModel(WrapperModel):
+    """The plan's chat model. Turns xAI's "no plan" 429 into a message that names the cause
+    (and records it on the provider for the Models page), and clears that record once a
+    request goes through, as after subscribing."""
+
+    def __init__(self, wrapped: Any, provider_id: str, *, known_no_plan: bool = False) -> None:
+        super().__init__(wrapped)
+        self.provider_id = provider_id
+        self.known_no_plan = known_no_plan
+
+    def _failed(self, e: Exception) -> None:
+        if no_plan(e) and not isinstance(e, NoPlan):
+            self.known_no_plan = True
+            _set_plan(self.provider_id, "none")
+            raise NoPlan(_NO_PLAN) from e
+
+    def _worked(self) -> None:
+        if self.known_no_plan:
+            self.known_no_plan = False
+            _set_plan(self.provider_id, "ok")
+
+    async def request(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            response = await self.wrapped.request(*args, **kwargs)
+        except Exception as e:
+            self._failed(e)
+            raise
+        self._worked()
+        return response
+
+    @asynccontextmanager
+    async def request_stream(self, *args: Any, **kwargs: Any):
+        try:
+            async with self.wrapped.request_stream(*args, **kwargs) as stream:
+                self._worked()
+                yield stream
+        except Exception as e:
+            self._failed(e)
+            raise
+
+
 def build_model(p: ModelProvider, model_name: str):
     from pydantic_ai.models.openai import OpenAIChatModel
 
-    return OpenAIChatModel(model_name, provider=make_provider(p))
+    return GrokPlanModel(OpenAIChatModel(model_name, provider=make_provider(p)), p.id,
+                         known_no_plan=(p.oauth or {}).get("plan") == "none")
+
+
+def _probe_model(ids: list[str]) -> str | None:
+    """The model to check the plan with: a fast, non-reasoning one when there is one."""
+    chat = sorted(i for i in ids if i and not any(w in i.lower() for w in _NOT_CHAT))
+    for want in ("non-reasoning", "fast", "mini"):
+        for m in chat:
+            if want in m.lower():
+                return m
+    return chat[-1] if chat else None
+
+
+async def check_plan(provider_id: str) -> str | None:
+    """Ask xAI whether the signed-in account has a plan behind it, and keep the answer:
+    "ok", "none", or None when xAI's answer says neither (unreachable, an odd reply). It
+    costs one short chat request, counted against the plan like any other."""
+    provider = make_provider(_load(provider_id))
+    plan: str | None = None
+    try:
+        body = await provider.client.get("/models", cast_to=object)
+        items = (body.get("data") or body.get("models") or []) if isinstance(body, dict) else []
+        model = _probe_model([m.get("id") for m in items if isinstance(m, dict)])
+        if model:
+            await provider.client.chat.completions.create(
+                model=model, messages=[{"role": "user", "content": "Reply with just OK."}])
+            plan = "ok"
+    except Exception as e:
+        if no_plan(e) or getattr(e, "status_code", None) == 403:
+            plan = "none"
+        else:
+            log.warning("couldn't check the Grok plan behind provider %s: %s", provider_id, e)
+    finally:
+        await provider.client.close()
+    if plan:
+        _set_plan(provider_id, plan)
+    return plan
 
 
 async def list_models(p: ModelProvider) -> list[dict]:
@@ -346,6 +477,7 @@ async def poll_sign_in(r: aioredis.Redis, provider_id: str) -> dict:
             raise UserError("xAI signed you in but gave no refresh token, so the sign-in "
                             "couldn't outlive the first access token. Try again.")
         _store(provider_id, creds, new_sign_in=True)
+        await check_plan(provider_id)  # never fails the sign-in: the answer goes on the provider
         return {"state": "done"}
     try:
         err = resp.json().get("error") or ""

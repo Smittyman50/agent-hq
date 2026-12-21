@@ -40,6 +40,7 @@ class FakeXai:
         self.access_ttl = 21600
         self.chats: list[dict] = []
         self.entitled = True
+        self.plan = True  # False: signed in fine, but every request gets xAI's 0/0 limit
 
     def approve(self, user_code: str = "") -> None:
         for k, v in self.devices.items():
@@ -105,6 +106,12 @@ class FakeXai:
         if url == "https://api.x.ai/v1/chat/completions":
             body = json.loads(request.content)
             self.chats.append(body)
+            if not self.plan:
+                return httpx2.Response(429, json={
+                    "code": "Some resource has been exhausted",
+                    "error": f"Too many requests for team t-1 and model {body['model']}. Your team's "
+                             "rate limit is \u2014 Requests per Minute (actual/limit): 0/0. Your rate "
+                             "limit tier is determined based on your historical API spend."})
             msg = {"role": "assistant", "content": "Hello from your Grok plan."}
             usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
             if body.get("stream"):
@@ -152,7 +159,7 @@ async def test_device_sign_in_from_the_ui(hq, xai_fake):
     p = (await hq.http.post("/api/providers", json={
         "name": "SuperGrok", "kind": "grok", "base_url": "http://ignored", "api_key": "x"})).json()
     assert p["base_url"] is None and p["has_api_key"] is False
-    assert p["grok"] == {"connected": False, "account": None, "connected_at": None}
+    assert p["grok"] == {"connected": False, "account": None, "connected_at": None, "plan": None}
 
     start = (await hq.http.post(f"/api/providers/{p['id']}/grok/start")).json()
     assert start["user_code"] == "ABCD-1234" and start["interval"] == 5
@@ -168,6 +175,7 @@ async def test_device_sign_in_from_the_ui(hq, xai_fake):
     xai_fake.approve()
     done = await _poll_until_done(hq, p["id"])
     assert done["grok"]["connected"] and done["grok"]["account"] == "mike@example.com"
+    assert done["grok"]["plan"] == "ok"  # checked right after sign-in
     assert "oauth" not in json.dumps(done) and xai_fake.refresh_token not in json.dumps(done)
     # Finished: the pending sign-in is gone.
     assert (await hq.http.post(f"/api/providers/{p['id']}/grok/poll")).status_code == 422
@@ -217,6 +225,48 @@ async def test_models_and_an_agent_turn_on_the_plan(hq, xai_fake):
     assert await hq.wait_agent_replies(t["id"], 1) == ["Hello from your Grok plan."]
     body = next(c for c in xai_fake.chats if "You lead the team." in json.dumps(c))
     assert body["model"] == "grok-4.3" and body["reasoning_effort"] == "high"
+
+
+async def test_an_account_with_no_plan_says_so(hq, xai_fake):
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.models import ModelRequestParameters
+
+    xai_fake.plan = False
+    p = await _signed_in(hq, xai_fake)
+    assert p["grok"]["connected"] and p["grok"]["plan"] == "none"
+    assert xai_fake.chats[-1]["model"] == "grok-4.6"  # no fast model listed: the newest
+
+    # An agent request names the cause instead of passing on xAI's rate-limit text.
+    with db.session() as s:
+        row = s.get(ModelProvider, p["id"])
+    model = grok.build_model(row, "grok-4.3")
+    with pytest.raises(grok.NoPlan, match="no Grok plan"):
+        await model.request([ModelRequest(parts=[UserPromptPart("hi")])], None, ModelRequestParameters())
+    assert grok.no_plan(grok.NoPlan("x"))
+
+    # Subscribed since: Check again clears it, and so does a request that goes through.
+    xai_fake.plan = True
+    r = (await hq.http.post(f"/api/providers/{p['id']}/grok/check")).json()
+    assert r["grok"]["plan"] == "ok"
+    grok._set_plan(p["id"], "none")
+    with db.session() as s:
+        row = s.get(ModelProvider, p["id"])
+    await grok.build_model(row, "grok-4.3").request(
+        [ModelRequest(parts=[UserPromptPart("hi")])], None, ModelRequestParameters())
+    with db.session() as s:
+        assert s.get(ModelProvider, p["id"]).oauth["plan"] == "ok"
+
+    # A new sign-in forgets the old answer before checking again.
+    xai_fake.plan = False
+    await hq.http.post(f"/api/providers/{p['id']}/grok/start")
+    xai_fake.approve()
+    assert (await _poll_until_done(hq, p["id"]))["grok"]["plan"] == "none"
+
+
+def test_probe_model_prefers_a_fast_one():
+    assert grok._probe_model(["grok-4.3", "grok-4.20-0309-non-reasoning", "grok-imagine-image"]) \
+        == "grok-4.20-0309-non-reasoning"
+    assert grok._probe_model(["grok-imagine-image"]) is None
 
 
 async def test_thinking_maps_to_what_each_grok_model_accepts():

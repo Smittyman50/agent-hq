@@ -143,6 +143,7 @@ button.danger-link { color: var(--bad); }
 .signin .code { font-family: ui-monospace, monospace; font-size: 1.1em; letter-spacing: .08em; color: var(--text); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
 .dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
 
 /* ---------------------------------------------------------------- app shell */
 .sidebar { width: 264px; flex: none; display: flex; flex-direction: column; background: #0f1216; border-right: 1px solid var(--line); min-height: 0; transition: width .15s ease; }

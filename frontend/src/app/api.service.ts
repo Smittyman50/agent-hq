@@ -513,7 +513,10 @@ export interface ChatGPTStatus {
   connected: boolean; account: string | null; plan_usage: boolean; connected_at: string | null;
 }
 
-export interface GrokStatus { connected: boolean; account: string | null; connected_at: string | null; }
+export interface GrokStatus {
+  connected: boolean; account: string | null; connected_at: string | null;
+  plan: 'ok' | 'none' | null;  // 'none': signed in, but the account has no Grok plan
+}
 
 export interface GrokSignIn {
   user_code: string; verification_uri: string; verification_uri_complete: string;
@@ -934,6 +937,7 @@ export class Api {
     return this.http.post<{ state: 'pending' | 'done'; interval?: number; provider?: ProviderInfo }>(
       `/api/providers/${id}/grok/poll`, {});
   }
+  grokCheck(id: string) { return this.http.post<ProviderInfo>(`/api/providers/${id}/grok/check`, {}); }
   grokCancel(id: string) { return this.http.post(`/api/providers/${id}/grok/cancel`, {}); }
   grokDisconnect(id: string) { return this.http.post<ProviderInfo>(`/api/providers/${id}/grok/disconnect`, {}); }
 

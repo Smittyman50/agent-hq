@@ -139,8 +139,21 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
         @if (d.id && current()?.kind === 'grok') {
           <div class="signin">
             @if (current()?.grok?.connected) {
-              <p><span class="dot ok"></span> Signed in as <b>{{ current()?.grok?.account || 'your xAI account' }}</b></p>
+              @if (current()?.grok?.plan === 'none') {
+                <p><span class="dot warn"></span> Signed in as <b>{{ current()?.grok?.account || 'your xAI account' }}</b>,
+                  but this account has no Grok plan</p>
+                <p class="hint">xAI gives it a request limit of 0, so agents on this provider can't run. The Grok plan
+                  provider needs an active SuperGrok subscription, or X Premium+ on a linked X account. Sign in again
+                  with an account that has one, or use an xAI API key with prepaid credits through an
+                  OpenAI-compatible provider. Subscribed since? Choose Check again.</p>
+              } @else {
+                <p><span class="dot ok"></span> Signed in as <b>{{ current()?.grok?.account || 'your xAI account' }}</b></p>
+              }
               <div class="actions">
+                @if (current()?.grok?.plan === 'none') {
+                  <button type="button" class="ghost" [disabled]="checkingGrok()" (click)="checkGrokPlan()">
+                    {{ checkingGrok() ? 'Checking…' : 'Check again' }}</button>
+                }
                 <button type="button" class="ghost" (click)="startGrokSignIn()">Sign in again</button>
                 <button type="button" class="ghost" (click)="disconnectGrok()">Disconnect</button>
               </div>
@@ -194,6 +207,7 @@ export class ModelsPage implements OnInit, OnDestroy {
   signinUrl = signal('');
   callback = '';
   grokSignIn = signal<GrokSignIn | null>(null);
+  checkingGrok = signal(false);
   modelLimits: { model: string; n: number }[] = [];
   modelWindows: { model: string; n: number }[] = [];
   private grokTimer: ReturnType<typeof setTimeout> | null = null;
@@ -312,6 +326,16 @@ export class ModelsPage implements OnInit, OnDestroy {
     const id = this.current()?.id;
     this.stopGrokPolling(); this.grokSignIn.set(null);
     if (id) this.api.grokCancel(id).subscribe();
+  }
+
+  checkGrokPlan() {
+    const id = this.current()?.id;
+    if (!id) return;
+    this.error.set(''); this.checkingGrok.set(true);
+    this.api.grokCheck(id).subscribe({
+      next: x => { this.checkingGrok.set(false); this.load(); this.edit(x); },
+      error: e => { this.checkingGrok.set(false); this.error.set(e.error?.detail ?? 'Could not check the plan'); },
+    });
   }
 
   disconnectGrok() {
