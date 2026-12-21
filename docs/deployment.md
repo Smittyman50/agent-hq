@@ -26,14 +26,19 @@ Valkey settings that matter (already set in the infra compose file):
 
 ### Settings in the UI and in `.env`
 
-**Settings → System** holds what you may want to adjust while Agent HQ runs, on tabs: **General** (time zone, this site's address, avatars, records, tool catalog), **Conversations** (long conversations, huddles), **Agents** (how long they wait for you, keeping on track, next actions), **Files** (sizes, scanned PDFs), **Desktops** (recreating after an update, sharing) and **Webhooks and MQTT**. **Find a setting** searches all of them. How long you stay signed in is on **Settings → Security**. A change is saved in the database and reaches every worker within seconds, with no restart. If the same setting is in `.env`, that's the value it starts from and goes back to when you press **Reset**.
+**Settings → System** holds what you may want to adjust while Agent HQ runs, on tabs: **General** (time zone, this site's address, avatars, records, the Telegram and Discord API addresses), **Conversations** (long conversations, huddles), **Agents** (how long they wait for you, keeping on track, next actions), **Files** (sizes, scanned PDFs), **Desktops** (recreating after an update, sharing), **Tools** (the tool catalog, and the web reader's and MQTT publisher's settings) and **Webhooks and MQTT** (Agent HQ's own MQTT broker and notifications topic, webhook limits). **Find a setting** searches all of them. How long you stay signed in is on **Settings → Security**. A change is saved in the database and reaches every worker within seconds, with no restart. If the same setting is in `.env`, that's the value it starts from and goes back to when you press **Reset**.
+
+A broker address with a password in it shows the password as dots, and is kept encrypted with `AHQ_SECRET_KEY`. Leave the dots in place to keep the password when you change the rest of the address. Changing Agent HQ's own broker reconnects within a few seconds, and emptying it turns MQTT off.
+
+The settings on the **Tools** tab belong to the bundled tool servers, which run in containers of their own. Agent HQ sends them what you save, within a few seconds, and again whenever one restarts (see [Tool server settings](tools.md#tool-server-settings)). Each group says which registered server is using its settings.
 
 `.env` is still needed for what Agent HQ has to know before it can read its database, or what belongs to the containers:
-- the addresses and passwords of the database, Valkey and MQTT, and `AHQ_SECRET_KEY`
+- the addresses and passwords of the database and Valkey, and `AHQ_SECRET_KEY`
 - the site's name, certificates and ports
 - worker names, pools and slots, container images and networks
 - switches for one process (`AHQ_SCHEDULER`, `AHQ_GOALS`, `AHQ_CHANNELS`) and its internal timers
 - tracing, and the safeguards on what is recorded (`AHQ_TRACE_REDACT`, `AHQ_AUDIT_TOOL_CALLS`)
+- the tool servers' own tokens, if you fix them yourself, and the MQTT publisher's CA file (a path inside its container)
 
 ### Upgrading
 

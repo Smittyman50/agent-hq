@@ -732,7 +732,7 @@ export interface ModelChoice { provider_id: string | null; model: string; }
 export type SettingValue = number | string | boolean | string[] | ModelChoice;
 /** One setting of Settings → System (backend/app/live_settings.py). */
 export interface SettingItem {
-  key: string; label: string; help: string; kind: 'int' | 'float' | 'bool' | 'text' | 'choice' | 'several' | 'model';
+  key: string; label: string; help: string; kind: 'int' | 'float' | 'bool' | 'text' | 'secret' | 'choice' | 'several' | 'model';
   unit: string; min: number; max: number; choices: { value: string; label: string }[]; none: string;
   value: SettingValue; default: SettingValue; changed: boolean;
 }

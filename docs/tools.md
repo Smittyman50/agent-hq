@@ -40,6 +40,14 @@ then leaves it alone, and you add the same `Authorization: Bearer <token>` heade
 `TOKEN_FROM_AGENT_HQ` and without a token checks nothing, logs a warning, and is reported by the
 [sentry](sentry.md) (rule R1).
 
+### Tool server settings
+
+The web reader's and MQTT publisher's settings are on **Settings → System → Tools**: the SearXNG address, internal sites agents may read, text per read, and the publisher's broker, topics and limits. They start from the same variables in `.env` (`SEARXNG_URL`, `MQTT_PUBLISH_ALLOW` and so on), which `docker-compose.yml` passes to the containers.
+
+When you save one, Agent HQ sends it to the server at `POST /agent-hq/config`, with the server's token, and the server uses it from then on, without a restart. Only what you've saved is sent, so **Reset** gives the server back its own value from `.env`. Agent HQ checks each registered server with the same look that looks after tokens, and sends the settings again when the server doesn't have them, for example after its container was recreated. Each group on the Tools tab says which server has its settings, or what went wrong.
+
+A server only takes settings when it has a bearer token, from Agent HQ or your own. One running without a token refuses them, because anything that could reach it could otherwise widen its allow-list. A server you haven't registered under **Settings → Tool servers** keeps what `.env` gives it.
+
 ### The MCP server catalog
 
 Instead of writing a tool server yourself, look for one someone has already published. **Settings → Tool servers → Catalog** searches the [official MCP Registry](https://registry.modelcontextprotocol.io), the open, community-run list of MCP servers. Each entry shows its publisher (a GitHub account, or a domain they proved they own), version, repository and how it runs.
@@ -49,7 +57,7 @@ Instead of writing a tool server yourself, look for one someone has already publ
 
 **Nothing is trusted by default.** A listing is the publisher's own description, not a review. A server added from the catalog starts with every tool set to **Ask me** and isn't given to any agent, so it does nothing until you've looked at it: save it, click **Test connection** to see its tools, relax the approvals for the ones you trust, then tick it on the agents that need it. Check the repository first, and remember that whatever the server is sent (your agents' tool arguments) goes to whoever hosts it. The Tools list shows which servers came from the catalog, and the catalog shows which entries you've already added.
 
-The search runs on the API host, which needs to reach the registry. **Registry** on **Settings → System → General** points it at another registry that speaks the same API (a sub-registry, or one you host yourself); set it empty to turn the catalog off.
+The search runs on the API host, which needs to reach the registry. **Registry** on **Settings → System → Tools** points it at another registry that speaks the same API (a sub-registry, or one you host yourself); set it empty to turn the catalog off.
 
 ### Package servers
 
@@ -80,14 +88,14 @@ The `web-reader` service (in `docker-compose.yml`, code in `webreader/`) gives a
 |---|---|
 | `read_feed(url, limit)` | The newest items of an RSS or Atom feed: title, link, date, short summary. A site's address works too if its page links to a feed. |
 | `fetch_page(url, offset)` | A page's readable content as Markdown (the article or documentation, without menus, ads or scripts). Long pages come back in parts: call again with `next_offset`. `published` is the page's publication date, when its data gives one. |
-| `search_web(query, limit, time_range, categories)` | Results from **your own SearXNG**: titles, links, snippets. Only offered when `SEARXNG_URL` is set. |
+| `search_web(query, limit, time_range, categories)` | Results from **your own SearXNG**: titles, links, snippets. Only offered while a SearXNG address is set (**Settings → System → Tools → Search**). |
 
 Register it under **Settings → Tool servers**: HTTP, `http://web-reader:8800/mcp`, untick **Prefix tool names**, leave **Controls an agent desktop** unticked. Then tick it on your researcher (or tick **All agents**). A good split is for the researcher to use feeds, pages and search first, and delegate to the desktop agent only for pages that need a login, JavaScript, or actually looking at them (charts, dashboards).
 
 **Behaviour:**
-- `fetch_page` honours `robots.txt` (`WEBREADER_RESPECT_ROBOTS=false` to turn that off) and returns at most `WEBREADER_MAX_CHARS` (12,000) characters per call.
+- `fetch_page` honours `robots.txt` (`WEBREADER_RESPECT_ROBOTS=false` to turn that off) and returns at most 12,000 characters per call (**Text per read** on Settings → System → Tools).
 - Downloads are capped at 5 MB, and redirects are followed hop by hop.
-- **LAN addresses are refused by default.** Agents read untrusted web content, and a page could try to talk one into probing your network. To let agents read specific internal sites, list them in `WEBREADER_ALLOW_HOSTS` (for example `wiki.home.arpa`).
+- **LAN addresses are refused by default.** Agents read untrusted web content, and a page could try to talk one into probing your network. To let agents read specific internal sites, list them under **Internal sites agents may read** on Settings → System → Tools (for example `wiki.example.com`).
 
 **Search with SearXNG.** `deploy/searxng/` runs a private SearXNG on any host:
 
@@ -98,7 +106,7 @@ docker compose up -d
 curl 'http://localhost:8888/search?q=proxmox&format=json'   # JSON back = ready (403 = JSON not enabled)
 ```
 
-Its `config/settings.yml` turns on JSON output, which the web reader needs, and turns off the bot limiter, which would otherwise throttle your own agents on a private instance. Then set `SEARXNG_URL=http://<that-host>:8888` in Agent HQ's `.env` and run `docker compose up -d web-reader`. Agents see `search_web` the next time they start a job.
+Its `config/settings.yml` turns on JSON output, which the web reader needs, and turns off the bot limiter, which would otherwise throttle your own agents on a private instance. Then set **Search** on **Settings → System → Tools** to `http://<that-host>:8888`. Agents see `search_web` the next time they start a job.
 
 ### MQTT publisher: agents publish back to the lab
 
@@ -112,13 +120,13 @@ The `mqtt-publisher` service (in `docker-compose.yml`, code in `mqttpublisher/`)
 
 **Setup:**
 1. On your broker, create a user for the publisher with **write access only to the topics you'll allow**. The broker then enforces the same limits as the publisher.
-2. In `.env`, set `MQTT_PUBLISH_URL=mqtt://agent-hq-pub:<password>@<broker>:1883` (`mqtts://` for TLS; for a step-ca certificate, mount your root certificate and set `MQTT_PUBLISH_CA_FILE`). Set `MQTT_PUBLISH_ALLOW` to the topic filters `publish` may use, for example `agent-hq/agents/#,homelab/cmd/#`.
-3. Run `docker compose up -d mqtt-publisher`.
-4. Under **Settings → Tool servers**, register HTTP `http://mqtt-publisher:8810/mcp`, untick **Prefix tool names**, and leave **Controls an agent desktop** unticked. Then tick it on the agents that should publish, or tick **All agents** on it.
+2. Run `docker compose up -d mqtt-publisher`.
+3. Under **Settings → Tool servers**, register HTTP `http://mqtt-publisher:8810/mcp`, untick **Prefix tool names**, and leave **Controls an agent desktop** unticked. Then tick it on the agents that should publish, or tick **All agents** on it.
+4. On **Settings → System → Tools → MQTT publisher**, set **Broker** to `mqtt://agent-hq-pub:<password>@<broker>:1883` (`mqtts://` for TLS), and **Topics agents may publish to** to the topic filters `publish` may use, for example `agent-hq/agents/#,homelab/cmd/#`. For mqtts:// with a certificate from your own CA, mount its root certificate into the container and set `MQTT_PUBLISH_CA_FILE` in `.env`.
 
 **Safeguards:**
-- Topics with wildcards, broker system topics (`$SYS/…`) and anything matching `MQTT_PUBLISH_DENY` (default `agent-hq/notifications/#`, so agents can't fake your notifications) are refused.
-- Payloads are capped at `MQTT_PUBLISH_MAX_BYTES` (16 KB), and the server sends at most `MQTT_PUBLISH_RATE_PER_MINUTE` (30) messages a minute across all agents.
+- Topics with wildcards, broker system topics (`$SYS/…`) and anything matching **Never publish to** (default `agent-hq/notifications/#`, so agents can't fake your notifications) are refused.
+- Payloads are capped at 16 KB (**Largest message**), and the server sends at most 30 messages a minute across all agents (**Messages per minute**).
 - `publish` asks for your approval by default, with the usual card in the conversation and the Requests inbox. Once you trust an agent with a topic, set the tool to **Allow** under **Settings → Tool servers → (server) → Approvals**, or approve with "don't ask again" (an hour, for that agent in that conversation).
 - **Watch for loops.** If an Events subscription matches a topic agents publish to, every publish wakes an agent again (the cooldown limits the damage). Keep publish topics outside your subscription filters.
 - The agent passes its own name to `publish_status`; the server can't verify it, so status topics are informational and should not be used for access decisions.

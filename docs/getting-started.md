@@ -13,14 +13,14 @@ docker compose up -d
 ```
 
 MQTT is up to you:
-- **Use your home lab's broker:** give Agent HQ its own user with read access to the topics you'll subscribe to, and set `AHQ_MQTT_URL` to that broker. Nothing else to run.
+- **Use your home lab's broker:** give Agent HQ its own user with read access to the topics you'll subscribe to, and set **Broker** on **Settings → System → Webhooks and MQTT** to it (or `AHQ_MQTT_URL` in `.env`). Nothing else to run.
 - **Run the bundled Mosquitto** (handy for dev and testing): it's behind the `mqtt` compose profile.
 
   ```bash
   docker compose --profile mqtt run --rm mosquitto mosquitto_passwd -c /mosquitto/config/passwd agent-hq
   docker compose --profile mqtt up -d       # or set COMPOSE_PROFILES=mqtt in .env
   ```
-- **No MQTT at all:** leave `AHQ_MQTT_URL` empty. Everything except event-triggered agents still works.
+- **No MQTT at all:** leave the broker empty. Everything except event-triggered agents still works.
 
 Backend (one shell for the API, one for a worker):
 

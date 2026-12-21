@@ -193,6 +193,20 @@ class Settings:
     # The sentry (docs/sentry.md), run from Reports -> Sentry: its image (empty = the image hq
     # runs on) and how often hq checks that it's running (seconds).
     sentry_image: str = field(default_factory=lambda: _env("SENTRY_IMAGE", ""))
+    # The bundled tool servers' own settings (docker-compose.yml passes these to their containers,
+    # without the AHQ_ prefix). Changed on Settings -> System -> Tools, Agent HQ sends them to the
+    # servers (app/tool_tokens.py); here they're what those start from.
+    searxng_url: str = field(default_factory=lambda: os.environ.get("SEARXNG_URL", "").strip().rstrip("/"))
+    webreader_allow_hosts: str = field(default_factory=lambda: os.environ.get("WEBREADER_ALLOW_HOSTS", "").strip())
+    webreader_max_chars: int = field(default_factory=lambda: int(os.environ.get("WEBREADER_MAX_CHARS", "") or 12000))
+    mqtt_publish_url: str = field(default_factory=lambda: os.environ.get("MQTT_PUBLISH_URL", "").strip())
+    mqtt_publish_allow: str = field(default_factory=lambda: os.environ.get("MQTT_PUBLISH_ALLOW", "") or "agent-hq/agents/#")
+    mqtt_publish_deny: str = field(default_factory=lambda: os.environ.get("MQTT_PUBLISH_DENY", "") or "agent-hq/notifications/#")
+    mqtt_publish_status_prefix: str = field(
+        default_factory=lambda: (os.environ.get("MQTT_PUBLISH_STATUS_PREFIX", "") or "agent-hq/agents").strip().strip("/"))
+    mqtt_publish_max_bytes: int = field(default_factory=lambda: int(os.environ.get("MQTT_PUBLISH_MAX_BYTES", "") or 16384))
+    mqtt_publish_rate_per_minute: int = field(
+        default_factory=lambda: int(os.environ.get("MQTT_PUBLISH_RATE_PER_MINUTE", "") or 30))
     # How often hq checks that the bundled tool servers have their bearer tokens (app/tool_tokens.py).
     tool_token_interval: float = field(default_factory=lambda: float(_env("TOOL_TOKEN_INTERVAL", "30")))
     sentry_check_interval: float = field(default_factory=lambda: float(_env("SENTRY_CHECK_INTERVAL", "60")))

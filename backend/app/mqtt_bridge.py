@@ -215,33 +215,69 @@ def client_args(url: str) -> dict:
 
 
 class MqttBridge:
-    def __init__(self, rt: Runtime, url: str, refresh_seconds: float = 15) -> None:
+    """Agent HQ's own MQTT connection: Events subscriptions in. It follows the broker address
+    on Settings -> System (settings.mqtt_url): connects when one is set, reconnects when it
+    changes, and drops the connection when it's emptied. Given a `url`, it keeps to that one."""
+
+    def __init__(self, rt: Runtime, url: str | None = None, refresh_seconds: float = 15,
+                 check_seconds: float = 2) -> None:
         self.rt = rt
-        self.url = url
+        self.fixed = url
         self.refresh_seconds = refresh_seconds
+        self.check_seconds = check_seconds
         self.connected = asyncio.Event()
+
+    @property
+    def url(self) -> str:
+        return self.fixed if self.fixed is not None else settings.mqtt_url
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url)
+
+    async def _changed(self, url: str) -> None:
+        """Returns once the address in effect is no longer `url`."""
+        while self.url == url:
+            await asyncio.sleep(self.check_seconds)
 
     async def run(self) -> None:
         while True:
+            url = self.url
+            if not url:
+                self.connected.clear()
+                await self._changed(url)
+                continue
             try:
-                async with aiomqtt.Client(**client_args(self.url)) as client:
-                    log.info("MQTT connected to %s", urlparse(self.url).hostname)
+                async with aiomqtt.Client(**client_args(url)) as client:
+                    log.info("MQTT connected to %s", urlparse(url).hostname)
                     current: set[str] = set()
-                    syncer = asyncio.create_task(self._sync_filters(client, current))
+                    tasks = [asyncio.create_task(self._sync_filters(client, current)),
+                             asyncio.create_task(self._read(client)), asyncio.create_task(self._changed(url))]
                     try:
-                        async for msg in client.messages:
-                            try:
-                                await handle_message(self.rt, str(msg.topic), bytes(msg.payload or b""))
-                            except Exception:
-                                log.exception("failed to handle MQTT message on %s", msg.topic)
+                        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                        for t in done:
+                            t.result()  # a lost connection raises here, and is retried below
+                        log.info("MQTT broker address changed; reconnecting")
                     finally:
-                        syncer.cancel()
+                        for t in tasks:
+                            t.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
                         self.connected.clear()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 log.warning("MQTT connection problem (%s); reconnecting in 5s", e)
-                await asyncio.sleep(5)
+                try:
+                    await asyncio.wait_for(self._changed(url), 5)  # sooner if the address changes
+                except asyncio.TimeoutError:
+                    pass
+
+    async def _read(self, client: aiomqtt.Client) -> None:
+        async for msg in client.messages:
+            try:
+                await handle_message(self.rt, str(msg.topic), bytes(msg.payload or b""))
+            except Exception:
+                log.exception("failed to handle MQTT message on %s", msg.topic)
 
     async def _sync_filters(self, client: aiomqtt.Client, current: set[str]) -> None:
         """Keep broker subscriptions in step with the Subscription table."""

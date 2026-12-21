@@ -79,7 +79,8 @@ services:
       TOKEN_FROM_AGENT_HQ: "1"
       WEBREADER_TOKEN: ${WEBREADER_TOKEN:-}
       SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
-      SEARXNG_URL: ${SEARXNG_URL:-}                     # e.g. http://searxng.home.arpa:8888
+      # Starting values: Settings -> System -> Tools changes these without a restart.
+      SEARXNG_URL: ${SEARXNG_URL:-}                     # e.g. http://searxng.example.com:8888
       WEBREADER_ALLOW_HOSTS: ${WEBREADER_ALLOW_HOSTS:-}   # internal hosts agents may read
       WEBREADER_MAX_CHARS: ${WEBREADER_MAX_CHARS:-12000}
 
@@ -95,6 +96,7 @@ services:
       TOKEN_FROM_AGENT_HQ: "1"                                      # like web-reader above
       MQTT_PUBLISH_TOKEN: ${MQTT_PUBLISH_TOKEN:-}
       SENTRY_REPORT_DIR: /var/log/agent-hq-sentry
+      # Starting values: Settings -> System -> Tools changes these without a restart.
       MQTT_PUBLISH_URL: ${MQTT_PUBLISH_URL:-}                       # its own broker user, with write access
       MQTT_PUBLISH_ALLOW: ${MQTT_PUBLISH_ALLOW:-agent-hq/agents/#}  # topics `publish` may use
       MQTT_PUBLISH_DENY: ${MQTT_PUBLISH_DENY:-agent-hq/notifications/#}

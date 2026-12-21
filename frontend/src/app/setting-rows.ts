@@ -51,6 +51,11 @@ export type SettingEdits = Record<string, SettingValue | null>;
                 @case ('text') {
                   <input type="text" [id]="id(i)" [attr.aria-describedby]="id(i) + '-tip'" [ngModel]="now(i)" (ngModelChange)="set(i, $event)" spellcheck="false">
                 }
+                @case ('secret') {
+                  <!-- An address with its password masked: leave the dots to keep the password, or type a new one. -->
+                  <input type="text" [id]="id(i)" [attr.aria-describedby]="id(i) + '-tip'" [ngModel]="now(i)" (ngModelChange)="set(i, $event)"
+                    spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true">
+                }
                 @default {
                   <span class="set-number"><input type="number" [id]="id(i)" [attr.aria-describedby]="id(i) + '-tip'" [min]="i.min" [max]="i.max" step="any"
                     [ngModel]="now(i)" (ngModelChange)="set(i, $event)"> {{ i.unit }}</span>

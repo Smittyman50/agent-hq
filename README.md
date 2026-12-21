@@ -90,7 +90,7 @@ flowchart LR
 
 **Tools** ([Tools](docs/tools.md))
 - Any MCP server, registered in the UI, or installed from the MCP server catalog as a package server.
-- Bundled servers: a web reader (feeds, pages, SearXNG search) and an MQTT publisher. Homelab tool servers for Proxmox, TrueNAS, MikroTik, Zabbix and more are in [Lab tools](docs/labtools.md).
+- Bundled servers: a web reader (feeds, pages, SearXNG search) and an MQTT publisher, set up on **Settings → System → Tools**. Homelab tool servers for Proxmox, TrueNAS, MikroTik, Zabbix and more are in [Lab tools](docs/labtools.md).
 - Tool approvals per tool: Allow, Ask me or Block, with approval cards in the chat, the Requests inbox and your phone.
 
 **Desktops and workbenches** ([Desktops and workbenches](docs/desktops-and-workbenches.md))

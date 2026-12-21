@@ -2,7 +2,7 @@
 # Run it on any host in the lab:
 #   cd deploy/searxng && cp .env.example .env   # set SEARXNG_SECRET (openssl rand -hex 32)
 #   docker compose up -d
-# Then set SEARXNG_URL=http://<this-host>:8888 in Agent HQ's .env and restart web-reader.
+# Then set Search on Settings -> System -> Tools in Agent HQ to http://<this-host>:8888.
 # Check it: curl 'http://<this-host>:8888/search?q=proxmox&format=json'  (403 = JSON not enabled)
 name: searxng
 

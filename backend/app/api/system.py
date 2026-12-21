@@ -59,7 +59,7 @@ async def status(request: Request):
         ok = False
     return {"version": VERSION,
             "valkey": ok,
-            "mqtt": None if bridge is None else bridge.connected.is_set(),
+            "mqtt": None if bridge is None or not bridge.enabled else bridge.connected.is_set(),
             "embedded_worker": getattr(app.state, "worker", None) is not None,
             "embedder": _embedder_status()}
 

@@ -38,7 +38,8 @@ def test_every_one_is_a_setting_that_is_read_when_used():
     for i in live_settings.ITEMS.values():
         default = (live_settings._conversations(i, context.DEFAULTS) if i.key.startswith(live_settings.CONV)
                    else getattr(start, i.key))
-        assert live_settings._kept(i, live_settings._typed(i, default)) == default, i.key  # its own default is allowed
+        kept = live_settings._kept(i, live_settings._typed(i, default))
+        assert live_settings._plain(i, kept) == default, i.key  # its own default is allowed
         assert len(i.help) > 30, f"{i.key} needs a tip: what it does, or when to change it"
         assert i.label and (i.kind != "choice" or i.choices)
     # Copied at import ("X = settings.foo" at the left margin), a saved value would never arrive.
@@ -182,7 +183,7 @@ async def test_tabs_and_what_only_some_need(hq):
     async def tabs() -> dict:
         return {t["id"]: [i["key"] for g in t["groups"] for i in g["items"]] for t in (await hq.http.get(URL)).json()}
     t = await tabs()
-    assert list(t) == ["general", "conversations", "agents", "files", "desktops", "webhooks", "security"]
+    assert list(t) == ["general", "conversations", "agents", "files", "desktops", "tools", "webhooks", "security"]
     assert t["security"] == ["session_idle_days", "session_max_days"]
     assert "conversations.local_window" not in t["conversations"]  # no Ollama provider
     await hq.http.post("/api/providers", json={"name": "Lab", "kind": "ollama", "base_url": "http://x:1"})

@@ -13,7 +13,8 @@ Listens on http://0.0.0.0:8810/mcp. Register that URL under Settings -> Tool ser
 "Prefix tool names", leave "Controls an agent desktop" unticked) and tick it on the agents
 that should publish.
 
-Settings (environment variables):
+Settings (environment variables; all but the CA file and token can also be changed in Agent
+HQ, under Settings -> System -> Tools, which wins until you reset it there):
   MQTT_PUBLISH_URL             broker, e.g. mqtt://agent-hq-pub:secret@broker:1883 (mqtts:// for TLS)
   MQTT_PUBLISH_CA_FILE         CA certificate for mqtts:// (e.g. your step-ca root); default: system CAs
   MQTT_PUBLISH_ALLOW           comma-separated topic filters `publish` may use (default agent-hq/agents/#)
@@ -57,14 +58,72 @@ def _filters(value: str) -> list[str]:
     return [f.strip() for f in value.split(",") if f.strip()]
 
 
-MQTT_URL = os.environ.get("MQTT_PUBLISH_URL", "")
 CA_FILE = os.environ.get("MQTT_PUBLISH_CA_FILE", "")
-ALLOW = _filters(os.environ.get("MQTT_PUBLISH_ALLOW", "agent-hq/agents/#"))
-DENY = _filters(os.environ.get("MQTT_PUBLISH_DENY", "agent-hq/notifications/#"))
-STATUS_PREFIX = os.environ.get("MQTT_PUBLISH_STATUS_PREFIX", "agent-hq/agents").strip().strip("/")
-MAX_BYTES = int(os.environ.get("MQTT_PUBLISH_MAX_BYTES", "16384"))
-RATE_PER_MINUTE = int(os.environ.get("MQTT_PUBLISH_RATE_PER_MINUTE", "30"))
 TIMEOUT = 10.0
+
+# Settings -> System -> Tools in Agent HQ: what you save there reaches this server as
+# POST /agent-hq/config and wins over the environment, until you reset it there (then the
+# environment's value is back). Agent HQ sends it again when this server restarts, within
+# AHQ_TOOL_TOKEN_INTERVAL. Taken only when this server has a bearer token: without one,
+# anything that can reach this container could widen its allow-list.
+CONFIG_PATH = "/agent-hq/config"
+CONFIG_KIND = "mqtt-publisher"
+CONFIG_KEYS = ("MQTT_PUBLISH_URL", "MQTT_PUBLISH_ALLOW", "MQTT_PUBLISH_DENY", "MQTT_PUBLISH_STATUS_PREFIX",
+               "MQTT_PUBLISH_MAX_BYTES", "MQTT_PUBLISH_RATE_PER_MINUTE")
+NUMBERS = ("MQTT_PUBLISH_MAX_BYTES", "MQTT_PUBLISH_RATE_PER_MINUTE")
+_live: dict[str, str] = {}
+_config_open = False  # True once this server runs with a token (see __main__)
+
+
+def setting(name: str, default: str = "") -> str:
+    return _live[name] if name in _live else os.environ.get(name, default)
+
+
+def _number(name: str, default: int) -> int:
+    try:
+        return int(setting(name, str(default)))
+    except ValueError:
+        return default
+
+
+def broker_url() -> str:
+    return setting("MQTT_PUBLISH_URL").strip()
+
+
+def allowed() -> list[str]:
+    return _filters(setting("MQTT_PUBLISH_ALLOW", "agent-hq/agents/#"))
+
+
+def denied() -> list[str]:
+    return _filters(setting("MQTT_PUBLISH_DENY", "agent-hq/notifications/#"))
+
+
+def status_prefix() -> str:
+    return setting("MQTT_PUBLISH_STATUS_PREFIX", "agent-hq/agents").strip().strip("/")
+
+
+def max_bytes() -> int:
+    return _number("MQTT_PUBLISH_MAX_BYTES", 16384)
+
+
+def rate_per_minute() -> int:
+    return max(1, _number("MQTT_PUBLISH_RATE_PER_MINUTE", 30))
+
+
+def config_version(values: dict[str, str]) -> str:
+    """What Agent HQ compares with what it would send: the same on both sides."""
+    import hashlib
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def set_config(values) -> None:
+    if not isinstance(values, dict) or any(k not in CONFIG_KEYS or not isinstance(v, str) for k, v in values.items()):
+        raise ValueError(f"values must be text, for {', '.join(CONFIG_KEYS)}")
+    for k in NUMBERS:
+        if k in values:
+            int(values[k])  # ValueError if it isn't a number
+    _live.clear()
+    _live.update(values)
 
 ASK = {"agent_hq/approval": "ask"}
 ALLOW_META = {"agent_hq/approval": "allow"}
@@ -106,12 +165,12 @@ def check_topic(topic: str, *, allow: list[str] | None) -> str:
         raise PublishError(f"{topic!r} is a broker system topic")
     if "\x00" in topic or len(topic.encode()) > 1024:
         raise PublishError("topic has a NUL character or is longer than 1024 bytes")
-    for f in DENY:
+    for f in denied():
         if topic_matches(f, topic):
             raise PublishError(f"{topic!r} is reserved (MQTT_PUBLISH_DENY: {f})")
     if allow is not None and not any(topic_matches(f, topic) for f in allow):
         raise PublishError(f"{topic!r} is not on the allow-list ({', '.join(allow) or 'empty'}); "
-                           "ask the user to add it to MQTT_PUBLISH_ALLOW")
+                           "ask the user to allow it under Settings -> System -> Tools in Agent HQ (or MQTT_PUBLISH_ALLOW)")
     return topic
 
 
@@ -131,8 +190,8 @@ def encode(payload: Any) -> bytes:
         data = payload.encode()
     else:
         data = json.dumps(payload, default=str, separators=(",", ":")).encode()
-    if len(data) > MAX_BYTES:
-        raise PublishError(f"payload is {len(data)} bytes; the limit is {MAX_BYTES} (MQTT_PUBLISH_MAX_BYTES)")
+    if len(data) > (limit := max_bytes()):
+        raise PublishError(f"payload is {len(data)} bytes; the limit is {limit}")
     return data
 
 
@@ -147,16 +206,16 @@ async def _take_slot() -> None:
         now = time.monotonic()
         while _sent and now - _sent[0] > 60:
             _sent.popleft()
-        if len(_sent) >= RATE_PER_MINUTE:
+        if len(_sent) >= (rate := rate_per_minute()):
             wait = int(60 - (now - _sent[0])) + 1
-            raise PublishError(f"rate limit reached ({RATE_PER_MINUTE}/minute); try again in {wait}s")
+            raise PublishError(f"rate limit reached ({rate}/minute); try again in {wait}s")
         _sent.append(now)
 
 
 def client_args(url: str) -> dict:
     u = urlparse(url)
     if u.scheme not in ("mqtt", "mqtts", "tcp", "ssl"):
-        raise PublishError(f"MQTT_PUBLISH_URL must be mqtt:// or mqtts://, not {u.scheme}://")
+        raise PublishError(f"the broker address must be mqtt:// or mqtts://, not {u.scheme}://")
     tls = u.scheme in ("mqtts", "ssl")
     args: dict[str, Any] = {
         "hostname": u.hostname or "localhost", "port": u.port or (8883 if tls else 1883),
@@ -171,14 +230,15 @@ def client_args(url: str) -> dict:
 
 
 async def send(topic: str, data: bytes, qos: int, retain: bool) -> None:
-    if not MQTT_URL:
-        raise PublishError("no broker configured (set MQTT_PUBLISH_URL on the mqtt-publisher service)")
+    url = broker_url()
+    if not url:
+        raise PublishError("no broker configured (the user sets it under Settings -> System -> Tools in Agent HQ, or MQTT_PUBLISH_URL)")
     if qos not in (0, 1, 2):
         raise PublishError("qos must be 0, 1 or 2")
     await _take_slot()
     try:
         async with asyncio.timeout(TIMEOUT):
-            async with aiomqtt.Client(**client_args(MQTT_URL)) as client:
+            async with aiomqtt.Client(**client_args(url)) as client:
                 await client.publish(topic, data, qos=qos, retain=retain)
     except TimeoutError as e:
         raise PublishError(f"the broker didn't answer within {TIMEOUT:.0f}s") from e
@@ -196,10 +256,10 @@ def _now() -> str:
 def list_publish_topics() -> dict:
     """Where you may publish: the allow-list for `publish`, reserved topics, your status topic
     pattern, and the size and rate limits."""
-    return {"allowed": ALLOW, "denied": DENY,
-            "status_topic": f"{STATUS_PREFIX}/<name>/status",
-            "max_payload_bytes": MAX_BYTES, "rate_per_minute": RATE_PER_MINUTE,
-            "broker_configured": bool(MQTT_URL)}
+    return {"allowed": allowed(), "denied": denied(),
+            "status_topic": f"{status_prefix()}/<name>/status",
+            "max_payload_bytes": max_bytes(), "rate_per_minute": rate_per_minute(),
+            "broker_configured": bool(broker_url())}
 
 
 @mcp.tool(meta=ALLOW_META)
@@ -213,7 +273,7 @@ async def publish_status(name: str, state: str, detail: str = "", data: dict | N
     line for people; `data` holds any numbers worth graphing.
     """
     try:
-        topic = check_topic(f"{STATUS_PREFIX}/{slug(name)}/status", allow=None)
+        topic = check_topic(f"{status_prefix()}/{slug(name)}/status", allow=None)
         body = encode({"agent": name.strip(), "state": (state or "").strip()[:40],
                        "detail": (detail or "")[:500], "data": data or {}, "at": _now()})
         await send(topic, body, qos=1, retain=retain)
@@ -232,12 +292,30 @@ async def publish(topic: str, payload: str | dict | list | None = None, qos: int
     subscribers should see (it stays on the broker until replaced). qos: 0, 1 (default) or 2.
     """
     try:
-        topic = check_topic(topic, allow=ALLOW)
+        topic = check_topic(topic, allow=allowed())
         body = encode(payload)
         await send(topic, body, qos=int(qos), retain=bool(retain))
     except PublishError as e:
         return {"error": str(e)}
     return {"published": True, "topic": topic, "bytes": len(body), "qos": int(qos), "retained": bool(retain)}
+
+
+@mcp.custom_route(CONFIG_PATH, methods=["GET", "POST"])
+async def agent_hq_config(request):
+    """GET: which settings Agent HQ may send, and the version of what it sent last.
+    POST {"values": {...}}: the settings saved in Agent HQ (all of them; one left out is reset)."""
+    from starlette.responses import JSONResponse
+
+    if request.method == "POST":
+        if not _config_open:
+            return JSONResponse({"error": "this server runs without a bearer token, so it takes no settings "
+                                          "from outside"}, status_code=403)
+        try:
+            set_config((await request.json()).get("values"))
+        except (ValueError, AttributeError) as e:
+            return JSONResponse({"error": str(e) or "bad request"}, status_code=400)
+    return JSONResponse({"kind": CONFIG_KIND, "keys": list(CONFIG_KEYS), "version": config_version(_live),
+                         "accepts": _config_open})
 
 
 _SENTRY_NAME = "mqtt-publisher"  # this server, in sentry reports
@@ -355,5 +433,7 @@ def token_middleware(token: str, managed: bool | None = None) -> list:
 
 
 if __name__ == "__main__":
+    middleware = token_middleware(os.environ.get("MQTT_PUBLISH_TOKEN", ""))
+    _config_open = bool(middleware)
     mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("MQTT_PUBLISH_PORT", "8810")),
-            middleware=token_middleware(os.environ.get("MQTT_PUBLISH_TOKEN", "")))
+            middleware=middleware)

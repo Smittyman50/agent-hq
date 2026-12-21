@@ -4,7 +4,10 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 
 ## Unreleased
 
-Nothing yet.
+- **Tool server settings in the UI:** **Settings → System** has a **Tools** tab for the bundled web reader and MQTT publisher: the SearXNG address, internal sites agents may read, text per read, and the publisher's broker, allowed and refused topics, status topics, largest message and messages per minute. Agent HQ sends what you save to the servers within seconds, with their token, and again after a restart, so nothing needs a restart or an edit to `.env`. **Reset** gives a server back its value from `.env`. Each group says which server is using its settings, and a server without a token refuses them. `search_web` appears and goes away as the SearXNG address is set or emptied. The tool catalog's registry moved to the same tab. See [Tool server settings](docs/tools.md#tool-server-settings).
+- **MQTT and chat addresses in the UI:** Agent HQ's own MQTT broker and notifications topic are on **Settings → System → Webhooks and MQTT**, and the Telegram and Discord API addresses on **General**. The MQTT bridge follows the broker address: it connects when you set one, reconnects when you change it and stops when you empty it, without a restart.
+- **Passwords in addresses:** a broker address shows its password as dots and is stored encrypted with `AHQ_SECRET_KEY`. Leave the dots in place to keep the password while you change the rest.
+- The web reader and MQTT publisher images now need FastMCP 4.2 or later, so rebuild them with `docker compose build web-reader mqtt-publisher`. Settings you have in `.env` keep working as starting values.
 
 ## 1.2.0 (2026-12-20)
 

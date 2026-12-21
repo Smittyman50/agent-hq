@@ -160,9 +160,9 @@ Subscriptions are managed on the **Settings → Events** page:
 - **Cooldown:** stops an alert storm from turning into hundreds of model calls.
 - **Ask before tools that change things:** on for a new subscription. Turns an MQTT message starts ask before any tool not marked read-only, even where your rules say *allow*, as [webhook turns do](#inbound-webhooks). For webhook events the webhook's own setting counts, not the subscription's. Subscriptions made before version 1.1 have it off until you tick it.
 
-Under **Try it**, the editor previews the prompt a template produces for a topic and payload you enter, or for a recent webhook delivery that matches the filter, and can send it as a test event without a broker. It reports what happened per subscription (queued, or skipped for cooldown) and any missing fields. The bridge runs in the API process; run only one API process with `AHQ_MQTT_URL` set, or each event is handled twice.
+Under **Try it**, the editor previews the prompt a template produces for a topic and payload you enter, or for a recent webhook delivery that matches the filter, and can send it as a test event without a broker. It reports what happened per subscription (queued, or skipped for cooldown) and any missing fields. The bridge runs in the API process and follows the broker address on **Settings → System → Webhooks and MQTT** (`AHQ_MQTT_URL` is what it starts from): it connects when one is set, reconnects when it changes and disconnects when it's emptied. A saved address reaches every API process, so run only one API process when you use MQTT, or each event is handled twice.
 
-MQTT works in the other direction too. Agent HQ publishes your notifications (requests, alerts and decisions; see [Notifications](notifications.md#notifications-telegram-discord-and-mqtt)) to `AHQ_MQTT_NOTIFY_TOPIC`, and agents can publish their own status and commands through the [MQTT publisher](tools.md#mqtt-publisher-agents-publish-back-to-the-lab).
+MQTT works in the other direction too. Agent HQ publishes your notifications (requests, alerts and decisions; see [Notifications](notifications.md#notifications-telegram-discord-and-mqtt)) to the notifications topic on that broker, and agents can publish their own status and commands through the [MQTT publisher](tools.md#mqtt-publisher-agents-publish-back-to-the-lab).
 
 ### Inbound webhooks
 

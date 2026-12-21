@@ -143,13 +143,13 @@ async def lifespan(app: FastAPI):
             app.state.listeners = notifications.Listeners(rt)
             background.append(asyncio.create_task(app.state.listeners.run()))
 
-        if settings.mqtt_url:
-            from .mqtt_bridge import MqttBridge
+        # Follows the broker address on Settings -> System: off while it's empty.
+        from .mqtt_bridge import MqttBridge
 
-            app.state.mqtt = MqttBridge(rt, settings.mqtt_url)
-            background.append(asyncio.create_task(app.state.mqtt.run()))
-        else:
-            log.info("AHQ_MQTT_URL not set; MQTT bridge disabled")
+        app.state.mqtt = MqttBridge(rt)
+        background.append(asyncio.create_task(app.state.mqtt.run()))
+        if not settings.mqtt_url:
+            log.info("no MQTT broker set (Settings -> System, or AHQ_MQTT_URL); MQTT bridge off until one is")
 
         try:
             yield

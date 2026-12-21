@@ -3,7 +3,7 @@
 Tools:
   read_feed(url)      RSS/Atom feeds (or a site whose page links to its feed)
   fetch_page(url)     a web page as clean, readable Markdown (no ads, menus or scripts)
-  search_web(query)   web search through your own SearXNG (only when SEARXNG_URL is set)
+  search_web(query)   web search through your own SearXNG (only when its address is set)
 
 Much faster and cheaper than driving a browser, and fine for small local models. Use an
 agent desktop only for pages that need a login, JavaScript or actually looking at them.
@@ -11,7 +11,8 @@ agent desktop only for pages that need a login, JavaScript or actually looking a
 Listens on http://0.0.0.0:8800/mcp. Register that URL under Settings -> Tool servers (leave
 "Controls an agent desktop" unticked) and tick it on the agents that should use it.
 
-Settings (environment variables):
+Settings (environment variables; the first three can also be changed in Agent HQ, under
+Settings -> System -> Tools, which wins until you reset it there):
   SEARXNG_URL               e.g. http://searxng:8080 (JSON output must be enabled)
   WEBREADER_MAX_CHARS       characters of page text returned per call (default 12000)
   WEBREADER_RESPECT_ROBOTS  honour robots.txt for fetch_page (default true)
@@ -30,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import hmac
+import json
 import os
 import re
 import socket
@@ -43,11 +45,8 @@ import httpx
 import trafilatura
 from fastmcp import FastMCP
 
-SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
-MAX_CHARS = int(os.environ.get("WEBREADER_MAX_CHARS", "12000"))
 RESPECT_ROBOTS = os.environ.get("WEBREADER_RESPECT_ROBOTS", "true").lower() not in ("0", "false", "no")
 ALLOW_PRIVATE = os.environ.get("WEBREADER_ALLOW_PRIVATE", "false").lower() in ("1", "true", "yes")
-ALLOW_HOSTS = {h.strip().lower() for h in os.environ.get("WEBREADER_ALLOW_HOSTS", "").split(",") if h.strip()}
 USER_AGENT = os.environ.get("WEBREADER_USER_AGENT",
                             "Mozilla/5.0 (compatible; AgentHQ-WebReader/1.0; self-hosted research assistant)")
 MAX_BYTES = 5 * 1024 * 1024
@@ -64,6 +63,55 @@ class WebError(Exception):
     pass
 
 
+# --------------------------------------------------------------------------- settings
+
+# Settings -> System -> Tools in Agent HQ: what you save there reaches this server as
+# POST /agent-hq/config and wins over the environment, until you reset it there (then the
+# environment's value is back). Agent HQ sends it again when this server restarts, within
+# AHQ_TOOL_TOKEN_INTERVAL. Taken only when this server has a bearer token: without one,
+# anything that can reach this container could change them.
+CONFIG_PATH = "/agent-hq/config"
+CONFIG_KIND = "web-reader"
+CONFIG_KEYS = ("SEARXNG_URL", "WEBREADER_ALLOW_HOSTS", "WEBREADER_MAX_CHARS")
+_live: dict[str, str] = {}
+_config_open = False  # True once this server runs with a token (see __main__)
+
+
+def setting(name: str, default: str = "") -> str:
+    return _live[name] if name in _live else os.environ.get(name, default)
+
+
+def _searxng() -> str:
+    return setting("SEARXNG_URL").strip().rstrip("/")
+
+
+def _max_chars() -> int:
+    try:
+        return max(500, int(setting("WEBREADER_MAX_CHARS", "12000")))
+    except ValueError:
+        return 12000
+
+
+def _allow_hosts() -> set[str]:
+    return {h.strip().lower() for h in setting("WEBREADER_ALLOW_HOSTS").split(",") if h.strip()}
+
+
+def config_version(values: dict[str, str]) -> str:
+    """What Agent HQ compares with what it would send: the same on both sides."""
+    import hashlib
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def set_config(values) -> None:
+    if not isinstance(values, dict) or any(k not in CONFIG_KEYS or not isinstance(v, str) for k, v in values.items()):
+        raise ValueError(f"values must be text, for {', '.join(CONFIG_KEYS)}")
+    if "WEBREADER_MAX_CHARS" in values:
+        int(values["WEBREADER_MAX_CHARS"])  # ValueError if it isn't a number
+    _live.clear()
+    _live.update(values)
+    _sync_search()
+
+
 # --------------------------------------------------------------------------- safety
 
 async def _check_host(url: str) -> None:
@@ -71,7 +119,7 @@ async def _check_host(url: str) -> None:
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise WebError(f"only http(s) URLs are supported: {url}")
     host = parts.hostname.lower()
-    if ALLOW_PRIVATE or host in ALLOW_HOSTS:
+    if ALLOW_PRIVATE or host in _allow_hosts():
         return
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, parts.port or 443, type=socket.SOCK_STREAM)
@@ -82,7 +130,8 @@ async def _check_host(url: str) -> None:
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast \
                 or ip.is_unspecified:
             raise WebError(f"{host} is a private/LAN address ({ip}); the web reader only reads the "
-                           "public web. Add it to WEBREADER_ALLOW_HOSTS to allow it.")
+                           "public web. Ask the user to allow it under Settings -> System -> Tools in "
+                           "Agent HQ (or WEBREADER_ALLOW_HOSTS).")
 
 
 async def _get(client: httpx.AsyncClient, url: str, accept: str) -> httpx.Response:
@@ -212,7 +261,7 @@ async def fetch_page(url: str, offset: int = 0) -> dict[str, Any]:
         title = (meta.title if meta and meta.title else "") or ""
         published = str(getattr(meta, "date", None) or "")
         if not text.strip():
-            text = _plain(html, MAX_CHARS * 4)
+            text = _plain(html, _max_chars() * 4)
             if not text:
                 return {"error": f"{url} has no readable text (it may need JavaScript; "
                                  "use an agent desktop for it)."}
@@ -221,7 +270,7 @@ async def fetch_page(url: str, offset: int = 0) -> dict[str, Any]:
     else:
         return {"error": f"{url} is {ctype}, not a page this tool can read as text."}
     offset = max(0, int(offset))
-    part = text[offset:offset + MAX_CHARS]
+    part = text[offset:offset + _max_chars()]
     end = offset + len(part)
     out: dict[str, Any] = {"url": str(r.url), "title": title, "text": part, "more": end < len(text),
                            "total_chars": len(text)}
@@ -260,9 +309,12 @@ async def search_web(query: str, limit: int = 8, time_range: str = "", categorie
     params = {"q": query, "format": "json", "categories": _categories(category or categories)}
     if time_range in ("day", "week", "month", "year"):
         params["time_range"] = time_range
+    base = _searxng()
+    if not base:
+        return {"error": "web search isn't set up: the SearXNG address is empty"}
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}) as client:
-            r = await client.get(f"{SEARXNG_URL}/search", params=params)
+            r = await client.get(f"{base}/search", params=params)
     except httpx.HTTPError as e:
         return {"error": f"search is unavailable: {e}"}
     if r.status_code == 403:
@@ -279,8 +331,38 @@ async def search_web(query: str, limit: int = 8, time_range: str = "", categorie
             "suggestions": data.get("suggestions", [])[:5]}
 
 
-if SEARXNG_URL:
-    mcp.tool(search_web, annotations={"readOnlyHint": True})
+mcp.tool(search_web, annotations={"readOnlyHint": True})
+_search_on: bool | None = None
+
+
+def _sync_search() -> None:
+    """Offer search_web only while there is a SearXNG to ask."""
+    global _search_on
+    on = bool(_searxng())
+    if on != _search_on:
+        (mcp.enable if on else mcp.disable)(names={"search_web"})
+        _search_on = on
+
+
+_sync_search()
+
+
+@mcp.custom_route(CONFIG_PATH, methods=["GET", "POST"])
+async def agent_hq_config(request):
+    """GET: which settings Agent HQ may send, and the version of what it sent last.
+    POST {"values": {...}}: the settings saved in Agent HQ (all of them; one left out is reset)."""
+    from starlette.responses import JSONResponse
+
+    if request.method == "POST":
+        if not _config_open:
+            return JSONResponse({"error": "this server runs without a bearer token, so it takes no settings "
+                                          "from outside"}, status_code=403)
+        try:
+            set_config((await request.json()).get("values"))
+        except (ValueError, AttributeError) as e:
+            return JSONResponse({"error": str(e) or "bad request"}, status_code=400)
+    return JSONResponse({"kind": CONFIG_KIND, "keys": list(CONFIG_KEYS), "version": config_version(_live),
+                         "accepts": _config_open})
 
 
 _SENTRY_NAME = "web-reader"  # this server, in sentry reports
@@ -398,5 +480,7 @@ def token_middleware(token: str, managed: bool | None = None) -> list:
 
 
 if __name__ == "__main__":
+    middleware = token_middleware(os.environ.get("WEBREADER_TOKEN", ""))
+    _config_open = bool(middleware)
     mcp.run(transport="http", host="0.0.0.0", port=int(os.environ.get("WEBREADER_PORT", "8800")),
-            middleware=token_middleware(os.environ.get("WEBREADER_TOKEN", "")))
+            middleware=middleware)

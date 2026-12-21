@@ -16,12 +16,21 @@ they get that token from Agent HQ instead of from an env file, so nothing needs 
   within one interval. Several containers of one service each get it.
 
 What happened is kept per server and shown under Settings -> Tool servers.
+
+The same look sends the bundled servers their settings from Settings -> System -> Tools
+(app/live_settings.py). A server that takes them says so at `GET /agent-hq/config`, with which
+kind it is, which settings it takes, and the version of what it holds. When that isn't the
+version of what's saved here (you changed something, or the container was recreated), hq posts
+them all: only the ones saved here, so a setting you reset goes back to the server's own
+environment. Behind the server's token, and refused by a server without one.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
+import json
 import logging
 import secrets
 import tarfile
@@ -39,7 +48,9 @@ from .models import SystemSetting, ToolServer, Transport
 log = logging.getLogger("agent_hq.tool_tokens")
 
 STATE_KEY = "tool_tokens"
+CONFIG_STATE_KEY = "tool_config"
 STATUS_PATH = "/agent-hq/token"
+CONFIG_PATH = "/agent-hq/config"
 TOKEN_DIR, TOKEN_NAME = "/tmp", "agent-hq-token"
 
 
@@ -49,9 +60,15 @@ def get_state() -> dict[str, Any]:
         return dict(row.value) if row else {}
 
 
-def _set_state(server_id: str, **values: Any) -> None:
+def get_config_state() -> dict[str, Any]:
     with db.session() as s:
-        row = s.get(SystemSetting, STATE_KEY) or SystemSetting(key=STATE_KEY, value={})
+        row = s.get(SystemSetting, CONFIG_STATE_KEY)
+        return dict(row.value) if row else {}
+
+
+def _set_state(server_id: str, key: str = STATE_KEY, **values: Any) -> None:
+    with db.session() as s:
+        row = s.get(SystemSetting, key) or SystemSetting(key=key, value={})
         state = dict(row.value or {})
         state[server_id] = {**values, "at": time.time()}
         row.value = state
@@ -162,6 +179,54 @@ async def ensure_one(srv: ToolServer, d: resources.Docker, client: httpx.AsyncCl
     return "managed" if ok else "error"
 
 
+def config_version(values: dict[str, str]) -> str:
+    """The same as the tool servers' own config_version()."""
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+async def send_config(srv: ToolServer, client: httpx.AsyncClient) -> str:
+    """Give one server the settings saved for it, if it takes any. Returns what happened."""
+    from . import live_settings
+
+    u = urlparse(srv.url or "")
+    if u.scheme not in ("http", "https") or not u.hostname or "." in u.hostname:
+        return "skipped"  # only servers on Agent HQ's own networks, as for tokens
+    base = f"{u.scheme}://{u.netloc}"
+    with db.session() as s:  # the header may have just been set
+        srv = s.get(ToolServer, srv.id) or srv
+    _, token = _bearer(srv)
+    auth = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        r = await client.get(base + CONFIG_PATH, headers=auth)
+        body = r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        body = None
+    kind = body.get("kind") if isinstance(body, dict) else None
+    if kind not in live_settings.TOOL_SETTINGS:
+        return "unsupported"  # not one of the bundled servers, or it can't be asked yet
+    keys = set(body.get("keys") or ())
+    wanted = {k: v for k, v in live_settings.tool_values(kind).items() if k in keys}
+
+    def note(status: str, message: str = "") -> str:
+        _set_state(srv.id, CONFIG_STATE_KEY, kind=kind, name=srv.name, status=status, message=message)
+        return status
+
+    if body.get("version") == config_version(wanted):
+        return note("current")
+    if not body.get("accepts"):
+        return note("error", "it runs without a bearer token, so it takes no settings from Agent HQ. Run it with "
+                             "TOKEN_FROM_AGENT_HQ=1, as docker-compose.yml does.")
+    try:
+        r = await client.post(base + CONFIG_PATH, headers=auth, json={"values": wanted})
+        after = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except (httpx.HTTPError, ValueError) as e:
+        return note("error", f"couldn't send it the settings: {e}")
+    if r.status_code != 200 or after.get("version") != config_version(wanted):
+        return note("error", f"it didn't take the settings: {after.get('error') or f'HTTP {r.status_code}'}")
+    log.info("sent the tool server %s its settings (%s)", srv.name, ", ".join(sorted(wanted)) or "none: its own")
+    return note("current")
+
+
 _lock = asyncio.Lock()
 
 
@@ -187,6 +252,10 @@ async def ensure(d: resources.Docker | None = None, transport: httpx.AsyncBaseTr
                 except Exception as e:  # one server's trouble doesn't stop the others
                     log.warning("tool server token for %s: %s", srv.name, e)
                     out[srv.name] = "error"
+                try:
+                    await send_config(srv, client)
+                except Exception as e:
+                    log.warning("tool server settings for %s: %s", srv.name, e)
         return out
 
 

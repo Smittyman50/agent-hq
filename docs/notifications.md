@@ -19,7 +19,7 @@ flowchart LR
     C --> A["the agent's answer<br/>back to the chat"]
 ```
 
-- **Channels:** **MQTT** publishes each notice's event JSON on a topic, as before (it's set up for you from `AHQ_MQTT_URL` and the old Settings → Sub-agents switch). **Telegram** and **Discord** use a bot of your own. Both are drivers on one framework (`app/channels/`): what to send, who may answer and what an answer does are shared, so they behave the same.
+- **Channels:** **MQTT** publishes each notice's event JSON on a topic, as before (it's set up for you from Agent HQ's broker, on Settings → System → Webhooks and MQTT, and the old Settings → Sub-agents switch). **Telegram** and **Discord** use a bot of your own. Both are drivers on one framework (`app/channels/`): what to send, who may answer and what an answer does are shared, so they behave the same.
 - **Routing rules:** each channel has one or more rules. A rule picks notice types (none = all), agents (none = all) and, for alerts, the lowest severity it takes. A notice goes to a channel when any of its rules match, so "tool approvals and goal questions from everyone, plus Breaker's and Mainframe's critical alerts" is two rules.
 - **No inbound access needed.** Agent HQ reads a Telegram bot's messages by long polling (`getUpdates`), and keeps a Gateway websocket open to Discord (resuming it after a drop, so nothing is missed). Nothing on the internet has to reach Agent HQ. The listeners run in the API process (`AHQ_CHANNELS=1`, the default); a Valkey lock keeps a second API process from reading the same bot.
 

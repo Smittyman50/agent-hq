@@ -249,7 +249,7 @@ The agent can't change the objective or the done criteria; only you can (Edit on
 
 **On the card:** the objective and done criteria, the next actions (you can add, start, finish or drop them too), the full log, a box for notes to the agent, and how much of each limit it has used.
 
-**MQTT notices** on `AHQ_MQTT_NOTIFY_TOPIC`: `goal_review`, `goal_proposal`, `goal_question` and `goal_blocked`, each with the goal's ID, title, agent and a link (`AHQ_PUBLIC_URL`).
+**MQTT notices** on the notifications topic: `goal_review`, `goal_proposal`, `goal_question` and `goal_blocked`, each with the goal's ID, title, agent and a link (`AHQ_PUBLIC_URL`).
 
 ### Teams: your agents and sub-agents working a goal's actions in parallel
 
@@ -306,7 +306,7 @@ On requests, near misses show up as warnings for you, and approving them is your
 **Requests.** A request appears in three places:
 - **In the conversation:** an approval card with the agent's reasoning and the system's own estimate. The estimate covers, for each sub-agent: the model and its size (from the provider's model list), whether it runs on your hardware or a cloud plan, free provider slots, and the usage ledger's averages for that model. It also gives the total model-minutes and the expected wall time.
 - **In the Requests inbox:** under **Requests → Sub-agent requests**, with a badge for pending requests.
-- **On MQTT**, if `AHQ_MQTT_URL` is set (see below).
+- **On MQTT**, if Agent HQ has a broker (see below).
 
 You can approve as asked or change the terms first: the number of sub-agents, how many at once, minutes, model requests, models, tools, and how long the approval lasts. You can also deny it, with or without a note.
 
@@ -314,7 +314,7 @@ An approval is a grant for that agent in that conversation, and it expires. Your
 - **If the conversation is the agent's own,** it carries on with (or without) the sub-agents.
 - **If the agent asked while working on a task delegated to it,** the conversation's owner is told and delegates the task again.
 
-**MQTT notifications.** New requests and your decisions are published as JSON to `AHQ_MQTT_NOTIFY_TOPIC` (default `agent-hq/notifications`) on the broker in `AHQ_MQTT_URL`, using a client ID of their own. This is now the **MQTT** channel under Settings → Notifications, where you can turn it off, change its topic or narrow what it gets (see [Notifications](notifications.md#notifications-telegram-discord-and-mqtt)). Set `AHQ_PUBLIC_URL` (for example `http://docker1:8000`) to include a link to the request.
+**MQTT notifications.** New requests and your decisions are published as JSON to the notifications topic (default `agent-hq/notifications`) on Agent HQ's broker, both on **Settings → System → Webhooks and MQTT** (or `AHQ_MQTT_NOTIFY_TOPIC` and `AHQ_MQTT_URL` in `.env`), using a client ID of their own. This is now the **MQTT** channel under Settings → Notifications, where you can turn it off, change its topic or narrow what it gets (see [Notifications](notifications.md#notifications-telegram-discord-and-mqtt)). Set `AHQ_PUBLIC_URL` (for example `http://docker1:8000`) to include a link to the request.
 
 ```json
 {"type": "subagent_request", "request_id": "…", "agent": "Duke", "why": "…",
