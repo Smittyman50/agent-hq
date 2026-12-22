@@ -3430,7 +3430,7 @@ class Runtime:
 
     def _step_width(self, agent: AgentDef, deps: RunDeps) -> int:
         """How many of a request's next actions may run at once: the agent's model's own slot
-        limit on its provider (Basalt: Inkling 4, Qwen4 1), else AHQ_PLAN_MAX_PARALLEL, and
+        limit on its provider, else AHQ_PLAN_MAX_PARALLEL, and
         never more than that. One at a time for an agent with a desktop (its steps share
         one browser and the job's desktop lease) and in test runs."""
         cap = max(1, settings.plan_max_parallel)
@@ -3783,9 +3783,9 @@ class Runtime:
         mode = nextactions.mode_of(agent)
         direct = (nextactions.DIRECT_ALWAYS if mode == "always"
                   else nextactions.DIRECT_NESTED if nested else nextactions.DIRECT_AUTO)
-        rules = nextactions.PLAN_RULES.format(
-            name=agent.name, max_steps=settings.plan_max_steps, direct_rule=direct,
-            parallel_rule=nextactions.PARALLEL_RULE if self._step_width(agent, deps) > 1 else "")
+        rules = nextactions.rules_for(
+            nextactions.PLAN_RULES, parallel=self._step_width(agent, deps) > 1,
+            name=agent.name, max_steps=settings.plan_max_steps, direct_rule=direct)
         text = nextactions.planner_prompt(prompt, about=self._about_for_planner(agent),
                                           recent=nextactions.conversation_brief(history))
         await self.broker.publish(deps.thread_id, "planning", agent=agent.name, agent_id=agent.id,
@@ -3805,9 +3805,9 @@ class Runtime:
                           requests: int, why: str, did: str, said: str) -> list[dict] | None:
         """The smaller steps that finish a step whose run got nowhere, or None: it's one
         problem, and starts fresh whole."""
-        rules = nextactions.SPLIT_RULES.format(
-            name=agent.name, requests=requests, why=why,
-            parallel_rule=nextactions.PARALLEL_RULE if self._step_width(agent, deps) > 1 else "")
+        rules = nextactions.rules_for(
+            nextactions.SPLIT_RULES, parallel=self._step_width(agent, deps) > 1,
+            name=agent.name, requests=requests, why=why)
         try:
             return nextactions.parse_split(await self._ask_planner(
                 agent, rules, nextactions.split_prompt(plan, step, did=did, found=said), deps,
@@ -3820,9 +3820,10 @@ class Runtime:
                            asked: str | None = None) -> dict:
         """What to do with the steps that are left, after `step` didn't go to plan or, with
         `asked` (nextactions.message_prompt), after a message from you."""
-        rules = (nextactions.MESSAGE_RULES if asked else nextactions.REVISE_RULES).format(
-            name=agent.name, max_steps=settings.plan_max_steps,
-            parallel_rule=nextactions.PARALLEL_REPLAN if self._step_width(agent, deps) > 1 else "")
+        rules = nextactions.rules_for(
+            nextactions.MESSAGE_RULES if asked else nextactions.REVISE_RULES,
+            parallel=self._step_width(agent, deps) > 1, replan=True,
+            name=agent.name, max_steps=settings.plan_max_steps)
         text = asked or nextactions.revise_prompt(plan, step)
         try:
             return nextactions.parse_revision(await self._ask_planner(

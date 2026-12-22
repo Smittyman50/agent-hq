@@ -131,15 +131,20 @@ BRIEF: <the request in one or two sentences that stand on their own, with anythi
 ASKS:
 a. <one thing they asked for>
 b. <another>
-1. <short step title> | <what to do>. Done when: <the one check that shows it's done> | covers: a
-2. <short step title> | <what to do>. Done when: <the one check that shows it's done> | covers: a, b"""
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done> | covers: a{after_first}
+2. <short step title> | <what to do>. Done when: <the one check that shows it's done> | covers: a, b{after_next}"""
 
-# Added to PLAN_RULES when the agent's model can run steps side by side (see width_for).
+# Added to the planner's rules when the agent's model can run steps side by side (see
+# rules_for). It used to be offered as an extra, with no ending in the format to copy, and an
+# unmarked step waits for the one before it: qwen4 marked independent research in 2 plans of 6,
+# so the other four would have run in turn with slots free (2026-12-22).
 PARALLEL_RULE = """
-Steps run in order, each after the one before it. A step that needs nothing an earlier step
-finds or makes can run alongside the others: end its line with | after: none. One that
-needs only particular earlier steps: end it with | after: 1, 3 (their numbers). Steps that
-change the same files must not run alongside each other."""
+End every step's line with what it needs from the other steps. | after: none means it needs
+nothing an earlier step finds or makes: it runs alongside the others, so the work is done
+sooner. | after: 1, 3 means it needs what those steps find or make (their numbers). Separate
+findings about one topic don't need each other: the reply puts them together. A step that
+compares, combines, tests or builds on others comes after them, and so does one that changes a
+file another step makes or changes: those must not run alongside each other."""
 
 # The same for replans, which used to lose it: every replaced step ran in turn (seen 2026-12-17,
 # a supervisor's added research waited 18 minutes for a step that was waiting for a delegate).
@@ -147,13 +152,23 @@ PARALLEL_REPLAN = PARALLEL_RULE + """ The numbers are the ones in
 your new list; finished steps needn't be named. A step that only waits for another agent's
 result needn't hold up one that doesn't use it."""
 
+# Independent findings get steps too. The rule used to be "only when a later step needs what an
+# earlier one finds", which contradicted SIZE_RULE's vendor example (seen 2026-12-22: a scheduled
+# news update asking for a war's progress, economic effects, attacks and prospects ran as one run
+# of 17 seconds and three opened pages, and gave a two-week-old statement as this week's).
 DIRECT_AUTO = """\
 Answer DIRECT (that one word) when one focused run handles it: a question, a quick lookup,
 a short answer or message, one small change, chit-chat, or a follow-up to the last reply.
 The same check over a list of items (open these pages, look these up, test these hosts) is
 one run however many items there are: don't make a step per item. Following one item through
 (a page, then the PDF or page it links to) is part of checking that item, not a step of its
-own. Plan steps only when a later step needs what an earlier one finds or makes."""
+own.
+Plan steps when a later step needs what an earlier one finds or makes, and also when the request
+asks for several different findings that each take searching and reading of their own: a step for
+each, even when none needs another. "How are the vendor's prices, its security record and its
+rivals?" is three, whatever the topic they share. Facts that one page or a lookup or two would
+settle together are one run. That it's an update, comes from a schedule, or suits an agent
+described as covering a topic in one task doesn't make it one run: go by what it asks for."""
 
 # For a task delegated from inside another agent's next action: it's already one step of a
 # plan, and planning it again stacks a plan inside a plan (seen 2026-12-13: a supervisor's
@@ -181,7 +196,7 @@ KEEP
 STOP <why, in one sentence>
   (the request can't be finished: a step it depends on failed and can't be worked around)
 or the new remaining steps, numbered from 1, in this format (they replace all remaining steps):
-1. <short step title> | <what to do>. Done when: <the one check that shows it's done>
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>{after_first}
 At most {max_steps} steps. Don't repeat steps that are done.
 """ + SIZE_RULE.strip() + """{parallel_rule}"""
 
@@ -201,7 +216,19 @@ to find it out again: start with the first thing that can be made, or answered, 
 """ + SIZE_RULE.strip() + """{parallel_rule}
 
 Reply in exactly this format and nothing else:
-1. <short step title> | <what to do>. Done when: <the one check that shows it's done>"""
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>{after_first}"""
+
+
+def rules_for(rules: str, *, parallel: bool, replan: bool = False, **values) -> str:
+    """One of the planner's rules (PLAN_, REVISE_, SPLIT_ or MESSAGE_RULES), filled in. With
+    `parallel`, steps say which others they need, in the rules and in the format they copy."""
+    return rules.format(
+        **values,
+        parallel_rule=(PARALLEL_REPLAN if replan else PARALLEL_RULE) if parallel else "",
+        after_first=" | after: none" if parallel else "",
+        after_next=" | after: <none, or the numbers of the steps it needs>" if parallel else "")
+
+
 MAX_PIECES = 6     # of a step that's split; more are folded into the last
 MAX_SPLITS = 4     # steps of one plan that may be split
 CLIP_FOUND = 6000  # characters of what a split step found out, for the steps that replace it
@@ -233,8 +260,8 @@ Reply in exactly one of these ways:
 The new remaining steps, when anything about them changes. They replace all the remaining
 steps, so include the ones that stay, reworded to fit the message:
 BRIEF: <the request as it now stands, in one or two sentences>
-1. <short step title> | <what to do>. Done when: <the one check that shows it's done>
-2. <short step title> | <what to do>. Done when: <the one check that shows it's done>
+1. <short step title> | <what to do>. Done when: <the one check that shows it's done>{after_first}
+2. <short step title> | <what to do>. Done when: <the one check that shows it's done>{after_next}
 At most {max_steps} steps. Leave out steps that are done and still fit.
 """ + SIZE_RULE.strip() + """{parallel_rule}
 

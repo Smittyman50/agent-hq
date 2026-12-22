@@ -261,7 +261,7 @@ def test_every_planner_prompt_says_how_big_a_step_is():
     for rules in (nextactions.PLAN_RULES, nextactions.REVISE_RULES, nextactions.MESSAGE_RULES,
                   nextactions.SPLIT_RULES):
         assert size in " ".join(rules.split()) and "Done when:" in rules
-        rules.format(name="A", max_steps=8, direct_rule="", parallel_rule="", requests=1, why="x")
+        nextactions.rules_for(rules, parallel=False, name="A", max_steps=8, direct_rule="", requests=1, why="x")
     assert "each step starts afresh" in size and "one step however long the list" in size  # nor too small
 
 
@@ -967,6 +967,38 @@ def test_a_list_of_the_same_check_is_one_run():
     assert "already one step of a larger plan" in nested
 
 
+# The scheduled request that ran as one run of 17 seconds (2026-12-22).
+NEWS_TASK = ("Review the latest news headlines and give me an update on how the war is progressing. I want to know "
+             "how it's affecting the economy, if there have been any major attacks, and if there is any end in sight.")
+
+
+def test_independent_findings_get_a_step_each():
+    auto = " ".join(nextactions.DIRECT_AUTO.split())
+    assert "several different findings" in auto and "even when none needs another" in auto
+    assert "Plan steps only when a later step" not in auto  # it contradicted SIZE_RULE's vendor example
+    assert "comes from a schedule" in auto and "covering a topic in one task" in auto
+    # Small requests still run as one, and so does a task that's already a step of a plan.
+    assert "a lookup or two would settle together are one run" in auto
+    assert "several different findings" not in " ".join(nextactions.DIRECT_NESTED.split())
+
+
+async def test_run_now_goes_through_the_same_gate(hq, planning_on):
+    await hq.start_worker()
+    a = await hq.agent(name="Scout", model="fake:planner", description="covers a whole topic in one task")
+    r = await hq.http.post("/api/schedules", json={
+        "name": "News", "agent_id": a["id"], "task": NEWS_TASK, "frequency": "daily", "hour": 7, "minute": 0,
+        "timezone": "America/New_York"})
+    assert r.status_code in (200, 201), r.text
+    r = await hq.http.post(f"/api/schedules/{r.json()['id']}/run")
+    assert r.status_code == 200, r.text
+    thread_id = r.json()["thread_id"]
+    await hq.wait_agent_replies(thread_id, 1)
+    assert nextactions.DIRECT_AUTO in SEEN["plan_rules"][0]
+    [job] = hq.jobs()
+    plan = await nextactions.load(hq.runtime.broker.r, job.id)
+    assert [s["status"] for s in plan["steps"]] == ["done"] * 3
+
+
 async def test_work_delegated_from_a_step_gets_the_stricter_gate(hq, planning_on):
     await hq.start_worker(concurrency=4)
     scout = await hq.agent(name="Scout", model="fake:planner", description="opens pages")
@@ -1000,6 +1032,23 @@ def test_steps_say_which_earlier_steps_they_need():
     assert steps[0]["details"] == "ping alpha and note the time"
     plain = nextactions.parse(PLAN)["steps"]
     assert all("after" not in s for s in plain)  # no ending: each waits for the one before
+
+
+def test_every_planner_prompt_shows_the_after_ending_in_its_format():
+    # Offered only as an extra, with no ending in the format to copy, it was left off steps
+    # that could have run together (2026-12-22).
+    values = {"name": "x", "max_steps": 8, "direct_rule": "", "requests": 40, "why": "without result"}
+    for rules in (nextactions.PLAN_RULES, nextactions.REVISE_RULES, nextactions.MESSAGE_RULES,
+                  nextactions.SPLIT_RULES):
+        on = nextactions.rules_for(rules, parallel=True, **values)
+        off = nextactions.rules_for(rules, parallel=False, **values)
+        assert nextactions.PARALLEL_RULE.strip() in on and "after:" not in off
+        shown = [ln for ln in on.splitlines() if ln.startswith(("1. <", "2. <"))]
+        assert shown and all("| after: " in ln for ln in shown)
+        assert "{" not in on and "{" not in off
+    assert "the numbers of the steps it needs" in nextactions.rules_for(nextactions.PLAN_RULES, parallel=True, **values)
+    assert "finished steps needn't be named" in nextactions.rules_for(
+        nextactions.REVISE_RULES, parallel=True, replan=True, **values)
 
 
 def test_ready_steps_follow_what_each_step_needs():
