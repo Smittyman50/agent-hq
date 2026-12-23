@@ -854,8 +854,8 @@ a.file { text-decoration: none; }
 /* What became of a message sent while the agent was working */
 .steer-note { font-size: 11px; color: var(--muted); text-align: right; margin-top: 3px; }
 .steer-note.waiting { font-style: italic; }
-.steer-note .linklike { background: none; border: 0; padding: 0; font: inherit; font-style: normal; color: var(--accent); cursor: pointer; }
-.steer-note .linklike:hover { text-decoration: underline; }
+.steer-note .linklike, .composer-files .linklike { background: none; border: 0; padding: 0; font: inherit; font-style: normal; color: var(--accent); cursor: pointer; }
+.steer-note .linklike:hover, .composer-files .linklike:hover { text-decoration: underline; }
 .composer .send-now { white-space: nowrap; }
 .crumb-msg.steer .body { background: #1f3a52; }
 .crumb-msg.steer .steer-note { text-align: left; }
@@ -873,3 +873,21 @@ a.file { text-decoration: none; }
 
 /* A model picker in a settings row (setting-rows.ts): its two fields under each other. */
 .set-control .model-row { flex-direction: column; gap: 0; max-width: 360px; }
+
+/* Voice: the microphone in the message box, Settings -> Voice, an agent's voice */
+.composer .mic { align-self: flex-end; justify-content: center; padding: 7px; border-radius: 8px; border: 1px solid var(--line);
+  background: transparent; color: var(--muted); touch-action: none; user-select: none; -webkit-user-select: none; }
+.composer .mic:hover { color: inherit; border-color: var(--accent); }
+.composer .mic.on { color: #fff; background: var(--bad); border-color: var(--bad); }
+.rec-note { display: inline-flex; align-items: center; gap: 6px; }
+.rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); animation: rec 1.2s ease-in-out infinite; }
+@keyframes rec { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+.voice-page { max-width: 720px; padding: 16px 24px 32px; }
+.voice-page > .hint { padding-left: 0; padding-right: 0; }
+.voice-page .actions button { gap: 6px; }
+.composer .attach { margin: 0; }
+.voice-pick { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.voice-pick select { width: auto; margin: 0; }
+.voice-pick button { gap: 6px; }
+.voice-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }

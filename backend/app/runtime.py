@@ -65,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
-from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, readme_check, redact, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -189,6 +189,10 @@ class RunDeps:
     trace: list[dict] = field(default_factory=list)
     # The web pages it opened, for the sources it forgets to list (app/opened.py).
     opened: list[dict] = field(default_factory=list)
+    # What its tools returned, in full, to compare its reply with before it goes out
+    # (app/reply_check.py): only in memory, and only while the job runs.
+    read: list[dict] = field(default_factory=list)
+    reply_checked: bool = False  # only once per job
     # Jobs handed out in an earlier turn whose results it asked for (wait_for_job).
     collected: set[str] = field(default_factory=set)
     # In a test run (app/evals.py): answers tool calls from a recording instead of your lab.
@@ -1536,6 +1540,8 @@ class ObservedToolset(WrapperToolset):
         with contextlib.suppress(Exception):  # bookkeeping: never fail a call over it
             if not isinstance(result, Refusal):
                 opened.add(d.opened, opened.from_call(name, tool_args, result))
+                if settings.check_replies:
+                    reply_check.keep(d.read, name, tool_args, result)
         step["result"] = _brief(result)
         step["result_full"] = _brief(result, 8000)
         await self.broker.publish(d.thread_id, "tool_result", agent=self.agent_name,
@@ -2857,7 +2863,7 @@ class Runtime:
         built.ahq_request_clock = request_clock
 
         @built.output_validator
-        def keep_working(ctx: RunContext[RunDeps], output):
+        async def keep_working(ctx: RunContext[RunDeps], output):
             # Small models often narrate the next step and stop. Push back a couple of times
             # so the turn carries on instead of ending on a promise.
             if isinstance(output, str) and ctx.retry < MAX_CONTINUE_NUDGES:
@@ -2884,6 +2890,12 @@ class Runtime:
                     and ctx.retry < MAX_CONTINUE_NUDGES
                     and (nudge := readme_check.nudge(deps.thread_id, deps.job_id))):
                 deps.readme_sent_back = True
+                raise ModelRetry(nudge + UNSEEN)
+            # Then what it says, against its notes and what it read. Steps are left alone:
+            # their results are part of what the reply is checked with.
+            if (not step and deps.replay is None and settings.check_replies and not deps.reply_checked
+                    and not deps.wrapping_up and ctx.retry < MAX_CONTINUE_NUDGES
+                    and (nudge := await self._check_reply(agent, output, ctx.messages, deps, asked=ctx.prompt))):
                 raise ModelRetry(nudge + UNSEEN)
             return output
 
@@ -3373,9 +3385,12 @@ class Runtime:
                 await self._save_plan(plan)
                 sent = [f"{a.name} ({att.ref(a.id)}, {att.human_size(a.size)})"
                         for a in att.made_by_job(job.id)]
+                notes = await self._notes(job.id, deps)
+                window, _ = await context.window_for(agent)
                 try:
                     out = await self.run_agent(agent, nextactions.final_prompt(prompt, plan, worker=as_worker,
-                                                                               files=sent),
+                                                                               files=sent, notes=notes,
+                                                                               room=nextactions.final_room(window)),
                                                deps, history=history, as_worker=as_worker, carry=carry,
                                                cut_to_plan=True)
                     break
@@ -3523,7 +3538,7 @@ class Runtime:
             for step, res in done:
                 step["status"] = res.status
                 step["summary"] = res.summary.strip()
-                step["details"] = nextactions._clip(res.details, nextactions.CLIP_RESULT)
+                step["details"] = nextactions._clip(res.details, nextactions.CLIP_KEPT)
                 # Never clipped: the final reply and the delegator need them whole.
                 step["sources"] = nextactions.merge_sources(list(step.get("sources") or []),
                                                             res.sources)
@@ -3727,9 +3742,52 @@ class Runtime:
                 log.warning("next actions: step %s of job %s failed: %s", step["n"], deps.job_id, e)
                 return WorkResult(status="failed", summary=f"This step hit an error: {_brief(str(e), 400)}")
 
-    async def _planning_model(self, agent: AgentDef):
-        """The agent's own main model, counted on the Activity page, at its planning level
-        (plan_thinking, else high).
+    async def _notes(self, job_id: str | None, deps: RunDeps) -> str:
+        """This job's scratch pad as text, "" when it has none."""
+        if not job_id:
+            return "\n".join(deps.pad)
+        try:
+            return "\n".join(f"{e['n']}. {e['text']}" for e in await scratchpad.notes(self.broker.r, job_id))
+        except Exception as e:  # Valkey hiccup: the work goes on without them
+            log.warning("couldn't read the notes of job %s: %s", job_id, e)
+            return ""
+
+    async def _check_reply(self, agent: AgentDef, output, messages: list[ModelMessage],
+                           deps: RunDeps, *, asked: Any = None) -> str:
+        """What to send back about a finished reply (or WorkResult), or "": claims that don't
+        match the agent's notes and what it read, and web pages it links none of
+        (app/reply_check.py). Once per job, whatever comes of it."""
+        deps.reply_checked = True
+        worker = isinstance(output, WorkResult)
+        reply = f"{output.summary}\n\n{output.details}".strip() if worker else str(output)
+        pages = [] if worker else reply_check.unlinked(reply, deps.opened)
+        found = reply_check.weekdays(reply, clock.now().date())
+        try:
+            notes = await self._notes(deps.job_id, deps)
+            if reply_check.worth_it(reply, deps.read, notes):
+                await self.broker.publish(deps.thread_id, "checking", agent=agent.name, agent_id=agent.id,
+                                          job_id=deps.job_id, depth=deps.depth)
+                asked = asked if isinstance(asked, str) else next(
+                    (p.content for m in messages for p in m.parts
+                     if isinstance(p, UserPromptPart) and isinstance(p.content, str)), "")
+                window, _ = await context.window_for(agent)
+                read = list(deps.read)
+                answer = await self._ask_planner(
+                    agent, reply_check.RULES,
+                    reply_check.prompt(nextactions.recall_text(asked), reply, read, notes, reply_check.room(window)),
+                    deps, "checking the reply", level=reply_check.LEVEL, timeout=reply_check.TIMEOUT)
+                found += reply_check.findings(answer, reply, read, notes, reply_check.conversation(messages))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # never keep a finished reply from going out
+            log.warning("reply check: couldn't check %s's reply for job %s: %s", agent.name, deps.job_id, e)
+        if found:
+            log.info("reply check: %s's reply for job %s: %d claim(s) sent back", agent.name, deps.job_id, len(found))
+        return reply_check.nudge(found, pages)
+
+    async def _planning_model(self, agent: AgentDef, level: str | None = None):
+        """The agent's own main model, counted on the Activity page, at `level` or its planning
+        level (plan_thinking, else high).
 
         It used to plan with less thinking than its steps ran with: Hi-Tech, set to high,
         planned at low (134 reasoning tokens on Basalt's qwen4 against high's 1,089), the
@@ -3738,19 +3796,21 @@ class Runtime:
         model = activity.MeteredModel(build_agent_model(agent), redis=self.broker.r, agent_id=agent.id,
                                       agent_name=agent.name, model=agent.model or "",
                                       provider_id=agent.provider_id)
-        merged = {**(await thinking.settings_for(agent, override=nextactions.plan_level(agent)) or {}),
+        merged = {**(await thinking.settings_for(agent, override=level or nextactions.plan_level(agent)) or {}),
                   **limit_settings(agent)}
         return model, (ModelSettings(**merged) if merged else None)
 
-    async def _ask_planner(self, agent: AgentDef, rules: str, text: str, deps: RunDeps, what: str) -> str:
-        model, model_settings = await self._planning_model(agent)
+    async def _ask_planner(self, agent: AgentDef, rules: str, text: str, deps: RunDeps, what: str, *,
+                           level: str | None = None, timeout: float | None = None) -> str:
+        """One request beside the agent's run, with no tools: plans, and the reply check."""
+        model, model_settings = await self._planning_model(agent, level)
         planner = Agent(model, instructions=rules, name=f"{agent.name} ({what})",
                         model_settings=model_settings)
         started = asyncio.get_running_loop().time()
         usage, ok = None, False
         try:
             result = await asyncio.wait_for(planner.run(text, conversation_id=deps.thread_id),
-                                            nextactions.PLAN_TIMEOUT)
+                                            timeout or nextactions.PLAN_TIMEOUT)
             usage, ok = result.usage, True
             return str(result.output)
         finally:
@@ -4668,7 +4728,10 @@ class Runtime:
             await rt.broker.publish(ctx.deps.thread_id, "note", job_id=ctx.deps.job_id,
                                     agent=me.name, agent_id=me.id, n=r["n"],
                                     text=text.strip()[:2000], depth=ctx.deps.depth)
-            return {"saved": True, "n": r["n"], "room_bytes": r["room"]}
+            wrong = reply_check.weekdays(text, clock.now().date())
+            return {"saved": True, "n": r["n"], "room_bytes": r["room"],
+                    **({"check_dates": " ".join(f"\"{w['claim']}\": {w['why']}" for w in wrong)
+                        + " Check the source, and add a corrected note."} if wrong else {})}
 
         async def read_notes(ctx: RunContext[RunDeps], job_id: str | None = None,
                              offset: int = 0) -> dict:

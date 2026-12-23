@@ -56,6 +56,17 @@ LONG = "<html><body><article>" + "".join(
 DATED = """<html><head><title>Dated</title><meta property="article:published_time"
 content="2026-12-09T10:00:00Z"></head><body><article><p>""" + PARA + """</p></article></body></html>"""
 
+# Pages a browser fills in: nothing to read here but their own scripts, or a notice.
+SCRIPT_ONLY = """<html><head><title>Portal</title><script>window._settings = 1;</script></head><body>
+<div id="root"></div><script>(()=>{"use strict";let e,t,n;var x={};function q(e){var t=x[e];
+if(void 0!==t)return t.exports;return !!(e&&t)}})();""" + "var a=function(){return 1};" * 200 + """</script></body></html>"""
+NOTICE = """<html><head><title>JavaScript is disabled</title></head><body><h1>JavaScript is disabled</h1>
+<p>In order to continue, we need to verify that you're not a robot. Enable JavaScript and then reload the page.</p>
+<script src="/challenge.js"></script></body></html>"""
+ABOUT_JS = "<html><head><title>JS</title></head><body><article>" + "".join(
+    f"<p>{i}. Sites that show nothing when JavaScript is disabled are hard for readers. {PARA}</p>" for i in range(8)
+) + "</article></body></html>"
+
 SEARCH = {"query": "proxmox 9.1", "results": [
     {"title": "Proxmox VE 9.1 released", "url": "https://example.test/pve-9-1",
      "content": "New <b>kernel</b> and ZFS 2.4", "engines": ["duckduckgo", "brave"],
@@ -78,6 +89,9 @@ class Site(BaseHTTPRequestHandler):
             "/blog": ("text/html", BLOG),
             "/article": ("text/html", ARTICLE),
             "/dated": ("text/html", DATED),
+            "/script-only": ("text/html", SCRIPT_ONLY),
+            "/notice": ("text/html", NOTICE),
+            "/about-js": ("text/html", ABOUT_JS),
             "/private/secret": ("text/html", ARTICLE),
             "/long": ("text/html", LONG),
             "/robots.txt": ("text/plain", "User-agent: *\nDisallow: /private/\n"),
@@ -171,6 +185,15 @@ async def test_fetch_page_returns_the_article_not_the_clutter(reader, site):
 
 async def test_a_page_comes_with_its_publication_date_if_it_gives_one(reader, site):
     assert (await _call(reader, "fetch_page", url=f"{site}/dated"))["published"] == "2026-12-09"
+
+
+async def test_a_page_that_shows_nothing_without_javascript_is_an_error(reader, site):
+    for path, why in (("script-only", "filled in by JavaScript"), ("notice", "notice to browsers")):
+        out = await _call(reader, "fetch_page", url=f"{site}/{path}")
+        assert why in out["error"] and "don't cite it" in out["error"] and "text" not in out
+    # An article about it is one.
+    out = await _call(reader, "fetch_page", url=f"{site}/about-js")
+    assert "hard for readers" in out["text"]
 
 
 async def test_long_pages_come_back_in_parts(reader, site):

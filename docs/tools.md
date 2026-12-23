@@ -94,6 +94,7 @@ Register it under **Settings → Tool servers**: HTTP, `http://web-reader:8800/m
 
 **Behaviour:**
 - `fetch_page` honours `robots.txt` (`WEBREADER_RESPECT_ROBOTS=false` to turn that off) and returns at most 12,000 characters per call (**Text per read** on Settings → System → Tools).
+- A page that shows nothing without JavaScript, or only a notice to browsers ("verify you're not a robot"), comes back as an error that says so, not as text. The agent is told it hasn't seen the page and to look for the same report elsewhere, or to use a desktop.
 - Downloads are capped at 5 MB, and redirects are followed hop by hop.
 - **LAN addresses are refused by default.** Agents read untrusted web content, and a page could try to talk one into probing your network. To let agents read specific internal sites, list them under **Internal sites agents may read** on Settings → System → Tools (for example `wiki.example.com`).
 

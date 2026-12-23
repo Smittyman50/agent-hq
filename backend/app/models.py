@@ -200,6 +200,8 @@ class AgentDef(SQLModel, table=True):
     # started there first. off, flag (sent either way, marked) or block (goes back to the
     # agent until it starts). It runs the program without an approval card.
     launch_check: str = "off"
+    # The voice its replies are read aloud in (app/speech.py); empty = the default voice.
+    voice: str = ""
     # Set on sub-agents themselves: temporary agents created by another agent for one task.
     # They are hidden from agent lists, can't delegate or spawn, and retire when done.
     is_subagent: bool = Field(default=False, index=True)

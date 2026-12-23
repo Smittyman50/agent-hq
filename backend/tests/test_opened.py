@@ -137,6 +137,17 @@ def test_what_counts_as_a_page():
         assert page("fetch_page", {"url": lab}, {**ok, "url": lab}) is None
 
 
+def test_a_notice_or_a_page_of_script_was_not_read():
+    # Other tool servers' readers may hand these over as if they were pages.
+    script = "(()=>{var e=1;function q(e){return !!(e&&t)}window.x=q;})();" * 40
+    for text in ("JavaScript is disabled. In order to continue, enable JavaScript.", script):
+        assert opened.from_call("fetch_page", {"url": NEWS}, {"url": NEWS, "text": text}) is None
+    article = "The function of the committee is to report. " * 30 + "Sites need care when JavaScript is disabled."
+    code = "To add two numbers, write this:\n\ndef add(a, b):\n    return a + b\n\nThe function returns the sum. " * 6
+    for text in (article, code):
+        assert opened.from_call("fetch_page", {"url": NEWS}, {"url": NEWS, "text": text})["url"] == NEWS
+
+
 def test_pages_opened_in_a_browser():
     def shown(url, title):
         return f"### Page state\n- Page URL: {url}\n- Page Title: {title}\n- Page Snapshot: ..."

@@ -240,6 +240,11 @@ TABS: tuple[tuple[str, str, tuple[Group, ...]], ...] = (
              "How often a job is started again when its worker dies. After that it's marked failed, so one bad "
              "job can't crash workers for ever.",
              least=1, most=10),
+        Item("check_replies", "Check replies against what was read",
+             "Before a reply goes out, its claims are compared with the agent's notes and what its tools returned, "
+             "and what doesn't match goes back once to be fixed. One more request for each reply that rests on "
+             "something the agent read.",
+             "bool"),
         Item("tools_on_demand", "Load tools on demand",
              "Each request carries only the tools the agent is likely to use. Off: all of them, every time.",
              "bool"),

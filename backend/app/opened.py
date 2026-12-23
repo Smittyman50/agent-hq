@@ -49,6 +49,24 @@ _PAGE_URL = re.compile(r"^\s*-?\s*Page URL:\s*(\S+)", re.M)
 _PAGE_TITLE = re.compile(r"^\s*-?\s*Page Title:[ \t]*(.*)$", re.M)
 
 
+# A page that came back as a notice, or as its own scripts: nothing was read. Agent HQ's web
+# reader says so itself; other servers' readers may not. A notice is short: an article about
+# JavaScript isn't one.
+_NOTICE = re.compile(r"javascript (?:is |has been )?(?:disabled|required|not enabled)|(?:enable|turn on|requires?) "
+                     r"javascript|not a robot|you(?:'|’)?re (?:a )?human|you are (?:a )?human|checking your browser|"
+                     r"just a moment|access denied|unusual traffic|captcha", re.I)
+_CODE = re.compile(r"[{};]|=>|function\s*\(|\bvar \b|\bwindow\.|&&|\|\|")
+
+
+def unreadable(text: str) -> bool:
+    """Whether a page's text is only a notice to a browser, or script code, not something read."""
+    text = text.strip()
+    if len(text) < 700 and _NOTICE.search(text):
+        return True
+    start = text[:3000]
+    return "function" in start and len(start) > 300 and len(_CODE.findall(start)) > len(start) / 40
+
+
 def key(url: str) -> str:
     """One page, however its address was written: no scheme, www, fragment or last slash."""
     u = re.sub(r"^https?://(www\.)?", "", (url or "").strip(), flags=re.I)
@@ -89,7 +107,8 @@ def from_call(tool: str, args: dict | None, result: Any) -> dict | None:
                 result = json.loads(result)
         about = result if isinstance(result, dict) else {}
         text = _text(result)
-        if about.get("error") or "error" in about and not text or not text.strip() or _FAILED.match(text):
+        if about.get("error") or "error" in about and not text or not text.strip() or _FAILED.match(text) \
+                or unreadable(text):
             return None
         url, title = str(about.get("url") or asked), str(about.get("title") or "")
         date = str(about.get("published") or "")

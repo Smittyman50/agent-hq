@@ -4,10 +4,12 @@ import { Router, RouterLink } from '@angular/router';
 import { AgentDef, Api, ProviderInfo, ToolServer, blankAgent, defaultSubagentLimits, AgentContextInfo, ThinkingSupport, Resource, ResourceKind } from './api.service';
 import { ModelPicker } from './model-picker';
 import { Avatar } from './avatar';
+import { Voice } from './voice';
+import { VoicePicker } from './voice-picker';
 
 @Component({
   selector: 'hq-agents',
-  imports: [FormsModule, ModelPicker, Avatar, RouterLink],
+  imports: [FormsModule, ModelPicker, Avatar, RouterLink, VoicePicker],
   template: `
   <div class="split">
     <aside class="list">
@@ -57,6 +59,11 @@ import { Avatar } from './avatar';
             <input name="pronouns" [(ngModel)]="d.pronouns" placeholder="e.g. he/him, she/her, they/them" list="pronoun-list"></label>
           <datalist id="pronoun-list"><option value="he/him"><option value="she/her"><option value="they/them"><option value="it/its"></datalist>
         </div>
+        @if (speech.info()?.enabled || d.voice) {
+          <div class="voice-row"><span>Voice <small>its replies are read aloud in it</small></span>
+            <hq-voice-picker label="Voice" none="Default voice" [voice]="d.voice ?? ''" (voiceChange)="d.voice = $event"
+              [says]="'Hello, ' + (d.name || 'your agent') + ' here. This is how I sound.'" /></div>
+        }
         <label>Description <small>shown to other agents deciding whom to delegate to</small>
           <input name="description" [(ngModel)]="d.description"></label>
         <label>Instructions
@@ -401,6 +408,7 @@ import { Avatar } from './avatar';
 })
 export class AgentsPage implements OnInit {
   private api = inject(Api);
+  speech = inject(Voice);
   private router = inject(Router);
   agents = signal<AgentDef[]>([]);
   servers = signal<ToolServer[]>([]);
@@ -503,7 +511,7 @@ export class AgentsPage implements OnInit {
   addProvider: string | null = null;
   addModel = '';
 
-  ngOnInit() { this.load(); }
+  ngOnInit() { this.load(); this.speech.load(); }
 
   nextActionsHint(mode: string) {
     if (mode === 'off') return 'Every request runs as one run, as before. One that gets stuck can start fresh, but has no steps to split.';

@@ -78,6 +78,7 @@ flowchart LR
 - **Delegation:** supervisors hand tasks to other agents, in the foreground or the background, and get structured results back, including the sources the work rests on (URL, title, displayed date), so claims can be checked without redoing the research.
 - **Huddles:** several agents in one chat, addressed with @mentions (or @huddle for everyone).
 - **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption. Every point you asked for has a step, and the reply says which weren't met or checked. Message an agent while it works and it adjusts at its next action, or right away with Send now. You can steer the agents it delegated to as well.
+- **Checked replies:** before a reply goes out, its claims are compared with the agent's notes and what it read, and what doesn't match goes back once with the quote.
 - **Standing goals:** a Kanban board per agent (Backlog, Ready, In progress, Done) with WIP limits. You approve proposed goals and confirm done claims. With a team, an agent works a goal's actions in parallel with other agents or sub-agents.
 - **Scheduled tasks:** plain-language or cron schedules, each run in its own conversation.
 - **Sub-agents:** off, ask or allowed per agent, with limits and a usage ledger. Agents that may not spawn can request it, and duplicates of an existing agent are refused.
@@ -98,6 +99,10 @@ flowchart LR
 - Scripts with tools: many tool calls in one step, each still going through approvals and tracing.
 - Agents try what they build and look at what they make: real key presses in terminal programs, an optional check that a program starts before it's sent, and a look at their own charts and pages.
 - Take control of an agent's desktop yourself, for example to sign in to a site, then hand it back.
+
+**Voice** ([Voice](docs/voice.md))
+
+- Talk to agents with the microphone and hear their replies, each agent in its own voice. Set up from **Settings → Voice**; it runs on your server's CPU, and recordings aren't kept.
 
 **Memory and knowledge** ([Memory and knowledge](docs/memory-and-knowledge.md))
 - Long-term memory with keyword and embedding search.
@@ -160,6 +165,7 @@ To run it from source for development instead, see [Getting started](docs/gettin
 | [Lab alerts](docs/lab-alerts.md) | Sending alerts from your systems to agents through webhooks |
 | [Desktops and workbenches](docs/desktops-and-workbenches.md) | Workbenches, scripts with tools, desktops, taking control |
 | [Memory and knowledge](docs/memory-and-knowledge.md) | Long-term memory, scratch pads, attachments and videos, the knowledge library |
+| [Voice](docs/voice.md) | Talking to agents, replies read aloud, voices, speed |
 | [Learning](docs/learning.md) | Skills, the learning loop, your profile, evals |
 | [Notifications](docs/notifications.md) | Telegram, Discord and MQTT channels |
 | [Sentry](docs/sentry.md) | The independent watcher: its rules, alerts, separation of duty, setup |

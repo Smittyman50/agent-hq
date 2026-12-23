@@ -49,6 +49,7 @@ export const routes: Routes = [
       { path: 'learning', loadComponent: () => import('./learning.page').then(m => m.LearningPage) },
       { path: 'evals', loadComponent: () => import('./evals.page').then(m => m.EvalsPage) },
       { path: 'profile', loadComponent: () => import('./profile.page').then(m => m.ProfilePage) },
+      { path: 'voice', loadComponent: () => import('./voice.page').then(m => m.VoicePage) },
       { path: 'tools', loadComponent: () => import('./tools.page').then(m => m.ToolsPage) },
       { path: 'resources', loadComponent: () => import('./resources.page').then(m => m.ResourcesPage) },
       { path: 'events', loadComponent: () => import('./events.page').then(m => m.EventsPage) },

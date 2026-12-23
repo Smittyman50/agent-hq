@@ -17,6 +17,7 @@ import { ProfileProposalCard } from './profile-proposal-card';
 import { KnowledgeProposalCard } from './knowledge-proposal-card';
 import { GoalCard } from './goal-card';
 import { Workspace } from './workspace';
+import { Voice } from './voice';
 
 interface Activity { ts: string; text: string; kind: string; depth: number; agent?: string; }
 /** A file an agent made in this chat, as listed under Outputs. */
@@ -118,6 +119,12 @@ function sourcesMd(list: unknown): string {
           @if (memberError()) { <span class="upload-note err">{{ memberError() }}</span> }
           @if (working()) { <span class="pill live">{{ workingName() ? workingName() + ' working…' : 'working…' }}</span> }
           <span class="spacer"></span>
+          @if (voice.usable()) {
+            <button type="button" class="ghost outputs-toggle" [class.on]="voice.readAloud()" [attr.aria-pressed]="voice.readAloud()"
+                    (click)="voice.setReadAloud(!voice.readAloud())" aria-label="Read aloud"
+                    [title]="voice.readAloud() ? 'Stop reading new replies aloud' : 'Read new replies aloud'">
+              <hq-icon [name]="voice.readAloud() ? 'speaker' : 'speaker-off'" [size]="15" /></button>
+          }
           <button type="button" class="ghost outputs-toggle" [class.on]="showOutputs()" (click)="toggleOutputs()"
                   [title]="showOutputs() ? 'Hide the Outputs panel' : 'Show the files made in this chat'">
             <hq-icon name="package" [size]="15" /> Outputs
@@ -294,11 +301,16 @@ function sourcesMd(list: unknown): string {
                     </details>
                   }
                 }
-                @if (m.meta?.['job_id'] || canReply(m)) {
+                @if (m.meta?.['job_id'] || canReply(m) || voice.usable()) {
                   <div class="rate" [class.rated]="!!fb(m)">
                     @if (canReply(m)) {
                       <button type="button" class="rate-btn" [title]="'Reply to ' + agentName(m.agent_id)" (click)="replyTo(m)">
                         <hq-icon name="reply" [size]="14" /></button>
+                    }
+                    @if (voice.usable()) {
+                      <button type="button" class="rate-btn" [class.on]="voice.reading() === m.id" (click)="voice.toggle(m.id)"
+                              [title]="voice.reading() === m.id ? 'Stop reading' : 'Read this aloud'">
+                        <hq-icon [name]="voice.reading() === m.id ? 'square' : 'speaker'" [size]="14" /></button>
                     }
                     @if (m.meta?.['job_id']) {
                     <button type="button" class="rate-btn" [class.on]="fb(m)?.rating === 'up'"
@@ -385,6 +397,18 @@ function sourcesMd(list: unknown): string {
               <hq-icon name="x" [size]="14" /></button>
           </div>
         }
+        @if (voice.recording() || voice.transcribing() || voice.error()) {
+          <div class="composer-files" role="status">
+            @if (voice.recording()) {
+              <span class="upload-note rec-note"><span class="rec-dot"></span> Listening… tap the microphone again to finish</span>
+              <button type="button" class="linklike" (click)="voice.drop()">Cancel</button>
+            } @else if (voice.transcribing()) { <span class="muted upload-note">Writing down what you said…</span> }
+            @if (voice.error(); as e) {
+              <span class="upload-note err">{{ e }}</span>
+              <button type="button" class="linklike" (click)="voice.error.set('')">Dismiss</button>
+            }
+          </div>
+        }
         @if (pending().length || uploading() || uploadError()) {
           <div class="composer-files">
             <hq-files [files]="pending()" [removable]="true" (remove)="unattach($event)" />
@@ -397,6 +421,13 @@ function sourcesMd(list: unknown): string {
             <hq-icon name="paperclip" [size]="17" />
             <input type="file" multiple hidden (change)="pick($event)">
           </label>
+          @if (voice.usable()) {
+            <button type="button" class="mic" [class.on]="voice.recording()" [disabled]="voice.transcribing()"
+                    (pointerdown)="micDown($event)" (pointerup)="micUp()" (click)="micKey($event)" (contextmenu)="$event.preventDefault()"
+                    [attr.aria-pressed]="voice.recording()" aria-label="Talk"
+                    [title]="voice.micProblem() || (voice.recording() ? 'Finish' : 'Talk: tap to start and again to finish, or hold')">
+              <hq-icon [name]="voice.recording() ? 'square' : 'mic'" [size]="17" /></button>
+          }
           @if (mentionOptions().length) {
             <div class="mention-menu" role="listbox">
               @for (a of mentionOptions(); track a.id; let i = $index) {
@@ -620,6 +651,7 @@ function sourcesMd(list: unknown): string {
 export class ChatPage implements OnInit, OnDestroy {
   private api = inject(Api);
   ws = inject(Workspace);
+  voice = inject(Voice);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private sanitizer = inject(DomSanitizer);
@@ -854,10 +886,40 @@ export class ChatPage implements OnInit, OnDestroy {
 
   ngOnInit() {
     this.ws.reload();  // pick up agent edits made under Settings
+    this.voice.load();
     this.route.paramMap.subscribe(p => this.select(p.get('id')));
   }
 
-  ngOnDestroy() { this.sub?.unsubscribe(); clearInterval(this.deskTimer); }
+  ngOnDestroy() {
+    this.sub?.unsubscribe();
+    clearInterval(this.deskTimer);
+    this.voice.drop();
+    this.voice.quiet();
+  }
+
+  // ---- talking: tap the microphone to start and to finish, or hold it while you talk (voice.ts)
+  private micAt = 0;
+  micDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    if (this.voice.recording()) { this.micAt = 0; this.voice.finish(); return; }
+    this.micAt = Date.now();
+    this.voice.record(text => this.heard(text));
+  }
+  micUp() {
+    if (this.micAt && Date.now() - this.micAt > 600) this.voice.finish();  // held: letting go finishes
+    this.micAt = 0;
+  }
+  /** Enter or Space on the button: a click no pointer made. */
+  micKey(e: MouseEvent) {
+    if (e.detail) return;
+    if (this.voice.recording()) this.voice.finish(); else this.voice.record(text => this.heard(text));
+  }
+  private heard(text: string) {
+    const alone = !this.draft.trim();
+    this.draft = alone ? text : `${this.draft.trimEnd()} ${text}`;
+    if (alone && this.voice.sendAtOnce()) this.send();
+    else setTimeout(() => this.draftBox()?.nativeElement.focus());
+  }
 
   constructor() {
     effect(() => {
@@ -891,6 +953,8 @@ export class ChatPage implements OnInit, OnDestroy {
 
   select(id: string | null) {
     this.sub?.unsubscribe();
+    this.voice.drop();
+    this.voice.quiet();
     this.threadId.set(id);
     this.viewing.set(new Set());
     this.showOutputs.set(false);
@@ -964,6 +1028,7 @@ export class ChatPage implements OnInit, OnDestroy {
         if (!this.messages().some(m => m.id === ev['message'].id)) {
           this.messages.update(ms => [...ms, ev['message']]);
           if (ev['message'].role !== 'event') this.ws.touchThread(ev['message'].thread_id, ev['message'].created_at);
+          if (ev['message'].role === 'agent') this.voice.arrived(ev['message'].id);
           this.scroll();
         }
         break;
@@ -1026,6 +1091,7 @@ export class ChatPage implements OnInit, OnDestroy {
         if (ev['job_id']) this.addNote(String(ev['job_id']), { n: Number(ev['n']), text: String(ev['text'] ?? '') });
         break;
       case 'planning': this.log(ev, `${ev['agent']} is deciding whether to break this into next actions`, 'queue'); break;
+      case 'checking': this.log(ev, `${ev['agent']} is checking its reply against what it read`, 'queue'); break;
       case 'plan': {
         const p = ev['plan'] as Plan;
         if (!p || p.thread_id !== this.threadId()) break;

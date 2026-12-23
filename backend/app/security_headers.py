@@ -11,7 +11,8 @@ site, or framing the app:
   frontend/angular.json for this reason)
 - styles from this site plus inline styles, which Angular's component styles and the
   sign-in QR code use
-- images from this site, data: and blob: URLs; fetches and WebSockets to this site only
+- images from this site, data: and blob: URLs; sound from this site and blob: URLs (replies
+  read aloud); fetches and WebSockets to this site only
 - frames: only this site, and the agent desktops' viewers, which Caddy serves on a port of
   their own (AHQ_VIEWER_PORT): /desktops/… here redirects there
 - nobody else may frame the app (frame-ancestors, plus X-Frame-Options for old browsers)
@@ -32,6 +33,7 @@ CSP = "; ".join((
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
     "connect-src 'self'",
     "frame-src 'self'",
     "frame-ancestors 'self'",

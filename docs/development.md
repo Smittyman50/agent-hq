@@ -31,6 +31,7 @@ They cover:
 - MQTT matching, cooldowns and a real broker end to end
 - the Postgres database and checkpointer with two workers
 - long-term memory: keyword and embedding search, scopes, retire/restore/supersede, recall added to instructions, capturing delegations and events without duplicates, agent memory tools, tidy-up with and without a model, re-embedding, and the same search on Postgres + pgvector (via PGlite)
+- voice, against a fake Docker engine and a fake speech server over real HTTP: deploying from the UI, downloading the models, the round-trip check (and a server that speaks but hears nonsense), restarts after three failed looks, removal; recordings to text with agent names as a hint, silence giving no words, bad and oversized recordings; replies read in their agent's voice, falling back when a voice is gone, an empty answer reported; and what a Markdown reply sounds like, in short parts and cut when long
 - the local embedder, against a fake Docker engine and a fake text-embeddings-inference server over real HTTP: deploying from the UI (the right image for x86 and ARM, pulling once, the container, network, volume and limits), switching memory to it and re-embedding memories and knowledge documents through it, starting while the model loads, a failed pull, refusing bad settings and missing Docker access, checks that catch nonsense, NaN and failing embeddings and restart it after three in a row, an unreachable embedder, bringing back a removed or stopped container, recreating on new settings with the model kept, the log shown when it never starts, removing it (model kept unless asked) with memory falling back to keywords at once, and the deploy script's check
 - tracing: one trace across two workers for a turn and its delegation, background reports joining that trace, session IDs and Phoenix span types on every span, and no screenshot data in spans
 - avatars: animated GIF served untouched plus a still first frame, validation, keeping them through agent edits and export/import
@@ -124,6 +125,7 @@ backend/app/
   huddles.py         huddles: members, lead, @mentions, per-agent checkpoints, catch-up
   huddle_router.py   the huddle router: a model picks who answers a message that mentions nobody
   scratchpad.py      scratch pads: per-job notes in Valkey, outside the context window
+  reply_check.py     a reply compared with the notes and what was read, before it goes out
   nextactions.py     next actions: big requests planned and worked one step at a time
   version.py         the version shown in the API and on Settings → System
   clock.py           the current date and time every agent is told (AHQ_TIMEZONE)

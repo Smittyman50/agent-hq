@@ -20,6 +20,7 @@
 #   5. waits for /api/health, reloads Caddy if its Caddyfile changed, and checks that no
 #      service exited
 #   6. if the local embedder is deployed (Settings -> Memory), checks that it still embeds
+#      (and, if voice is on, that the speech service works: only a warning)
 #
 # Settings (environment variables; all optional when run from the checkout):
 #   AHQ_DEPLOY_DIR          the Agent HQ checkout (default: the one this script is in)
@@ -260,6 +261,12 @@ if ! docker compose exec -T hq python -m app.embedder check "$EMBEDDER_WAIT"; th
   docker logs --tail 30 ahq-embedder 2>&1 || true
   die "Agent HQ is up, but the local embedder fails its check (its log is above; Settings -> Memory shows more). Memory search uses keywords until it works again."
 fi
+
+# The speech service (Settings -> Voice), the same way. It's a convenience, so one that isn't
+# working is a warning, not a failed deploy.
+log "Checking the speech service"
+docker compose exec -T hq python -m app.speech check 60 \
+  || echo "WARNING: the speech service fails its check (Settings -> Voice shows why). Typing still works."
 
 if [ "$PRUNE" = 1 ]; then
   docker image prune -f >/dev/null

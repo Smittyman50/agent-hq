@@ -126,6 +126,9 @@ class Settings:
     # Off everywhere with AHQ_NEXT_ACTIONS=0 (each agent also has its own mode); the most
     # steps one plan may have, and how many times one request may be replanned.
     next_actions_enabled: bool = field(default_factory=lambda: _env("NEXT_ACTIONS", "1").lower() not in ("0", "false", "no"))
+    # Compare a reply with the agent's notes and what it read before it goes out
+    # (app/reply_check.py). One more request for each reply that rests on something it read.
+    check_replies: bool = field(default_factory=lambda: _env("CHECK_REPLIES", "1").lower() not in ("0", "false", "no"))
     # Offer each model call only the tools the agent is likely to use; the rest load on demand
     # (app/tool_offer.py). 0 offers every tool on every call, as before.
     tools_on_demand: bool = field(default_factory=lambda: _env("TOOLS_ON_DEMAND", "1").lower() not in ("0", "false", "no"))
@@ -214,6 +217,13 @@ class Settings:
     embedder_check_interval: float = field(default_factory=lambda: float(_env("EMBEDDER_CHECK_INTERVAL", "60")))
     # An HTTP proxy the embedder downloads its model through, if your network needs one.
     embedder_proxy: str = field(default_factory=lambda: _env("EMBEDDER_PROXY", ""))
+    # The speech service (app/speech.py), deployed from Settings -> Voice: its image (empty =
+    # Speaches for CPU), the address hq reaches it at, seconds between looks at it, and an HTTP
+    # proxy it downloads its models through, if your network needs one.
+    speech_image: str = field(default_factory=lambda: _env("SPEECH_IMAGE", ""))
+    speech_url: str = field(default_factory=lambda: _env("SPEECH_URL", "http://speech:8000").rstrip("/"))
+    speech_check_interval: float = field(default_factory=lambda: float(_env("SPEECH_CHECK_INTERVAL", "60")))
+    speech_proxy: str = field(default_factory=lambda: _env("SPEECH_PROXY", ""))
     # A shared desktop is used by one conversation at a time. Another waits this long for
     # it (seconds), and a conversation keeps it this long after its last desktop call.
     desktop_lease_wait: float = field(default_factory=lambda: float(_env("DESKTOP_LEASE_WAIT", "600")))

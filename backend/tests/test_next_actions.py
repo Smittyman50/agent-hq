@@ -967,6 +967,19 @@ def test_a_list_of_the_same_check_is_one_run():
     assert "already one step of a larger plan" in nested
 
 
+def test_the_reply_gets_the_notes_and_the_whole_results():
+    # Told only that its notes were there, an agent wrote its reply without opening them (2026-12-22).
+    long = "a" * 3000 + " the seventeenth item"
+    plan = {"steps": [{"n": 1, "title": "Attacks", "status": "done", "summary": long, "details": "d" * 2000 + " end of it"},
+                      {"n": 2, "title": "Economy", "status": "done", "summary": "Oil up"}]}
+    text = nextactions.final_prompt("r", plan, worker=False, notes="1. Traffic is 80% restored (Example, Dec 22)")
+    assert "the seventeenth item" in text and "end of it" in text
+    assert "1. Traffic is 80% restored" in text and "check each claim against them" in text and "read_notes" not in text
+    small = nextactions.final_prompt("r", plan, worker=False, notes="n" * 9000, room=nextactions.final_room(4096))
+    assert len(small) < 9000 and "(the rest: read_notes)" in small
+    assert "Your notes from the steps" not in nextactions.final_prompt("r", plan, worker=False)
+
+
 # The scheduled request that ran as one run of 17 seconds (2026-12-22).
 NEWS_TASK = ("Review the latest news headlines and give me an update on how the war is progressing. I want to know "
              "how it's affecting the economy, if there have been any major attacks, and if there is any end in sight.")

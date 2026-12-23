@@ -183,10 +183,32 @@ async def _robots_allow(client: httpx.AsyncClient, url: str) -> bool:
     return parser is None or parser.can_fetch(USER_AGENT, url)
 
 
+_HIDDEN = re.compile(r"<(script|style|noscript|template|svg|iframe|head)\b[^>]*>.*?</\1\s*>|<!--.*?-->", re.I | re.S)
+
+
 def _plain(html: str, limit: int) -> str:
-    text = re.sub(r"<[^>]+>", " ", html or "")
+    text = re.sub(r"<[^>]+>", " ", _HIDDEN.sub(" ", html or ""))
     text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+# A page a browser would fill in, or a check that it is a browser: short, and nothing to read.
+# Seen 2026-12-22: a news portal's pages came back as 12,000 characters of their own script,
+# as if they had been read, and the agent cited them.
+_NOTICE = re.compile(r"javascript (?:is |has been )?(?:disabled|required|not enabled)|(?:enable|turn on|requires?) "
+                     r"javascript|not a robot|you(?:'|’)?re (?:a )?human|you are (?:a )?human|checking your browser|"
+                     r"just a moment|access denied|unusual traffic|captcha", re.I)
+MIN_TEXT = 40  # characters: less than this beside a page's scripts is a title, not a page
+
+
+def _unreadable(text: str, html: str) -> str:
+    """Why a page's text isn't the page, or ""."""
+    text = text.strip()
+    if len(text) < 700 and (m := _NOTICE.search(text)):
+        return f"it only shows a notice to browsers (\"{m.group(0)}\")"
+    if len(text) < MIN_TEXT and "<script" in html.lower():
+        return "its text is filled in by JavaScript"
+    return "" if text else "it has no readable text"
 
 
 # --------------------------------------------------------------------------- tools
@@ -262,9 +284,10 @@ async def fetch_page(url: str, offset: int = 0) -> dict[str, Any]:
         published = str(getattr(meta, "date", None) or "")
         if not text.strip():
             text = _plain(html, _max_chars() * 4)
-            if not text:
-                return {"error": f"{url} has no readable text (it may need JavaScript; "
-                                 "use an agent desktop for it)."}
+        if why := _unreadable(text, html):
+            return {"error": f"{url} couldn't be read: {why}. You haven't seen what it says, so don't cite it. "
+                             "Look for the same report on another site (search for its title), or use an "
+                             "agent desktop if it has to be this page."}
     elif ctype.startswith("text/") or ctype in ("application/json", "application/xml"):
         text = r.text
     else:

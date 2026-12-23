@@ -66,6 +66,7 @@ class AgentIn(BaseModel):
     # A task from inside another agent's plan: decide | one_run (app/nextactions.py)
     from_plan: str = "decide"
     launch_check: str = "off"
+    voice: str = Field(default="", max_length=80, pattern=r"^[\w.:-]*$")  # read aloud in (app/speech.py); "" = the default
 
 
 LIMIT_RANGES = {"concurrent": (1, 10), "per_task": (1, 20), "per_day": (1, 200),

@@ -550,6 +550,8 @@ async def hq(request, tmp_path, monkeypatch, redis_url):
     # Next actions add a planning request to every big enough message; the scripted models
     # here answer one request each, so planning is on only in test_next_actions.py.
     monkeypatch.setenv("AHQ_NEXT_ACTIONS", os.environ.get("AHQ_TEST_NEXT_ACTIONS", "0"))
+    # So does checking a reply against what was read: on only in test_reply_check.py.
+    monkeypatch.setenv("AHQ_CHECK_REPLIES", "0")
     reload_settings()
     db.reset_engine()
     db.init_db()

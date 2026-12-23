@@ -14,6 +14,7 @@ export const SETTINGS_SECTIONS = [
   { path: 'learning', label: 'Learning', icon: 'learning' },
   { path: 'evals', label: 'Evals', icon: 'evals' },
   { path: 'profile', label: 'Profile', icon: 'profile' },
+  { path: 'voice', label: 'Voice', icon: 'mic' },
   { path: 'tools', label: 'Tool servers', icon: 'tools' },
   { path: 'resources', label: 'Resources', icon: 'monitor' },
   { path: 'events', label: 'Events', icon: 'events' },

@@ -78,7 +78,8 @@ PLAN_THINKING = "high"  # the planning level when the agent doesn't set one
 # Effort levels in order, for "is the steps' level below the planner's?". "" (the model's
 # default) and "on" (the provider's default) aren't on the scale.
 ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-CLIP_RESULT = 1500     # characters of a step's details kept on the plan
+CLIP_RESULT = 1500     # characters of a step's details handed to the steps after it
+CLIP_KEPT = 8000       # and kept on the plan, for the reply
 # Sources a step or result rests on (a WorkResult's `sources`) are never clipped: a URL or a
 # displayed date cut short is useless to whoever has to check it. This many, at most, are
 # listed for the final reply; past that the plan keeps them all and the backstop adds them.
@@ -753,14 +754,27 @@ def source_lines(sources: list[dict], limit: int | None = None) -> str:
     return "\n".join(rows)
 
 
-def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | None = None) -> str:
+def final_room(window: int) -> int:
+    """Characters of step results and notes to put in the final prompt, for this window."""
+    return max(6000, min(48_000, int(window * 3.5 * 0.3)))
+
+
+def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | None = None,
+                 notes: str = "", room: int = 24_000) -> str:
+    """`notes`: the job's scratch pad. It's put in, not left to be asked for: told only that it
+    was there, an agent wrote its reply without opening it, from results cut to 900 characters,
+    and turned a figure in its notes around (2026-12-22)."""
+    notes = notes.strip()
+    # The results get what the notes leave, at least half.
+    each = max(900, (room - min(len(notes), room // 2)) // max(1, len(plan["steps"])))
     rows = []
     for s in plan["steps"]:
         row = f"{s['n']}. [{s['status']}] {s['title']}"
-        if s.get("summary"):
-            row += f": {_clip(s['summary'], 900)}"
+        summary = _clip(s.get("summary") or "", each)
+        if summary:
+            row += f": {summary}"
         if s.get("details"):
-            row += f"\n   {_clip(s['details'], 900)}"
+            row += f"\n   {_clip(s['details'], max(300, each - len(summary)))}"
         rows.append(row)
     why = f"\nThe plan stopped early: {plan['stopped_because']}" if plan.get("stopped_because") else ""
     sources = plan_sources(plan)
@@ -781,6 +795,11 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
                 "when a step's result doesn't say how.")
         if missed := uncovered(plan):
             why += " No finished step covers: " + "; ".join(a["text"] for a in missed) + "."
+    if notes:
+        shown = _clip(notes, room // 2)
+        why += (f"\nYour notes from the steps{' (the rest: read_notes)' if len(notes) > len(shown) else ''}:\n{shown}"
+                "\nWrite from the results and these notes, and check each claim against them, the opening summary "
+                "too: who said or did what, which way a figure goes, its date, and what's confirmed or only claimed.")
     to = ("Return your WorkResult to whoever delegated this" if worker
           else "Write your reply to the user")
     if files:
@@ -791,7 +810,7 @@ def final_prompt(request: str, plan: dict, *, worker: bool, files: list[str] | N
             "Use the names the tool results give: a file may be renamed or packed into a zip.")
     return (f"{request}{messages_text(plan)}{FINAL_MARK}"
             + "\n".join(rows) + why +
-            f"\n{to} now, from these results; your scratch pad has the notes (read_notes). "
+            f"\n{to} now, from these results. "
             "Don't redo the work: use tools only to check or fix something small, or to send "
             "the files the steps made that the reply should include. If a step failed or was "
             "skipped, say what's missing.]")
