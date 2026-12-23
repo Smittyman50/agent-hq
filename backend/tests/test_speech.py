@@ -76,6 +76,8 @@ class FakeSpeaches(FakeTEI):
             return JSONResponse({"detail": "Failed to decode audio."}, status_code=415)
         if data == SILENCE or self.mode == "deaf":
             return {"text": "you."}
+        if data.startswith(b"RIFF"):  # a real recording
+            return {"text": "What was said."}
         return {"text": data.removeprefix(b"AUDIO:").rstrip(b"\0").decode()}
 
 
@@ -263,7 +265,8 @@ async def test_a_reply_is_read_in_its_agents_voice(hq, docker, server):
     got = (await hq.http.get(f"/api/speech/messages/{await reply(hq, a, 'All **three** nodes are up.')}")).json()
     assert got == {"voice": "bm_george", "parts": ["All three nodes are up."]}
     r = await hq.http.post("/api/speech/say", json={"text": got["parts"][0], "voice": got["voice"]})
-    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg" and b"three nodes" in r.content
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/pcm" and b"three nodes" in r.content
+    assert r.headers["x-voice"] == "bm_george" and server.said[-1]["response_format"] == "pcm"
 
     mid = await reply(hq, b, "Fine.")
     assert (await hq.http.get(f"/api/speech/messages/{mid}")).json()["voice"] == "af_heart"
@@ -277,7 +280,7 @@ async def test_a_voice_that_went_away_falls_back_and_silence_is_an_error(hq, doc
     await ready(hq)
     r = await hq.http.post("/api/speech/say", json={"text": "hello", "voice": "gone"})
     assert r.status_code == 200 and server.said[-1]["voice"] == "af_heart"
-    monkeypatch.setattr(speech, "pick_voice", lambda v: "gone")
+    monkeypatch.setattr(speech, "stock_voice", lambda v=None: "gone")
     r = await hq.http.post("/api/speech/say", json={"text": "hello"})
     assert r.status_code == 502 and "without any sound" in r.json()["detail"]
 

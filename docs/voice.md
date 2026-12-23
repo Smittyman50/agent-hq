@@ -1,6 +1,6 @@
 # Voice
 
-Talk to agents with the microphone, and have their replies read aloud. It runs on your server's CPU. Nothing goes to a cloud service, and recordings aren't kept.
+Talk to agents with the microphone, and have their replies read aloud. It runs on your server's CPU, with voices from [a speech server of your own](#speech-servers) if you have one. Nothing goes to a cloud service, and what you say isn't kept.
 
 ## Turn it on
 
@@ -38,7 +38,29 @@ Approvals are never given by voice: a request to run a tool waits for your click
 
 ## Voices
 
-The **default voice** is on Settings → Voice. Give an agent its own under **Settings → Agents → Voice**; **Hear it** plays a sample. In a huddle, each agent is read in its own voice. A voice the server no longer has falls back to the default. Kokoro has voices for American and British English and several other languages; each reads its own language best.
+The **default voice** is on Settings → Voice. Give an agent its own under **Settings → Agents → Voice**; **Hear it** plays a sample. In a huddle, each agent is read in its own voice. A voice the server no longer has falls back to the default. A voice can also come from [a speech server of your own](#speech-servers). Kokoro has voices for American and British English and several other languages; each reads its own language best.
+
+## Speech servers
+
+A speech server of your own adds its voices to the stock ones, and can make a voice from a recording. Agent HQ is tested with [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp)'s `tts-server`, which runs Qwen3-TTS (Apache 2.0) on a GPU or a fast CPU. For voices from recordings it needs a **Base** model. Other servers with the same endpoints can work for their built-in voices (`GET /v1/audio/voices`, and `POST /v1/audio/speech` with `response_format: pcm` at 24 kHz).
+
+**Settings → Voice → Add speech server** takes a name and an address, like `http://speech.example.com:8880`, and a key if it needs one. It's tried before it's saved. Its voices then appear wherever a voice is chosen, grouped under the server's name.
+
+- **Sound starts early:** it's passed on to the browser while the server makes it.
+- **When it's away,** a stock voice reads instead, and the chat says so. That needs the speech service above to be on. hq looks at each server every minute, and goes back to it once it answers.
+- **It isn't a model provider.** A speech model can't think for an agent, so it isn't listed with the others.
+
+### A voice from a recording
+
+**+ New voice from a recording**, on a server that can make them:
+
+1. Record it there or choose a file: any sound or video file, 3 to 30 seconds of speech. 10 to 15 seconds of one person talking naturally in a quiet room is best.
+2. Agent HQ cuts the silence off both ends, says what would make it better (too short, too loud, too quiet, noisy), and writes down what's said. Correct the text if it's wrong: the voice is made from both.
+3. Name the voice, say whose it is, and confirm that **this person agreed** to it. Your user name and the date are kept with that.
+
+**Where recordings are kept.** On the speech server alone, if it saves its voices (its list of voices says `"saved": true`). Then back up its folder of voices. If it only has them in memory, Agent HQ keeps the recordings in its database and adds the voices again after the server restarts. Once such a server starts saving them, Agent HQ hands its copies over and deletes them. The API never gives out a recording.
+
+**Deleting a voice** deletes it and its recording on the server first. If that fails, it says so and the voice stays listed. Agents that used it go back to the default voice. **Removing a server** leaves its voices on it.
 
 ## How fast it is
 
@@ -72,5 +94,5 @@ All of these need a sign-in or an API token, like the rest of the API.
 | | |
 |---|---|
 | `POST /api/speech/transcribe` | a recording (form field `file`, up to 25 MB) → `{"text"}` |
-| `POST /api/speech/say` | `{"text", "voice"}` → an MP3 |
+| `POST /api/speech/say` | `{"text", "voice"}` → sound as it's made: raw PCM, 24 kHz, 16-bit, mono. `X-Voice` says which voice speaks |
 | `GET /api/speech/messages/{id}` | a reply as the parts to speak, and its agent's voice (`?brief=true` cuts a long one) |

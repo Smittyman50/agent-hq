@@ -119,7 +119,7 @@ function sourcesMd(list: unknown): string {
           @if (memberError()) { <span class="upload-note err">{{ memberError() }}</span> }
           @if (working()) { <span class="pill live">{{ workingName() ? workingName() + ' working…' : 'working…' }}</span> }
           <span class="spacer"></span>
-          @if (voice.usable()) {
+          @if (voice.canSpeak()) {
             <button type="button" class="ghost outputs-toggle" [class.on]="voice.readAloud()" [attr.aria-pressed]="voice.readAloud()"
                     (click)="voice.setReadAloud(!voice.readAloud())" aria-label="Read aloud"
                     [title]="voice.readAloud() ? 'Stop reading new replies aloud' : 'Read new replies aloud'">
@@ -301,13 +301,13 @@ function sourcesMd(list: unknown): string {
                     </details>
                   }
                 }
-                @if (m.meta?.['job_id'] || canReply(m) || voice.usable()) {
+                @if (m.meta?.['job_id'] || canReply(m) || voice.canSpeak()) {
                   <div class="rate" [class.rated]="!!fb(m)">
                     @if (canReply(m)) {
                       <button type="button" class="rate-btn" [title]="'Reply to ' + agentName(m.agent_id)" (click)="replyTo(m)">
                         <hq-icon name="reply" [size]="14" /></button>
                     }
-                    @if (voice.usable()) {
+                    @if (voice.canSpeak()) {
                       <button type="button" class="rate-btn" [class.on]="voice.reading() === m.id" (click)="voice.toggle(m.id)"
                               [title]="voice.reading() === m.id ? 'Stop reading' : 'Read this aloud'">
                         <hq-icon [name]="voice.reading() === m.id ? 'square' : 'speaker'" [size]="14" /></button>
@@ -397,12 +397,16 @@ function sourcesMd(list: unknown): string {
               <hq-icon name="x" [size]="14" /></button>
           </div>
         }
-        @if (voice.recording() || voice.transcribing() || voice.error()) {
+        @if (voice.recording() || voice.transcribing() || voice.error() || voice.standIn()) {
           <div class="composer-files" role="status">
             @if (voice.recording()) {
               <span class="upload-note rec-note"><span class="rec-dot"></span> Listening… tap the microphone again to finish</span>
               <button type="button" class="linklike" (click)="voice.drop()">Cancel</button>
             } @else if (voice.transcribing()) { <span class="muted upload-note">Writing down what you said…</span> }
+            @if (voice.standIn(); as n) {
+              <span class="muted upload-note">{{ n }}</span>
+              <button type="button" class="linklike" (click)="voice.standIn.set('')">Dismiss</button>
+            }
             @if (voice.error(); as e) {
               <span class="upload-note err">{{ e }}</span>
               <button type="button" class="linklike" (click)="voice.error.set('')">Dismiss</button>

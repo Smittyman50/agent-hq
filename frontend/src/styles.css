@@ -891,3 +891,13 @@ a.file { text-decoration: none; }
 .voice-pick select { width: auto; margin: 0; }
 .voice-pick button { gap: 6px; }
 .voice-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.speech-server { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
+.speech-head, .speech-voice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.speech-voice { padding: 6px 0; border-top: 1px solid var(--line); margin-top: 8px; }
+.speech-url { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speech-acts { display: inline-flex; gap: 8px; }
+.speech-name { flex: 1; min-width: 180px; }
+.speech-voice button { gap: 6px; }
+.speech-new { border-top: 1px solid var(--line); margin-top: 10px; }
+.speech-new blockquote { margin: 6px 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--panel2); border-radius: 0 6px 6px 0; }
+.speech-new audio { width: 100%; margin: 6px 0; }

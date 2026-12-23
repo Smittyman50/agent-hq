@@ -6,16 +6,17 @@ import { Api, SpeechInfo } from './api.service';
 import { Icon } from './icon';
 import { Voice } from './voice';
 import { VoicePicker } from './voice-picker';
+import { SpeechServers } from './speech-servers';
 
 /** Settings → Voice: the speech service, the default voice, and how voice behaves in this browser. */
 @Component({
   selector: 'hq-voice',
-  imports: [FormsModule, DatePipe, RouterLink, Icon, VoicePicker],
+  imports: [FormsModule, DatePipe, RouterLink, Icon, VoicePicker, SpeechServers],
   template: `
   <div class="voice-page embedder">
     <h2>Voice</h2>
     <p class="hint">Talk to agents with the microphone in a chat, and have their replies read aloud. It all runs on
-      this server: recordings are turned into text and dropped, and nothing goes to a cloud service.</p>
+      your own servers: what you say is turned into text and dropped, and nothing goes to a cloud service.</p>
 
     @if (info(); as i) {
       <h3>Speech service</h3>
@@ -62,7 +63,9 @@ import { VoicePicker } from './voice-picker';
       }
       @if (notice()) { <p class="hint inline-hint">{{ notice() }}</p> }
 
-      @if (i.voices.length) {
+      <hq-speech-servers />
+
+      @if (i.can_speak) {
         <h3>Default voice</h3>
         <hq-voice-picker label="Default voice" [voice]="i.voice" (voiceChange)="setVoice($event)" />
         <p class="hint inline-hint">For agents without a voice of their own. Give an agent one on
@@ -75,6 +78,7 @@ import { VoicePicker } from './voice-picker';
           Only the start of long ones <small>about 600 characters; the speaker under a reply always reads all of it</small></label>
         <label class="check"><input type="checkbox" [ngModel]="voice.sendAtOnce()" (ngModelChange)="voice.setSendAtOnce($event)">
           Send what I say right away <small>off: it lands in the message box, so you can check it first</small></label>
+        @if (i.enabled) {
         <h3>Try the microphone</h3>
         @if (voice.micProblem(); as p) { <p class="hint inline-hint">{{ p }}.</p> }
         @else {
@@ -82,6 +86,7 @@ import { VoicePicker } from './voice-picker';
             <hq-icon [name]="voice.recording() ? 'square' : 'mic'" [size]="15" />
             {{ voice.recording() ? 'Stop' : voice.transcribing() ? 'Listening…' : 'Record' }}</button></div>
           @if (heard()) { <p>It heard: <em>{{ heard() }}</em></p> }
+        }
         }
         @if (voice.error()) { <p class="error">{{ voice.error() }}</p> }
       }

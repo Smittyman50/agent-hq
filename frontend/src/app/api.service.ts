@@ -572,7 +572,19 @@ export interface SpeechInfo {
   voice: string; voices: { id: string; name: string; language: string; gender: string }[];
   cpus: number; memory_gb: number; image: string | null; speak_ms: number | null; listen_ms: number | null;
   failures: number; log_tail: string; checked_at: string | null; ok_at: string | null; started_at: string | null;
+  can_speak: boolean; servers: SpeechServer[];
 }
+/** A speech server of your own (app/speech_servers.py). Its voices are chosen by `id`. */
+export interface SpeechServer {
+  id: string; name: string; url: string; has_key: boolean; enabled: boolean; error: string; checked_at: string | null;
+  model: string; saves_voices: boolean; clones: boolean; voices: ServerVoice[];
+}
+export interface ServerVoice {
+  id: string; name: string; here: boolean; agents: string[];
+  /** Set for a voice made in Agent HQ from a recording. */
+  library: { id: string; person: string; seconds: number; confirmed_at: string; confirmed_by: string; copy_here: boolean } | null;
+}
+export interface RecordingCheck { seconds: number; advice: string[]; transcript: string; }
 export interface MemoryStats { total: number; active: number; retired: number; embedded_with_current_model: number; pgvector: boolean; }
 
 export interface DesktopRequest { agent_id: string; agent: string; thread_id: string; reason: string; at: string; }
@@ -993,7 +1005,23 @@ export class Api {
     body.append('file', sound, name);
     return this.http.post<{ text: string }>('/api/speech/transcribe', body);
   }
-  say(text: string, voice: string) { return this.http.post('/api/speech/say', { text, voice: voice || null }, { responseType: 'blob' }); }
+  saveSpeechServer(id: string | null, body: { name: string; url: string; api_key: string | null; enabled: boolean }) {
+    return id ? this.http.put<SpeechInfo>(`/api/speech/servers/${id}`, body) : this.http.post<SpeechInfo>('/api/speech/servers', body);
+  }
+  checkSpeechServer(id: string) { return this.http.post<SpeechInfo>(`/api/speech/servers/${id}/check`, {}); }
+  removeSpeechServer(id: string) { return this.http.delete<SpeechInfo>(`/api/speech/servers/${id}`); }
+  checkRecording(sound: Blob, name: string) {
+    const body = new FormData();
+    body.append('file', sound, name);
+    return this.http.post<RecordingCheck>('/api/speech/recording', body);
+  }
+  addVoice(serverId: string, sound: Blob, fileName: string, v: { name: string; person: string; transcript: string; permission: boolean }) {
+    const body = new FormData();
+    body.append('file', sound, fileName);
+    for (const [k, x] of Object.entries(v)) body.append(k, String(x));
+    return this.http.post<SpeechInfo>(`/api/speech/servers/${serverId}/voices`, body);
+  }
+  deleteVoice(id: string) { return this.http.delete<SpeechInfo>(`/api/speech/voices/${id}`); }
   spokenMessage(id: string, brief: boolean) {
     return this.http.get<{ voice: string; parts: string[] }>(`/api/speech/messages/${id}`, { params: { brief } });
   }

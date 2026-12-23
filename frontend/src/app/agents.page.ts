@@ -59,7 +59,7 @@ import { VoicePicker } from './voice-picker';
             <input name="pronouns" [(ngModel)]="d.pronouns" placeholder="e.g. he/him, she/her, they/them" list="pronoun-list"></label>
           <datalist id="pronoun-list"><option value="he/him"><option value="she/her"><option value="they/them"><option value="it/its"></datalist>
         </div>
-        @if (speech.info()?.enabled || d.voice) {
+        @if (speech.info()?.enabled || speech.info()?.servers?.length || d.voice) {
           <div class="voice-row"><span>Voice <small>its replies are read aloud in it</small></span>
             <hq-voice-picker label="Voice" none="Default voice" [voice]="d.voice ?? ''" (voiceChange)="d.voice = $event"
               [says]="'Hello, ' + (d.name || 'your agent') + ' here. This is how I sound.'" /></div>

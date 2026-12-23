@@ -23,8 +23,8 @@ const LANGUAGES: Record<string, string> = {
           </optgroup>
         }
       </select>
-      <button type="button" class="ghost" (click)="hear()" [disabled]="!speech.usable()"
-              [title]="speech.usable() ? 'Hear this voice' : 'Voice isn\\'t running (Settings → Voice)'">
+      <button type="button" class="ghost" (click)="hear()" [disabled]="!speech.canSpeak()"
+              [title]="speech.canSpeak() ? 'Hear this voice' : 'Voice isn\\'t running (Settings → Voice)'">
         <hq-icon [name]="speech.reading() === sampleId() ? 'square' : 'speaker'" [size]="15" />
         {{ speech.reading() === sampleId() ? 'Stop' : 'Hear it' }}</button>
     </span>`,
@@ -39,13 +39,16 @@ export class VoicePicker {
   sampleId = computed(() => `sample:${this.label()}`);
 
   private voices = computed(() => this.speech.info()?.voices ?? []);
-  missing = computed(() => !!this.voice() && !this.voices().some(v => v.id === this.voice()));
+  missing = computed(() => !!this.voice() && !this.groups().some(g => g.voices.some(v => v.id === this.voice())));
   groups = computed(() => {
     const by = new Map<string, { id: string; name: string; gender: string }[]>();
     for (const v of this.voices()) by.set(v.language, [...(by.get(v.language) ?? []), v]);
     const rank = (l: string) => l.startsWith('en') ? 0 : 1;
-    return [...by].sort(([a], [b]) => rank(a) - rank(b) || (a === 'en-us' ? -1 : b === 'en-us' ? 1 : a.localeCompare(b)))
-      .map(([l, voices]) => ({ name: LANGUAGES[l] ?? (l || 'Other'), voices }));
+    const own = (this.speech.info()?.servers ?? []).filter(s => s.enabled).map(s => ({
+      name: s.name + (s.error ? ' (not answering)' : ''),
+      voices: s.voices.filter(v => v.here).map(v => ({ id: v.id, name: v.name, gender: '' })) })).filter(g => g.voices.length);
+    return own.concat([...by].sort(([a], [b]) => rank(a) - rank(b) || (a === 'en-us' ? -1 : b === 'en-us' ? 1 : a.localeCompare(b)))
+      .map(([l, voices]) => ({ name: LANGUAGES[l] ?? (l || 'Other'), voices })));
   });
   hear() { this.speech.sample(this.sampleId(), this.says(), this.voice()); }
 }

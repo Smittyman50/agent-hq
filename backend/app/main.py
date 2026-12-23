@@ -105,6 +105,9 @@ async def lifespan(app: FastAPI):
         from . import speech as _speech
 
         background.append(asyncio.create_task(_speech.loop()))
+        from . import speech_servers as _speech_servers
+
+        background.append(asyncio.create_task(_speech_servers.loop()))
         # The sentry, when you run it from Reports -> Sentry: kept running on the current image.
         from .sentry import deploy as _sentry_deploy
 

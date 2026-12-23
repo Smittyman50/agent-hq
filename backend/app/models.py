@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import JSON, Column, LargeBinary, Text
+from sqlalchemy import JSON, Column, LargeBinary, Text, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from .sealing import SealedJSON, SealedStr
@@ -819,6 +819,44 @@ class Attachment(SQLModel, table=True):
     bundle: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     # What its README says that doesn't match the files sent ({problems}, app/readme_check.py).
     readme: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    created_at: datetime = Field(default_factory=_now)
+
+
+class SpeechServer(SQLModel, table=True):
+    """A speech server of your own whose voices agents can use (app/speech_servers.py)."""
+
+    id: str = Field(default_factory=_id, primary_key=True)
+    name: str = Field(index=True, unique=True)
+    url: str                       # http://host:port, without /v1
+    # Never returned by the API; encrypted at rest.
+    api_key: str | None = Field(default=None, sa_column=Column(SealedStr))
+    enabled: bool = True
+    # What it said when last looked at.
+    voices: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    model: str = ""
+    saves_voices: bool = False     # keeps the voices added to it across restarts
+    clones: bool = False           # makes voices from recordings
+    error: str = ""
+    checked_at: datetime | None = None
+    created_at: datetime = Field(default_factory=_now)
+
+
+class SpeechVoice(SQLModel, table=True):
+    """A voice made from a recording of a person, who agreed to it (app/speech_servers.py)."""
+
+    __table_args__ = (UniqueConstraint("server_id", "name"),)
+
+    id: str = Field(default_factory=_id, primary_key=True)
+    server_id: str = Field(foreign_key="speechserver.id", index=True)
+    name: str                      # what the server calls it
+    person: str                    # whose voice it is
+    # Someone confirmed that the person agreed: who, and when.
+    confirmed_by: str = ""
+    confirmed_at: datetime = Field(default_factory=_now)
+    transcript: str = Field(default="", sa_column=Column(Text, default=""))
+    seconds: float = 0
+    # Only while the server doesn't keep it itself. Never returned by the API.
+    recording: bytes | None = Field(default=None, sa_column=Column(LargeBinary))
     created_at: datetime = Field(default_factory=_now)
 
 

@@ -102,6 +102,15 @@ class SpeechError(RuntimeError):
     """What went wrong, in words for the page."""
 
 
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def utc(t: datetime | None) -> str | None:
+    """A stored time for the page (SQLite hands them back without their zone)."""
+    return t.replace(tzinfo=t.tzinfo or timezone.utc).isoformat() if t else None
+
+
 def _iso(t: float | None) -> str | None:
     return datetime.fromtimestamp(t, timezone.utc).isoformat() if t else None
 
@@ -243,13 +252,23 @@ def _voices(models: dict[str, dict]) -> list[dict[str, str]]:
             for v in (models.get(SPEAK_MODEL) or {}).get("voices") or [] if v.get("id")]
 
 
-def pick_voice(wanted: str | None) -> str:
-    """This voice if the server has it, else the default one, else its first."""
+def is_up() -> bool:
+    """The speech service is on and has been working."""
+    return bool(get_config()["enabled"]) and get_state()["status"] in ("ready", "unhealthy")
+
+
+def has_voice(voice: str) -> bool:
     have = [v["id"] for v in get_state()["voices"]]
+    return ":" not in voice and (voice in have or not have)
+
+
+def stock_voice(wanted: str | None = None) -> str:
+    """This voice if the service has it, else the default one (if that's one of its own), else
+    another of its voices. Voices of speech servers are app/speech_servers.py's."""
     for v in (wanted, get_config()["voice"], DEFAULT_VOICE):
-        if v and (v in have or not have):
+        if v and has_voice(v):
             return v
-    return have[0]
+    return get_state()["voices"][0]["id"]
 
 
 async def say(text: str, voice: str | None = None, fmt: str = "mp3") -> bytes:
@@ -258,7 +277,7 @@ async def say(text: str, voice: str | None = None, fmt: str = "mp3") -> bytes:
     if not text:
         raise SpeechError("there's nothing to say")
     r = await _call("POST", "/v1/audio/speech", 120, json={
-        "model": SPEAK_MODEL, "voice": pick_voice(voice), "input": text, "response_format": fmt})
+        "model": SPEAK_MODEL, "voice": stock_voice(voice), "input": text, "response_format": fmt})
     if r.status_code != 200:
         raise SpeechError(f"it couldn't speak ({r.status_code}): {_why(r)}")
     if len(r.content) < 200:  # it answers 200 with nothing in it for, say, a voice it doesn't know
@@ -312,7 +331,7 @@ def _words(text: str) -> set[str]:
 async def check() -> dict[str, Any]:
     """Speak a sentence, transcribe it, compare. Returns {speak_ms, listen_ms}."""
     started = time.monotonic()
-    audio = await say(PROBE, get_config()["voice"], "wav")
+    audio = await say(PROBE, None, "wav")
     spoken = time.monotonic()
     heard = await transcribe(audio, "probe.wav", "audio/wav")
     done = time.monotonic()

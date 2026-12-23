@@ -1,0 +1,356 @@
+"""Speech servers of your own: their voices, sound passed on as it's made, a stock voice standing in,
+and voices made from recordings.
+
+The server is a fake of qwentts.cpp's tts-server over real HTTP, answering as the real one was seen
+to: voices in memory unless it saves them, raw PCM in pieces, WAV recordings only, 400 for an
+unknown voice."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import math
+import subprocess
+import sys
+import wave
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from app import db, speech_servers
+from app.models import SpeechServer, SpeechVoice
+
+from .test_embedder import FakeTEI
+from .test_speech import docker, ready, reply, server  # noqa: F401  (fixtures)
+
+PIECE = b"\x01\x02" * 1000
+
+
+class FakeTTS(FakeTEI):
+    """mode: ok | broken (speaking answers 500) | silent (200 with nothing) | cut (stops part way) | key"""
+
+    def __init__(self) -> None:
+        self.mode, self.saves = "ok", False
+        self.voices: dict[str, dict] = {"duke": {}}
+        self.said: list[dict] = []
+        self.pieces_sent = 0
+        self.gap = 0.0
+        self.port, self.server = 0, None
+        self.app = FastAPI()
+        self.app.get("/v1/audio/voices")(self._list)
+        self.app.get("/v1/models")(self._model_list)
+        self.app.post("/v1/audio/voices")(self._add)
+        self.app.delete("/v1/audio/voices/{name}")(self._delete)
+        self.app.post("/v1/audio/speech")(self._speak)
+
+    def restart(self) -> None:
+        if not self.saves:
+            self.voices = {}
+
+    async def _list(self, request: Request):
+        if self.mode == "key" and request.headers.get("authorization") != "Bearer sesame":
+            return JSONResponse({}, status_code=401)
+        return {"voices": [{"name": n, "kind": "registered"} for n in self.voices], "saved": self.saves}
+
+    async def _model_list(self):
+        return {"data": [{"id": "qwen3-tts"}]}
+
+    async def _add(self, request: Request):
+        b = await request.json()
+        wav = base64.b64decode(b["wav_b64"])
+        if wav[:4] != b"RIFF":
+            return JSONResponse({"error": {"message": "cannot decode the WAV payload"}}, status_code=400)
+        self.voices[b["name"]] = {"text": b["ref_text"], "wav": wav}
+        return {"status": "registered"}
+
+    async def _delete(self, name: str):
+        if self.mode == "broken":
+            return JSONResponse({"error": {"message": "disk error"}}, status_code=500)
+        return {} if self.voices.pop(name, None) is not None else JSONResponse({}, status_code=404)
+
+    async def _speak(self, request: Request):
+        b = await request.json()
+        self.said.append(b)
+        if self.mode == "broken" or b["voice"] not in self.voices:
+            return JSONResponse({"error": {"message": f"unknown voice '{b['voice']}'"}}, status_code=400)
+
+        async def sound():
+            for i in range(0 if self.mode == "silent" else 5):
+                if self.mode == "cut" and i == 2:
+                    raise RuntimeError("cut")
+                self.pieces_sent += 1
+                yield PIECE[:1999] if i == 0 else PIECE[1999:] + PIECE if i == 1 else PIECE
+                await asyncio.sleep(self.gap)
+        return StreamingResponse(sound(), media_type="audio/pcm")
+
+
+@pytest.fixture
+def tts():
+    fake = FakeTTS()
+    fake.start()
+    yield fake
+    fake.stop()
+
+
+def tone(seconds: float, loud: float = 9000, noise: int = 0, rate: int = 44_100, channels: int = 2, pad: float = 1.0) -> bytes:
+    """Something shaped like talking (loud and quiet by turns), with silence at both ends."""
+    n, out = 0, bytearray()
+    import random
+
+    rnd = random.Random(1)
+    for i in range(int((seconds + 2 * pad) * rate)):
+        t = i / rate - pad
+        x = loud * math.sin(2 * math.pi * 170 * t) * (0.5 + 0.5 * math.sin(2 * math.pi * 1.5 * t)) if 0 <= t < seconds else 0
+        x = max(-32768, min(32767, int(x + (rnd.randint(-noise, noise) if noise else 0))))
+        out += x.to_bytes(2, "little", signed=True) * channels
+        n += 1
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(out))
+    return b.getvalue()
+
+
+@pytest.fixture(scope="module")
+def recording() -> bytes:
+    return tone(9)
+
+
+async def add_server(hq, tts, **body) -> dict:
+    r = await hq.http.post("/api/speech/servers", json={"name": "Lab voices", "url": tts.url + "/v1/", **body})
+    assert r.status_code == 201, r.text
+    return r.json()["servers"][0]
+
+
+async def add_voice(hq, sid: str, data: bytes, **form):
+    form = {"name": "Mary Ann", "person": "Mary Ann Example", "transcript": " Hello  there. ", "permission": "true", **form}
+    return await hq.http.post(f"/api/speech/servers/{sid}/voices", data=form, files={"file": ("r.wav", data, "audio/wav")})
+
+
+def kept() -> list[SpeechVoice]:
+    from sqlmodel import select
+
+    with db.session() as s:
+        return list(s.exec(select(SpeechVoice)).all())
+
+
+# --------------------------------------------------------------------------- servers
+
+
+async def test_add_change_and_remove_a_server(hq, tts):
+    srv = await add_server(hq, tts, api_key="secret")
+    assert srv["url"] == tts.url and srv["model"] == "qwen3-tts" and srv["has_key"] and "secret" not in str(srv)
+    assert [v["id"] for v in srv["voices"]] == [f"{srv['id']}:duke"] and srv["voices"][0]["library"] is None
+    assert tts.said[-1]["voice"] == "duke"  # it was heard speaking before it was saved
+    r = await hq.http.post("/api/speech/servers", json={"name": "Lab voices", "url": tts.url})
+    assert r.status_code == 409
+    r = await hq.http.put(f"/api/speech/servers/{srv['id']}", json={"name": "Renamed", "url": tts.url, "api_key": None})
+    assert r.json()["servers"][0]["name"] == "Renamed" and r.json()["servers"][0]["has_key"]  # None keeps the key
+    r = await hq.http.put(f"/api/speech/servers/{srv['id']}", json={"name": "Renamed", "url": tts.url, "api_key": ""})
+    assert not r.json()["servers"][0]["has_key"]
+    assert (await hq.http.delete(f"/api/speech/servers/{srv['id']}")).json()["servers"] == []
+
+
+async def test_a_server_that_doesnt_work_isnt_saved(hq, tts):
+    for url, status, word in (("ftp://x", 422, "http"), ("http://127.0.0.1:9", 502, "can't reach")):
+        r = await hq.http.post("/api/speech/servers", json={"name": "A", "url": url})
+        assert r.status_code == status and word in r.json()["detail"], r.text
+    for mode, word in (("key", "API key"), ("broken", "couldn't speak"), ("silent", "without any sound")):
+        tts.mode = mode
+        r = await hq.http.post("/api/speech/servers", json={"name": "A", "url": tts.url})
+        assert r.status_code == 502 and word in r.json()["detail"], r.text
+    tts.mode = "key"
+    assert (await add_server(hq, tts, api_key="sesame"))["error"] == ""
+
+
+async def test_its_voices_speak_without_the_speech_service(hq, tts):
+    assert (await hq.http.get("/api/speech")).json()["can_speak"] is False
+    srv = await add_server(hq, tts)
+    voice = f"{srv['id']}:duke"
+    assert (await hq.http.get("/api/speech")).json()["can_speak"] is True
+    a = await hq.agent(name="Duke", model="fake:x", voice=voice)
+    got = (await hq.http.get(f"/api/speech/messages/{await reply(hq, a, 'All is well.')}")).json()
+    assert got == {"voice": voice, "parts": ["All is well."]}
+    r = await hq.http.post("/api/speech/say", json={"text": "All is well.", "voice": voice})
+    assert r.status_code == 200 and r.headers["x-voice"] == voice and r.content == PIECE * 5
+    assert tts.said[-1] == {"model": "qwen3-tts", "voice": "duke", "input": "All is well.", "response_format": "pcm"}
+    # An agent without a voice never borrows this one: a person's voice is for whom it was chosen.
+    r = await hq.http.post("/api/speech/say", json={"text": "Hi."})
+    assert r.status_code == 502 and "Settings → Voice" in r.json()["detail"]
+    assert (await hq.http.put("/api/speech/voice", json={"voice": voice})).status_code == 200  # unless it's the default
+    assert (await hq.http.post("/api/speech/say", json={"text": "Hi."})).headers["x-voice"] == voice
+
+
+async def test_sound_is_passed_on_while_its_made_and_stops_when_you_do(hq, tts):
+    srv = await add_server(hq, tts)
+    tts.gap, tts.pieces_sent = 0.3, 0
+    audio, _ = await speech_servers.stream("A long one.", f"{srv['id']}:duke")
+    first = await anext(audio)
+    assert first == PIECE[:1998] and tts.pieces_sent <= 2  # whole samples, and the rest isn't made yet
+    await audio.aclose()
+    await asyncio.sleep(1)
+    assert tts.pieces_sent < 5  # the server was let go
+
+
+async def test_a_stock_voice_stands_in(hq, docker, server, tts):  # noqa: F811
+    await ready(hq)
+    srv = await add_server(hq, tts)
+    voice = f"{srv['id']}:duke"
+
+    async def say():
+        return await hq.http.post("/api/speech/say", json={"text": "Hello there.", "voice": voice})
+
+    assert (await say()).headers["x-voice"] == voice
+    for mode in ("broken", "silent"):
+        tts.mode = mode
+        r = await say()
+        assert r.status_code == 200 and r.headers["x-voice"] == "af_heart" and b"Hello there." in r.content
+        asked = len(tts.said)
+        assert (await say()).headers["x-voice"] == "af_heart" and len(tts.said) == asked  # not asked again for a while
+        tts.mode = "ok"
+        await speech_servers.refresh(srv["id"])  # a look finds it working: it's back
+        assert (await say()).headers["x-voice"] == voice
+    tts.mode = "cut"  # after sound has started there's no going back: it ends
+    with pytest.raises(Exception):
+        await say()
+    tts.stop()
+    await asyncio.sleep(0.3)
+    assert (await say()).headers["x-voice"] == "af_heart"
+    await speech_servers.refresh(srv["id"])
+    view = (await hq.http.get("/api/speech")).json()["servers"][0]
+    assert "can't reach" in view["error"] and [v["name"] for v in view["voices"]] == ["duke"]  # still listed
+
+
+async def test_turned_off_or_removed_its_voices_fall_back(hq, docker, server, tts):  # noqa: F811
+    await ready(hq)
+    srv = await add_server(hq, tts)
+    assert speech_servers.pick(f"{srv['id']}:duke") == f"{srv['id']}:duke"
+    assert speech_servers.pick(f"{srv['id']}:nobody") == "af_heart"
+    await hq.http.put(f"/api/speech/servers/{srv['id']}", json={"name": "L", "url": tts.url, "enabled": False})
+    assert speech_servers.pick(f"{srv['id']}:duke") == "af_heart"
+    await hq.http.delete(f"/api/speech/servers/{srv['id']}")
+    assert speech_servers.pick(f"{srv['id']}:duke") == "af_heart"
+
+
+# --------------------------------------------------------------------------- voices from recordings
+
+
+async def test_permission_and_details_are_required(hq, tts, recording):
+    srv = await add_server(hq, tts)
+    for form, word in (({"permission": "false"}, "agreed"), ({"person": " "}, "whose"), ({"transcript": " "}, "write down"),
+                       ({"name": "../x"}, "name"), ({"name": "a/b"}, "name"), ({"name": "x" * 65}, "name")):
+        r = await add_voice(hq, srv["id"], recording, **form)
+        assert r.status_code == 422 and word in r.json()["detail"], r.text
+    assert list(tts.voices) == ["duke"] and kept() == []
+    assert (await add_voice(hq, srv["id"], recording, name="Duke")).status_code == 409
+    assert (await add_voice(hq, "nope", recording)).status_code == 404
+
+
+async def test_a_server_that_forgets_gets_its_voices_back(hq, tts, recording):
+    srv = await add_server(hq, tts)
+    r = await add_voice(hq, srv["id"], recording)
+    assert r.status_code == 201, r.text
+    v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
+    assert v["name"] == "mary ann" and v["library"]["person"] == "Mary Ann Example" and v["library"]["confirmed_at"]
+    assert v["library"]["copy_here"] and "recording" not in v["library"]
+    sent = tts.voices["mary ann"]
+    assert sent["text"] == "Hello there."
+    with wave.open(io.BytesIO(sent["wav"])) as w:  # 24 kHz mono, with the silence cut off
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (24_000, 1, 2)
+        assert 8.5 < w.getnframes() / 24_000 < 9.7
+    tts.restart()
+    assert tts.voices == {}
+    await speech_servers.refresh(srv["id"])
+    assert tts.voices == {"mary ann": sent}
+
+    # Now it runs a version that saves them: the copy here is handed over, and dropped.
+    tts.saves = True
+    await speech_servers.refresh(srv["id"])
+    assert [x.recording for x in kept()] == [None]
+    tts.voices = {}  # deleted there: Agent HQ says so, and has nothing to add
+    r = await hq.http.post(f"/api/speech/servers/{srv['id']}/check")
+    assert [(x["name"], x["here"]) for x in r.json()["servers"][0]["voices"]] == [("mary ann", False)]
+    assert (await add_voice(hq, srv["id"], recording)).status_code == 201 and len(kept()) == 1  # and can be made again
+
+
+async def test_a_server_that_saves_keeps_the_only_copy(hq, tts, recording):
+    tts.saves = True
+    srv = await add_server(hq, tts)
+    r = await add_voice(hq, srv["id"], recording)
+    v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
+    assert not v["library"]["copy_here"] and [x.recording for x in kept()] == [None]
+
+
+async def test_deleting_a_voice_deletes_it_on_the_server_first(hq, tts, recording):
+    srv = await add_server(hq, tts)
+    r = await add_voice(hq, srv["id"], recording)
+    v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
+    a = await hq.agent(name="Ann", model="fake:x", voice=v["id"])
+    view = (await hq.http.get("/api/speech")).json()["servers"][0]["voices"]
+    assert next(x for x in view if x["library"])["agents"] == ["Ann"] and a["voice"] == f"{srv['id']}:mary ann"
+    tts.mode = "broken"
+    r = await hq.http.delete(f"/api/speech/voices/{v['library']['id']}")
+    assert r.status_code == 502 and "disk error" in r.json()["detail"] and len(kept()) == 1  # not gone: says so
+    tts.mode = "ok"
+    # A look at the same moment must not put it back.
+    r, _ = await asyncio.gather(hq.http.delete(f"/api/speech/voices/{v['library']['id']}"), speech_servers.refresh(srv["id"]))
+    await speech_servers.refresh(srv["id"])
+    assert r.status_code == 200 and list(tts.voices) == ["duke"] and kept() == []
+    assert (await hq.http.delete(f"/api/speech/voices/{v['library']['id']}")).status_code == 404
+
+
+async def test_removing_a_server_drops_its_recordings(hq, tts, recording):
+    srv = await add_server(hq, tts)
+    await add_voice(hq, srv["id"], recording)
+    await hq.http.delete(f"/api/speech/servers/{srv['id']}")
+    assert kept() == [] and "mary ann" in tts.voices
+
+
+async def test_recordings_are_checked(hq, docker, server, recording):  # noqa: F811
+    await ready(hq)
+
+    async def check(data: bytes):
+        return await hq.http.post("/api/speech/recording", files={"file": ("r", data, "audio/wav")})
+
+    r = (await check(recording)).json()
+    assert 8.5 < r["seconds"] < 9.7 and r["advice"] == [] and r["transcript"]
+    for data, word in ((tone(1.5), "seconds of speech"), (tone(33), "seconds long"), (tone(5, loud=5), "silent"),
+                       (b"not a sound" * 50, "can be read")):
+        r = await check(data)
+        assert r.status_code == 422 and word in r.json()["detail"], (word, r.text)
+    for data, word in ((tone(5), "short"), (tone(9, loud=60_000), "too loud"), (tone(9, loud=500), "quiet"),
+                       (tone(9, noise=2000), "noise")):
+        r = await check(data)
+        assert r.status_code == 200 and any(word in a for a in r.json()["advice"]), (word, r.text)
+
+
+def test_other_formats_are_read(recording):
+    make = ("import av,io,sys\n"
+            "src=av.open(io.BytesIO(sys.stdin.buffer.read())); b=io.BytesIO(); out=av.open(b,'w',format=sys.argv[1]); "
+            "st=out.add_stream(sys.argv[2],rate=48000); rs=av.AudioResampler(format=st.codec_context.format or 's16',layout='stereo',rate=48000,frame_size=0)\n"
+            "for f in src.decode(audio=0):\n  for g in rs.resample(f): g.pts=None; out.mux(st.encode(g))\n"
+            "out.mux(st.encode(None)); out.close(); sys.stdout.buffer.write(b.getvalue())")
+    for fmt, codec in (("webm", "libopus"), ("mp4", "aac"), ("mp3", "libmp3lame")):
+        made = subprocess.run([sys.executable, "-c", make, fmt, codec], input=recording, capture_output=True)
+        assert made.returncode == 0, made.stderr.decode()[-800:]
+        got, wav = speech_servers._prepare(made.stdout)
+        assert 8.5 < got["seconds"] < 9.8 and wav[:4] == b"RIFF", fmt
+
+
+def test_ffmpeg_stays_out_of_agent_hqs_process():
+    r = subprocess.run([sys.executable, "-c", "import sys, app.speech_servers, app.api.speech; print('av' in sys.modules)"],
+                       capture_output=True, text=True)
+    assert r.stdout.strip() == "False", r.stderr
+
+
+async def test_the_key_and_recordings_never_leave(hq, tts, recording):
+    srv = await add_server(hq, tts, api_key="very-secret")
+    await add_voice(hq, srv["id"], recording)
+    text = (await hq.http.get("/api/speech")).text
+    assert "very-secret" not in text and "UklGR" not in text and "RIFF" not in text
+    with db.session() as s:
+        assert s.get(SpeechServer, srv["id"]).api_key == "very-secret"
