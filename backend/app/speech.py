@@ -67,8 +67,12 @@ BUSY = ("pulling", "starting")
 
 MAX_AUDIO = 25 * 1024 * 1024
 MAX_SAY = 1000            # characters in one request to speak
-BRIEF = 600               # characters of a reply that are read by themselves
-PART = 280                # characters in one part of a reply
+BRIEF = 600               # characters of a long reply that are read, when only its start is wanted
+PART = 280                # the most characters in one part of a reply
+# (fill to, no more than) for the first parts of a reply; the rest go by the last. Each part is
+# made while the one before it plays, so none may be much longer than that one: after a first part
+# of a few words, a full-size second one leaves seconds of silence.
+SIZES = ((40, 120), (80, 160), (130, 220), (200, PART))
 PROBE = "The lab network is up and every switch answers."
 
 CONFIG_DEFAULTS: dict[str, Any] = {
@@ -379,8 +383,8 @@ def _sentences(line: str) -> list[str]:
 
 
 def parts(markdown: str, brief: bool = False) -> list[str]:
-    """A reply as pieces to speak one after another. The first is a single sentence, so sound
-    starts early. brief: only the start of a long reply, then where the rest is."""
+    """A reply as pieces to speak one after another, short at first so sound starts early.
+    brief: only the start of a long reply, then where the rest is."""
     sentences = [s for line in speakable(markdown).split("\n") if line for s in _sentences(line)]
     if brief and sum(map(len, sentences)) > BRIEF * 1.25:
         kept, n = [], 0
@@ -391,11 +395,19 @@ def parts(markdown: str, brief: bool = False) -> list[str]:
             n += len(s)
         sentences = [*kept, "The rest is in the chat."]
     out: list[str] = []
-    for i, s in enumerate(sentences):
-        if i > 1 and len(out[-1]) + len(s) < PART:
+    todo = sentences[::-1]
+    while todo:
+        s = todo.pop()
+        fill, most = SIZES[min(max(len(out) - 1, 0), len(SIZES) - 1)]
+        if out and len(out[-1]) < fill and len(out[-1]) + 1 + len(s) <= most:
             out[-1] += " " + s
-        else:
-            out.append(s)
+            continue
+        most = SIZES[min(len(out), len(SIZES) - 1)][1]
+        at = s.rfind(", ", 20, most) if len(s) > most else -1
+        if at > 0:  # a long sentence early on: its first clause goes ahead
+            todo.append(s[at + 2:])
+            s = s[:at + 1]
+        out.append(s)
     return out
 
 

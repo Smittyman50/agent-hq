@@ -30,9 +30,10 @@ Approvals are never given by voice: a request to run a tool waits for your click
 ## Listen
 
 - The **speaker** under a reply reads it from the start. Click again to stop.
-- The speaker at the top of a chat (**Read aloud**, per browser) reads new replies as they arrive in the chat you have open, one after another. A long reply is cut at about 600 characters, followed by "The rest is in the chat"; its own speaker button reads all of it.
+- The speaker at the top of a chat (**Read aloud**, per browser) reads new replies as they arrive in the chat you have open, one after another. With **Only the start of long ones** (Settings → Voice, per browser), a long reply is cut at about 600 characters, followed by "The rest is in the chat"; its own speaker button still reads all of it.
 - Code blocks and tables are pointed to, not read. Link addresses, a list of sources at the end and Markdown marks are left out.
-- A reply is made in short parts, the next one while the last one plays, so sound starts after the first sentence.
+- A reply is made in parts, short ones first so sound starts early, and up to three ahead of what you hear so there are no gaps.
+- If a part fails it's tried once more. If reading stops for any other reason, the chat says why above the message box.
 - Starting to talk, or leaving the chat, stops the reading.
 
 ## Voices

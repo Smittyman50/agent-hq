@@ -71,6 +71,8 @@ import { VoicePicker } from './voice-picker';
         <h3>In this browser</h3>
         <label class="check"><input type="checkbox" [ngModel]="voice.readAloud()" (ngModelChange)="voice.setReadAloud($event)">
           Read new replies aloud <small>in the chat you have open</small></label>
+        <label class="check"><input type="checkbox" [ngModel]="voice.brief()" (ngModelChange)="voice.setBrief($event)">
+          Only the start of long ones <small>about 600 characters; the speaker under a reply always reads all of it</small></label>
         <label class="check"><input type="checkbox" [ngModel]="voice.sendAtOnce()" (ngModelChange)="voice.setSendAtOnce($event)">
           Send what I say right away <small>off: it lands in the message box, so you can check it first</small></label>
         <h3>Try the microphone</h3>

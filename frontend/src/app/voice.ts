@@ -45,6 +45,8 @@ export class Voice {
   /** Read new replies aloud, and send what you say without a look first. Kept per browser. */
   readAloud = signal(kept('ahq.readAloud'));
   sendAtOnce = signal(kept('ahq.voiceSend'));
+  /** Read only the start of a long new reply. */
+  brief = signal(kept('ahq.readBrief'));
 
   load() { this.api.speech().subscribe({ next: i => this.info.set(i), error: () => {} }); }
 
@@ -53,6 +55,7 @@ export class Voice {
     keep('ahq.readAloud', on);
     if (on) this.unlock(); else this.quiet();
   }
+  setBrief(on: boolean) { this.brief.set(on); keep('ahq.readBrief', on); }
   setSendAtOnce(on: boolean) { this.sendAtOnce.set(on); keep('ahq.voiceSend', on); }
 
   // ---- recording
@@ -157,7 +160,8 @@ export class Voice {
   /** A new reply came in: read it after whatever is being read now. Not while you're talking. */
   arrived(id: string) {
     if (!this.readAloud() || !this.usable() || this.recording() || this.transcribing()) return;
-    if (this.reading()) this.queue.push(this.message(id, true)); else this.start(this.message(id, true), false);
+    const next = this.message(id, this.brief());
+    if (this.reading()) this.queue.push(next); else this.start(next, false);
   }
   /** Stop reading, and forget what was waiting. */
   quiet() {
@@ -166,6 +170,15 @@ export class Voice {
     this.reading.set(null);
     this.audio?.pause();
     this.ended?.();
+  }
+
+  /** One part as sound. A failure is tried once more, so a hiccup doesn't end the reading. */
+  private async sound(text: string, voice: string): Promise<Blob> {
+    try { return await firstValueFrom(this.api.say(text, voice)); }
+    catch {
+      await new Promise(r => setTimeout(r, 1000));
+      return firstValueFrom(this.api.say(text, voice));
+    }
   }
 
   private async start(first: Reading, clicked = true) {
@@ -177,17 +190,23 @@ export class Voice {
       this.reading.set(next.id);
       try {
         const { voice, parts } = await next.get();
-        const fetch = (i: number) => {
-          const sound = firstValueFrom(this.api.say(parts[i], voice));
-          sound.catch(() => {});  // reported when its turn comes
-          return sound;
+        // Up to three parts ahead, made one at a time so each gets the whole speech service.
+        const made: Promise<Blob>[] = [];
+        const make = (upTo: number) => {
+          while (made.length < Math.min(upTo, parts.length)) {
+            const text = parts[made.length], before = made.at(-1) ?? Promise.resolve(null);
+            const next = before.catch(() => null).then(() => {
+              if (turn !== this.turn) throw new Error('Stopped');
+              return this.sound(text, voice);
+            });
+            next.catch(() => {});  // reported when its turn comes
+            made.push(next);
+          }
         };
-        // One part ahead: the next is made while this one plays.
-        let ahead = parts.length && turn === this.turn ? fetch(0) : null;
-        for (let i = 0; ahead && turn === this.turn; i++) {
-          const sound = await ahead;
+        for (let i = 0; i < parts.length && turn === this.turn; i++) {
+          make(i + 4);
+          const sound = await made[i];
           if (turn !== this.turn) return;
-          ahead = i + 1 < parts.length ? fetch(i + 1) : null;
           await this.playOne(sound);
         }
       } catch (e) {
@@ -203,17 +222,26 @@ export class Voice {
 
   private async playOne(sound: Blob) {
     const audio = this.audio!, url = URL.createObjectURL(sound);
+    let watch: ReturnType<typeof setInterval> | undefined;
     try {
       audio.src = url;
       const over = new Promise<void>((ok, bad) => {
         this.ended = ok;
         audio.onended = () => ok();
-        audio.onerror = () => bad(new Error('The browser couldn\'t play it'));
+        audio.onerror = () => bad(new Error('The browser couldn\'t play the next part'));
+        // Sound that stops moving without ending (the device or browser took it away) says so.
+        let at = -1, still = 0;
+        watch = setInterval(() => {
+          still = audio.currentTime === at ? still + 1 : 0;
+          at = audio.currentTime;
+          if (still >= 8) bad(new Error('Reading stopped: the browser or device paused the sound. Click the speaker to start again'));
+        }, 1000);
       });
       over.catch(() => {});
       await audio.play().catch(e => { if (e?.name !== 'AbortError') throw e; });  // AbortError: you stopped it
       await over;
     } finally {
+      clearInterval(watch);
       audio.onended = audio.onerror = null;
       URL.revokeObjectURL(url);
     }

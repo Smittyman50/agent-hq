@@ -335,6 +335,11 @@ def test_replies_are_read_in_short_parts_and_long_ones_cut():
     brief = speech.parts(long, brief=True)
     assert brief[-1].endswith("The rest is in the chat.") and sum(map(len, brief)) < speech.BRIEF + 60
     assert speech.parts("Short.", brief=True) == ["Short."]
+    # Never a few words and then a long piece: that one can't be ready in time.
+    for text in (long, "Done. " + long, "Done, Mike. I checked it.\n\n- " + "\n- ".join(["pve1 is up, with 41% CPU in use, and its backup is fine"] * 20),
+                 "Yes. " + "one clause, " * 60 + "end."):
+        sizes = [len(p) for p in speech.parts(text)]
+        assert max(sizes) <= speech.PART and all(b <= max(160, 2.5 * a) for a, b in zip(sizes, sizes[1:-1])), sizes
     endless = "word " * 400
     assert all(0 < len(p) <= speech.PART for p in speech.parts(endless))
 
