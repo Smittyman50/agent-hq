@@ -337,8 +337,9 @@ async def check_recording(data: bytes) -> dict[str, Any]:
 
 
 def check_name(name: str) -> str:
-    name = " ".join(name.lower().split())
-    if not NAME.match(name):
+    """The name as typed, tidied up. The server gets it in lowercase: tts-server knows no other."""
+    name = " ".join(name.split())
+    if not NAME.match(name.lower()):
         raise ValueError("a voice's name has letters, digits, spaces and . - _ (64 at most), and starts with a letter or digit")
     return name
 
@@ -355,19 +356,20 @@ async def add_voice(server_id: str, name: str, person: str, transcript: str, dat
         await _refresh(server_id)
 
 
-async def _new_voice(srv: SpeechServer, name: str, person: str, transcript: str, wav: bytes, seconds: float,
+async def _new_voice(srv: SpeechServer, title: str, person: str, transcript: str, wav: bytes, seconds: float,
                      confirmed_by: str) -> None:
+    name = title.lower()
     seen = await look(srv)
     if not seen["clones"]:
         raise SpeechError(f"{srv.name} can't make voices from recordings")
     if name in seen["voices"]:
-        raise FileExistsError(f"{srv.name} already has a voice called {name}")
+        raise FileExistsError(f"{srv.name} already has a voice called {title}")
     await _add(srv, name, transcript, wav)
     with db.session() as s:
         for old in s.exec(select(SpeechVoice).where(SpeechVoice.server_id == srv.id, SpeechVoice.name == name)).all():
             s.delete(old)  # the server had lost it
         s.flush()
-        row = SpeechVoice(server_id=srv.id, name=name, person=" ".join(person.split()), transcript=transcript,
+        row = SpeechVoice(server_id=srv.id, name=name, title=title, person=" ".join(person.split()), transcript=transcript,
                           seconds=seconds, confirmed_by=confirmed_by, recording=None if seen["saves"] else wav)
         s.add(row)
         s.commit()
@@ -398,13 +400,20 @@ async def _drop(srv: SpeechServer | None, v: SpeechVoice) -> None:
             s.commit()
 
 
+def _shown(name: str, title: str, person: str) -> str:
+    """The name as typed. One from before that was kept is spelled as in the person's name, if it's there."""
+    if not title and (m := re.search(rf"(?<!\w){re.escape(name)}(?!\w)", person, re.IGNORECASE)):
+        title = m[0]
+    return title or name
+
+
 def view() -> list[dict[str, Any]]:
     """Every server with its voices, for the page. Never the recordings or the key."""
     with db.session() as s:
         servers = s.exec(select(SpeechServer).order_by(SpeechServer.name)).all()
         library = s.exec(select(SpeechVoice.id, SpeechVoice.server_id, SpeechVoice.name, SpeechVoice.person,
                                 SpeechVoice.seconds, SpeechVoice.confirmed_at, SpeechVoice.confirmed_by,
-                                SpeechVoice.recording.is_not(None))).all()  # type: ignore[union-attr]
+                                SpeechVoice.recording.is_not(None), SpeechVoice.title)).all()  # type: ignore[union-attr]
         used = s.exec(select(AgentDef.name, AgentDef.voice).where(AgentDef.voice != "",
                                                                   AgentDef.is_subagent == False)).all()  # noqa: E712
     out = []
@@ -414,7 +423,7 @@ def view() -> list[dict[str, Any]]:
         rows = []
         for name in [*have, *(n for n in mine if n not in have)]:
             v = mine.get(name)
-            rows.append({"id": f"{srv.id}:{name}", "name": name, "here": name in have,
+            rows.append({"id": f"{srv.id}:{name}", "name": _shown(name, v[8], v[3]) if v else name, "here": name in have,
                          "agents": sorted(a for a, x in used if x == f"{srv.id}:{name}"),
                          "library": v and {"id": v[0], "person": v[3], "seconds": v[4], "confirmed_at": speech.utc(v[5]),
                                            "confirmed_by": v[6], "copy_here": bool(v[7])}})

@@ -255,7 +255,7 @@ async def test_a_server_that_forgets_gets_its_voices_back(hq, tts, recording):
     r = await add_voice(hq, srv["id"], recording)
     assert r.status_code == 201, r.text
     v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
-    assert v["name"] == "mary ann" and v["library"]["person"] == "Mary Ann Example" and v["library"]["confirmed_at"]
+    assert v["name"] == "Mary Ann" and v["id"] == f"{srv['id']}:mary ann" and v["library"]["person"] == "Mary Ann Example" and v["library"]["confirmed_at"]
     assert v["library"]["copy_here"] and "recording" not in v["library"]
     sent = tts.voices["mary ann"]
     assert sent["text"] == "Hello there."
@@ -273,8 +273,25 @@ async def test_a_server_that_forgets_gets_its_voices_back(hq, tts, recording):
     assert [x.recording for x in kept()] == [None]
     tts.voices = {}  # deleted there: Agent HQ says so, and has nothing to add
     r = await hq.http.post(f"/api/speech/servers/{srv['id']}/check")
-    assert [(x["name"], x["here"]) for x in r.json()["servers"][0]["voices"]] == [("mary ann", False)]
+    assert [(x["name"], x["here"]) for x in r.json()["servers"][0]["voices"]] == [("Mary Ann", False)]
     assert (await add_voice(hq, srv["id"], recording)).status_code == 201 and len(kept()) == 1  # and can be made again
+
+
+async def test_a_name_keeps_its_capitals(hq, tts, recording):
+    srv = await add_server(hq, tts)
+    r = await add_voice(hq, srv["id"], recording, name="  McKay   Jr ")
+    v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
+    assert v["name"] == "McKay Jr" and "mckay jr" in tts.voices  # the server is spoken to in lowercase
+    r = await hq.http.post("/api/speech/say", json={"text": "Hi.", "voice": v["id"]})
+    assert r.headers["x-voice"] == v["id"] and tts.said[-1]["voice"] == "mckay jr"
+    r = await add_voice(hq, srv["id"], recording, name="MCKAY JR")  # the same voice to the server
+    assert r.status_code == 409 and len(kept()) == 1
+
+
+def test_a_name_from_before_capitals_were_kept():
+    assert speech_servers._shown("mary", "", "Mary Example") == "Mary"
+    assert speech_servers._shown("ann", "", "Annette Example") == "ann"  # part of another name isn't it
+    assert speech_servers._shown("mary", "MARY", "Mary Example") == "MARY"
 
 
 async def test_a_server_that_saves_keeps_the_only_copy(hq, tts, recording):

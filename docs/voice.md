@@ -56,7 +56,7 @@ A speech server of your own adds its voices to the stock ones, and can make a vo
 
 1. Record it there or choose a file: any sound or video file, 3 to 30 seconds of speech. 10 to 15 seconds of one person talking naturally in a quiet room is best.
 2. Agent HQ cuts the silence off both ends, says what would make it better (too short, too loud, too quiet, noisy), and writes down what's said. Correct the text if it's wrong: the voice is made from both.
-3. Name the voice, say whose it is, and confirm that **this person agreed** to it. Your user name and the date are kept with that.
+3. Name the voice, say whose it is, and confirm that **this person agreed** to it. Your user name and the date are kept with that. The name is shown as you type it, but capitals don't make it a different one: a server can't have both `Ann` and `ann`.
 
 **Where recordings are kept.** On the speech server alone, if it saves its voices (its list of voices says `"saved": true`). Then back up its folder of voices. If it only has them in memory, Agent HQ keeps the recordings in its database and adds the voices again after the server restarts. Once such a server starts saving them, Agent HQ hands its copies over and deletes them. The API never gives out a recording.
 

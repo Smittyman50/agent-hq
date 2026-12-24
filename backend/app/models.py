@@ -848,7 +848,8 @@ class SpeechVoice(SQLModel, table=True):
 
     id: str = Field(default_factory=_id, primary_key=True)
     server_id: str = Field(foreign_key="speechserver.id", index=True)
-    name: str                      # what the server calls it
+    name: str                      # what the server calls it: in lowercase
+    title: str = ""                # as it was typed, to show
     person: str                    # whose voice it is
     # Someone confirmed that the person agreed: who, and when.
     confirmed_by: str = ""
