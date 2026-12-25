@@ -8,34 +8,43 @@ const LANGUAGES: Record<string, string> = {
   it: 'Italian', ja: 'Japanese', 'pt-br': 'Brazilian Portuguese', zh: 'Chinese',
 };
 
-/** Choose a voice, and the model that speaks it where its speech server has several, and hear it. */
+interface Group { name: string; voices: { id: string; name: string }[]; }
+/** A speech model and the voices it speaks. `model`: what a request names; '' where there's nothing to name. */
+interface Source { key: string; label: string; model: string; loads: boolean; groups: Group[]; }
+
+/** Choose a speech model, then one of the voices it speaks, and hear it. */
 @Component({
   selector: 'hq-voice-picker',
   imports: [FormsModule, Icon],
   template: `
     <span class="voice-pick">
-      <select name="voice" [attr.aria-label]="label()" [ngModel]="voice()" (ngModelChange)="picked.emit({ voice: $event, model: '' })" [ngModelOptions]="{ standalone: true }">
-        @if (none()) { <option value="">{{ none() }}</option> }
-        @if (missing()) { <option [value]="voice()">{{ voice() }} (not available now)</option> }
-        @for (g of groups(); track g.name) {
-          <optgroup [label]="g.name">
-            @for (v of g.voices; track v.id) { <option [value]="v.id">{{ v.name }}{{ v.gender ? ' (' + v.gender + ')' : '' }}</option> }
-          </optgroup>
-        }
-      </select>
-      @if (chosen(); as c) { @if (c.models.length > 1 || voiceModel()) {
-        <select name="voicemodel" [attr.aria-label]="label() + ' model'" title="The speech model that speaks this voice"
-                [ngModel]="voiceModel()" (ngModelChange)="picked.emit({ voice: voice(), model: $event })" [ngModelOptions]="{ standalone: true }">
-          <option value="">Its usual model{{ c.default_model ? ' (' + c.default_model + ')' : '' }}</option>
-          @if (voiceModel() && !c.models.includes(voiceModel())) { <option [value]="voiceModel()">{{ voiceModel() }} (not available now)</option> }
-          @for (m of c.models; track m) { <option [value]="m">{{ m }}</option> }
-        </select>
-      } }
+      <label>Speech model
+        <select name="speechmodel" [attr.aria-label]="label() + ': speech model'" [ngModel]="source()?.key ?? (voice() ? 'gone' : '')"
+                (ngModelChange)="choose($event)" [ngModelOptions]="{ standalone: true }">
+          @if (none()) { <option value="">{{ none() }}</option> }
+          @if (voice() && !source()) { <option value="gone">{{ voice() }} (not available now)</option> }
+          @for (s of sources(); track s.key) {
+            <option [value]="s.key" [disabled]="!s.groups.length">{{ s.label }}{{ s.groups.length ? '' : ' (no voices yet)' }}</option>
+          }
+        </select></label>
+      @if (source(); as s) {
+        <label>Voice
+          <select name="voice" [attr.aria-label]="label() + ': voice'" [ngModel]="voice()"
+                  (ngModelChange)="picked.emit({ voice: $event, model: s.model })" [ngModelOptions]="{ standalone: true }">
+            @for (g of s.groups; track g.name) {
+              @if (g.name) {
+                <optgroup [label]="g.name">
+                  @for (v of g.voices; track v.id) { <option [value]="v.id">{{ v.name }}</option> }
+                </optgroup>
+              } @else { @for (v of g.voices; track v.id) { <option [value]="v.id">{{ v.name }}</option> } }
+            }
+          </select></label>
+      }
       <button type="button" class="ghost" (click)="hear()" [disabled]="!speech.canSpeak()"
               [title]="speech.canSpeak() ? 'Hear this voice' : 'Voice isn\\'t running (Settings → Voice)'">
         <hq-icon [name]="speech.reading() === sampleId() ? 'square' : 'speaker'" [size]="15" />
         {{ speech.reading() === sampleId() ? 'Stop' : 'Hear it' }}</button>
-      @if (loads(); as m) { <small class="muted">{{ m }} is loaded when it's needed, so the first words can take several seconds.</small> }
+      @if (source()?.loads) { <small class="muted">This model is loaded when it's needed, so the first words can take several seconds.</small> }
     </span>`,
 })
 export class VoicePicker {
@@ -50,26 +59,44 @@ export class VoicePicker {
   says = input('Hello. This is how I sound when I read a reply to you.');
   sampleId = computed(() => `sample:${this.label()}`);
 
-  private servers = computed(() => (this.speech.info()?.servers ?? []).filter(s => s.enabled));
-  private voices = computed(() => this.speech.info()?.voices ?? []);
-  missing = computed(() => !!this.voice() && !this.groups().some(g => g.voices.some(v => v.id === this.voice())));
-  groups = computed(() => {
-    const by = new Map<string, { id: string; name: string; gender: string }[]>();
-    for (const v of this.voices()) by.set(v.language, [...(by.get(v.language) ?? []), v]);
-    const rank = (l: string) => l.startsWith('en') ? 0 : 1;
-    const own = this.servers().map(s => ({
-      name: s.name + (s.error ? ' (not answering)' : ''),
-      voices: s.voices.filter(v => v.here).map(v => ({ id: v.id, name: v.name, gender: '' })) })).filter(g => g.voices.length);
-    return own.concat([...by].sort(([a], [b]) => rank(a) - rank(b) || (a === 'en-us' ? -1 : b === 'en-us' ? 1 : a.localeCompare(b)))
-      .map(([l, voices]) => ({ name: LANGUAGES[l] ?? (l || 'Other'), voices })));
+  /** Every model there is: those of your speech servers, then the built-in one. */
+  sources = computed<Source[]>(() => {
+    const info = this.speech.info(), out: Source[] = [];
+    for (const s of (info?.servers ?? []).filter(x => x.enabled)) {
+      const at = s.name + (s.error ? ', not answering' : ''), here = s.voices.filter(v => v.here);
+      const group = (voices: typeof here) => voices.length ? [{ name: '', voices: voices.map(v => ({ id: v.id, name: v.name })) }] : [];
+      if (s.tells_models || here.some(v => v.models.length)) {
+        for (const m of s.models) {
+          out.push({ key: `${s.id}:${m.id}`, label: `${m.id} (${at})`, model: m.id, loads: m.loaded === false,
+            groups: group(here.filter(v => v.models.includes(m.id))) });
+        }
+      } else {  // it doesn't say which model speaks what: its default one speaks them all
+        out.push({ key: s.id, label: s.model ? `${s.model} (${at})` : at, model: '', loads: false, groups: group(here) });
+      }
+    }
+    const by = new Map<string, Group>(), rank = (l: string) => l === 'en-us' ? 0 : l.startsWith('en') ? 1 : 2;
+    for (const v of [...info?.voices ?? []].sort((a, b) => rank(a.language) - rank(b.language) || a.language.localeCompare(b.language))) {
+      const g = by.get(v.language) ?? { name: LANGUAGES[v.language] ?? (v.language || 'Other'), voices: [] };
+      g.voices.push({ id: v.id, name: v.name + (v.gender ? ` (${v.gender})` : '') });
+      by.set(v.language, g);
+    }
+    if (by.size) out.push({ key: 'builtin', label: 'Kokoro (built in)', model: '', loads: false, groups: [...by.values()] });
+    return out;
   });
-  /** The chosen voice, when it's a speech server's. */
-  chosen = computed(() => this.servers().flatMap(s => s.voices).find(v => v.here && v.id === this.voice()) ?? null);
-  /** The model that will speak, when it isn't loaded now. */
-  loads = computed(() => {
-    const c = this.chosen(), id = c && (c.models.includes(this.voiceModel()) ? this.voiceModel() : c.default_model);
-    const at = this.servers().find(s => s.voices.some(v => v.id === c?.id));
-    return id && at?.models.some(m => m.id === id && m.loaded === false) ? id : '';
+  /** The model that speaks the voice now: the one chosen for it if it can, else the voice's own. */
+  source = computed<Source | null>(() => {
+    const id = this.voice(), can = this.sources().filter(s => has(s, id));
+    const own = this.speech.info()?.servers.flatMap(s => s.voices).find(v => v.id === id)?.default_model;
+    return can.find(s => s.model && s.model === this.voiceModel()) ?? can.find(s => s.model === own) ?? can[0] ?? null;
   });
-  hear() { this.speech.sample(this.sampleId(), this.says(), this.voice(), this.voiceModel()); }
+
+  /** Another model: with the same voice if it speaks that, else with its first one. */
+  choose(key: string) {
+    const s = this.sources().find(x => x.key === key);
+    if (s) this.picked.emit({ voice: has(s, this.voice()) ? this.voice() : s.groups[0].voices[0].id, model: s.model });
+    else if (!key) this.picked.emit({ voice: '', model: '' });
+  }
+  hear() { this.speech.sample(this.sampleId(), this.says(), this.voice(), this.source()?.model ?? ''); }
 }
+
+function has(s: Source, voice: string): boolean { return s.groups.some(g => g.voices.some(v => v.id === voice)); }

@@ -17,7 +17,8 @@ interface NewVoice {
   template: `
     <h3>Speech servers</h3>
     <p class="hint inline-hint">Voices from a speech server of your own, such as Qwen3-TTS, which can also make a voice
-      from a recording. They join the stock voices wherever you choose one.</p>
+      from a recording. Wherever you choose a voice, you pick
+      a speech model first and then see the voices it has.</p>
     @for (s of voice.info()?.servers ?? []; track s.id) {
       <section class="speech-server">
         <div class="speech-head">

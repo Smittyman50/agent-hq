@@ -38,13 +38,13 @@ Approvals are never given by voice: a request to run a tool waits for your click
 
 ## Voices
 
-The **default voice** is on Settings → Voice. Give an agent its own under **Settings → Agents → Voice**; **Hear it** plays a sample. In a huddle, each agent is read in its own voice. A voice the server no longer has falls back to the default. A voice can also come from [a speech server of your own](#speech-servers). Kokoro has voices for American and British English and several other languages; each reads its own language best.
+The **default voice** is on Settings → Voice. Give an agent its own under **Settings → Agents → Voice**. First pick the **speech model**, then one of the voices it has; **Hear it** plays a sample. **Kokoro (built in)** is the speech service's own model, and the others are your speech servers'. In a huddle, each agent is read in its own voice. A voice the server no longer has falls back to the default. A voice can also come from [a speech server of your own](#speech-servers). Kokoro has voices for American and British English and several other languages; each reads its own language best.
 
 ## Speech servers
 
 A speech server of your own adds its voices to the stock ones, and can make a voice from a recording. Agent HQ is tested with [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp)'s `tts-server`, which runs Qwen3-TTS (Apache 2.0) on a GPU or a fast CPU. For voices from recordings it needs a **Base** model. Other servers with the same endpoints can work for their built-in voices (`GET /v1/audio/voices`, and `POST /v1/audio/speech` with `response_format: pcm` at 24 kHz).
 
-**Settings → Voice → Add speech server** takes a name and an address, like `http://speech.example.com:8880`, and a key if it needs one. It's tried before it's saved. Its voices then appear wherever a voice is chosen, grouped under the server's name.
+**Settings → Voice → Add speech server** takes a name and an address, like `http://speech.example.com:8880`, and a key if it needs one. It's tried before it's saved. Its models then appear wherever a voice is chosen, each with the voices it speaks and the server's name after it.
 
 - **Sound starts early:** it's passed on to the browser while the server makes it.
 - **When it's away,** a stock voice reads instead, and the chat says so. That needs the speech service above to be on. hq looks at each server every minute, and goes back to it once it answers.
@@ -55,7 +55,7 @@ A speech server of your own adds its voices to the stock ones, and can make a vo
 
 A server can have more than one speech model and say which of them speak each voice. **Settings → Voice** then lists them, with the default one and which are loaded, and has a **Hear** button per model, so you can compare how the same voice sounds.
 
-Where you choose such a voice, for an agent or as the default, there's a second list for the model. **Its usual model** leaves the choice to the server. If the server stops offering the model you chose, the voice's usual one speaks.
+Each of them is an entry of its own in the list of speech models, for an agent and for the default voice, and shows only the voices it can speak. Switching between models keeps the voice if the new one speaks it too. If the server stops offering the model you chose, the voice's usual one speaks.
 
 A model that **loads when needed** takes several seconds for the first words, and again after it has been idle. On a server too small to hold two at once, agents on different models can keep each other waiting, most of all in a huddle.
 

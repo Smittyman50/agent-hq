@@ -887,8 +887,10 @@ a.file { text-decoration: none; }
 .voice-page > .hint { padding-left: 0; padding-right: 0; }
 .voice-page .actions button { gap: 6px; }
 .composer .attach { margin: 0; }
-.voice-pick { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.voice-pick select { width: auto; margin: 0; }
+.voice-pick { display: inline-flex; gap: 8px 12px; align-items: flex-end; flex-wrap: wrap; }
+.voice-pick label { margin: 0; }
+.voice-pick select { display: block; width: auto; max-width: 100%; margin: 4px 0 0; }
+.voice-pick small { flex-basis: 100%; }
 .voice-pick button { gap: 6px; }
 .voice-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .speech-server { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
