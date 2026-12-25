@@ -5,9 +5,13 @@ endpoints, such as qwentts.cpp's tts-server (Qwen3-TTS). Its voices join the sto
 a voice is chosen, as "<server id>:<voice name>".
 
 * **Looked at** every AHQ_SPEECH_CHECK_INTERVAL seconds: whether it answers, its voices.
+* **Several models:** a server may have more than one and say which of them speak each voice
+  (`models` and `default_model` in its list of voices). An agent can then choose between those;
+  with no choice, the request names none and the server uses the voice's own.
 * **Streamed:** speech is asked for as raw PCM and passed on as it's made (`stream`), so sound
   starts before the sentence is finished. A server that's away, or fails before the first sound,
-  is stood in for by the stock voice of the speech service (app/speech.py).
+  is stood in for by the stock voice of the speech service (app/speech.py). One model's trouble
+  leaves the others alone, and a request it refuses (400, 404) sets nothing aside.
 * **Voice library:** a voice made from a recording of a person, who has to have agreed: who, when
   and which user confirmed it is kept (SpeechVoice). The recording goes to the server. One that
   says it saves its voices (`"saved": true` in its list, tts-server --voices-dir) keeps the only
@@ -45,8 +49,17 @@ RATE = 24_000                # of the PCM passed on: 16-bit little-endian mono
 CHUNK = 4800                 # 0.1 s
 NAME = re.compile(r"^[a-z0-9](?:[a-z0-9 ._-]{0,62}[a-z0-9_-])?$")   # what tts-server takes as a file name
 MAX_RECORDING = 25 * 1024 * 1024
+LONGEST, LONGEST_TELLS = 30.0, 60.0   # seconds of a recording: usually, and where a server says which models can use it
 FIRST_SOUND = 30.0           # seconds a server may take before the stock voice stands in
 AWAY = 30.0                  # seconds one that failed is left alone, so a reply doesn't wait for it at every part
+
+
+class Refused(SpeechError):
+    """What a server answered instead of sound."""
+
+    def __init__(self, why: str, status: int, after: float | None = None) -> None:
+        super().__init__(why)
+        self.status, self.after = status, after   # after: the seconds it wants to be left alone
 
 
 def client(timeout: float = 15) -> httpx.AsyncClient:
@@ -87,7 +100,8 @@ def _why(r: httpx.Response) -> str:
 
 
 async def look(srv: SpeechServer) -> dict[str, Any]:
-    """What a server says about itself: {voices, model, saves, clones}. SpeechError if it can't be used."""
+    """What a server says about itself: {voices, model, models, voice_models, saves, clones}.
+    SpeechError if it can't be used."""
     r = await _call(srv, "GET", "/v1/audio/voices")
     if r.status_code in (401, 403):
         raise SpeechError(f"{srv.name} wants an API key, or another one")
@@ -97,19 +111,57 @@ async def look(srv: SpeechServer) -> dict[str, Any]:
         body = r.json()
         rows = body["voices"]
         names = list(dict.fromkeys(str(v if isinstance(v, str) else v.get("name") or v.get("id") or "") for v in rows))
+        voice_models = {str(v.get("name") or v.get("id")): _speakers(v) for v in rows
+                        if isinstance(v, dict) and isinstance(v.get("models"), list)}
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise SpeechError(f"{srv.name}'s list of voices isn't readable: is it a speech server?") from e
     # tts-server tells what kind each voice is; one with no voices yet is given the benefit of the doubt.
     clones = "saved" in body or not rows or any(isinstance(v, dict) and "kind" in v for v in rows)
-    model = ""
+    models: list[dict[str, Any]] = []
     r = await _call(srv, "GET", "/v1/models")
     if r.status_code == 200:
         try:
-            model = str(r.json()["data"][0]["id"])
-        except (ValueError, KeyError, TypeError, IndexError):
+            models = [{"id": str(m["id"]), "default": m.get("default") is True, "loaded": _flag(m.get("loaded")),
+                       "clones": _flag(m.get("can_clone"))} for m in r.json()["data"] if m.get("id")]
+        except (ValueError, KeyError, TypeError, AttributeError):
             pass
-    return {"voices": [n for n in names if n and len(n) <= 100], "model": model,
+    if models and not any(m["default"] for m in models):
+        models[0]["default"] = True
+    if any(m["clones"] is not None for m in models):
+        clones = any(m["clones"] for m in models)
+    return {"voices": [n for n in names if n and len(n) <= 100], "models": models, "voice_models": voice_models,
+            "model": next((m["id"] for m in models if m["default"]), ""),
             "saves": body.get("saved") is True, "clones": clones}
+
+
+def _flag(x: Any) -> bool | None:
+    return x if isinstance(x, bool) else None
+
+
+def _speakers(voice: dict[str, Any]) -> dict[str, Any]:
+    ids = [str(m) for m in voice["models"] if m]
+    own = str(voice.get("default_model") or "")
+    return {"models": ids, "default": own if own in ids else (ids[0] if ids else "")}
+
+
+def take_note(srv: SpeechServer, seen: dict[str, Any]) -> None:
+    """Put what look() found on the server's row."""
+    srv.voices, srv.model, srv.models = seen["voices"], seen["model"], seen["models"]
+    srv.voice_models, srv.saves_voices, srv.clones = seen["voice_models"], seen["saves"], seen["clones"]
+
+
+def tells(srv: SpeechServer) -> bool:
+    """Whether it says what each of its models can do, and so which can use a recording."""
+    return any(m.get("clones") is not None for m in srv.models or [])
+
+
+def longest(srv: SpeechServer) -> float:
+    return LONGEST_TELLS if tells(srv) else LONGEST
+
+
+def _speaks(srv: SpeechServer, name: str) -> dict[str, Any] | None:
+    """{models, default} of a voice; None on a server that doesn't say."""
+    return (srv.voice_models or {}).get(name)
 
 
 # --------------------------------------------------------------------------- looking after them
@@ -117,14 +169,41 @@ async def look(srv: SpeechServer) -> dict[str, Any]:
 
 async def _add(srv: SpeechServer, name: str, transcript: str, wav: bytes) -> None:
     r = await _call(srv, "POST", "/v1/audio/voices", 120, json={
-        "name": name, "ref_text": transcript, "wav_b64": base64.b64encode(wav).decode()})
+        "name": name, **({"ref_text": transcript} if transcript else {}), "wav_b64": base64.b64encode(wav).decode()})
     if r.status_code >= 400:
         raise SpeechError(f"{srv.name} didn't take the voice: {_why(r)}")
 
 
 # One change to a server's voices at a time: a look must not put back one that's being deleted.
 _locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
-_away: dict[str, float] = {}   # server id -> until when it's taken to be away (time.monotonic)
+# (server id, model) -> until when it's left alone (time.monotonic), and why. Model "": all of the server.
+_away: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _own(srv: SpeechServer, name: str, model: str) -> str:
+    """The model that speaks this voice, as far as known."""
+    return model or (_speaks(srv, name) or {}).get("default", "")
+
+
+def _left_alone(srv: SpeechServer, name: str, model: str) -> str:
+    """Why this voice's server or model isn't asked now, or ''."""
+    for key in ((srv.id, ""), (srv.id, _own(srv, name, model))):
+        until, why = _away.get(key, (0.0, ""))
+        if until > time.monotonic():
+            return why
+    return ""
+
+
+def _leave_alone(srv: SpeechServer, name: str, model: str, why: str, e: Exception | None) -> None:
+    """After a failure before any sound: how much of the server to leave alone, and for how long."""
+    status = e.status if isinstance(e, Refused) else 0
+    if status == 404:  # what's known of it is out of date
+        speech._background(refresh(srv.id))
+    if 400 <= status < 500 and status not in (401, 403, 408, 429):
+        return  # this request was wrong, not the server
+    whole = status in (401, 403) or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+    after = e.after if isinstance(e, Refused) and e.after else AWAY
+    _away[srv.id, "" if whole else _own(srv, name, model)] = (time.monotonic() + after, why)
 
 
 async def refresh(server_id: str) -> None:
@@ -140,7 +219,7 @@ async def _refresh(server_id: str) -> None:
                                                 SpeechVoice.recording.is_not(None))).all()  # type: ignore[union-attr]
     if srv is None or not srv.enabled:
         return
-    error, seen, handed = "", None, []
+    error, seen, handed, added = "", None, [], False
     try:
         seen = await look(srv)
         for v in kept:
@@ -148,23 +227,23 @@ async def _refresh(server_id: str) -> None:
             if v.name not in seen["voices"] or seen["saves"]:
                 await _add(srv, v.name, v.transcript, v.recording or b"")
                 log.info("speech server %s: added the voice %s again", srv.name, v.name)
-                if v.name not in seen["voices"]:
-                    seen["voices"].append(v.name)
+                added = True
                 if seen["saves"]:
                     handed.append(v.id)
+        if added:
+            seen = await look(srv)
     except SpeechError as e:
         error = str(e)
     if seen:
-        _away.pop(server_id, None)
-    else:
-        _away[server_id] = time.monotonic() + settings.speech_check_interval + AWAY   # until the next look
+        _away.pop((server_id, ""), None)
+    else:  # until the next look
+        _away[server_id, ""] = (time.monotonic() + settings.speech_check_interval + AWAY, f"{srv.name} is away")
     with db.session() as s:
         row = s.get(SpeechServer, server_id)
         if row is None:
             return
         if seen:
-            row.voices, row.model = seen["voices"], seen["model"]
-            row.saves_voices, row.clones = seen["saves"], seen["clones"]
+            take_note(row, seen)
         row.error, row.checked_at = error, speech.now()
         for vid in handed:
             v = s.get(SpeechVoice, vid)
@@ -203,18 +282,28 @@ def _usable(voice: str) -> SpeechServer | None:
         return None
     with db.session() as s:
         srv = s.get(SpeechServer, at[0])
-    return srv if srv and srv.enabled and at[1] in (srv.voices or []) else None
+    if not (srv and srv.enabled and at[1] in (srv.voices or [])):
+        return None
+    can = _speaks(srv, at[1])
+    return srv if can is None or can["models"] else None
+
+
+def choose(voice: str | None, model: str | None = "") -> tuple[str, str]:
+    """This voice if it can speak now, else the default, else a stock one; and the model to speak it
+    with, "" for the voice's own (also when it no longer has the one asked for). Never another
+    server's voice: a person's voice speaks only for the agents it was chosen for."""
+    cfg = speech.get_config()
+    for v, m in ((voice, model), (cfg["voice"], cfg["voice_model"])):
+        if v and split(v) and (srv := _usable(v)):
+            can = _speaks(srv, split(v)[1])  # type: ignore[index]
+            return v, m if m and can and m in can["models"] else ""
+        if v and not split(v) and speech.is_up() and speech.has_voice(v):
+            return v, ""
+    return speech.stock_voice(), ""
 
 
 def pick(wanted: str | None) -> str:
-    """This voice if it can speak now, else the default, else a stock one. Never another server's
-    voice: a person's voice speaks only for the agents it was chosen for."""
-    for v in (wanted, speech.get_config()["voice"]):
-        if v and split(v) and _usable(v):
-            return v
-        if v and not split(v) and speech.is_up() and speech.has_voice(v):
-            return v
-    return speech.stock_voice()
+    return choose(wanted)[0]
 
 
 def can_speak() -> bool:
@@ -239,13 +328,18 @@ async def _pcm(response: httpx.Response) -> AsyncIterator[bytes]:
             yield piece[:whole]
 
 
-async def _from_server(srv: SpeechServer, name: str, text: str) -> AsyncIterator[bytes]:
-    body = {"model": srv.model or "tts", "voice": name, "input": text, "response_format": "pcm"}
+async def _from_server(srv: SpeechServer, name: str, text: str, model: str = "") -> AsyncIterator[bytes]:
+    body = {"voice": name, "input": text, "response_format": "pcm"}
+    # No choice: a server that knows which models speak a voice picks one itself; others want a name.
+    if model := model or ("" if _speaks(srv, name) else srv.model or "tts"):
+        body["model"] = model
     async with httpx.AsyncClient(timeout=httpx.Timeout(FIRST_SOUND, connect=4)) as c:
         async with c.stream("POST", f"{srv.url}/v1/audio/speech", json=body, headers=_headers(srv)) as r:
             if r.status_code != 200:
                 await r.aread()
-                raise SpeechError(f"{srv.name} couldn't speak: {_why(r)}")
+                after = r.headers.get("retry-after", "")
+                raise Refused(f"{srv.name} couldn't speak: {_why(r)}", r.status_code,
+                              min(max(float(after), 1), 300) if after.isdecimal() else None)
             async for piece in _pcm(r):
                 yield piece
 
@@ -256,31 +350,34 @@ async def _from_stock(text: str, voice: str) -> AsyncIterator[bytes]:
         yield audio[i:i + CHUNK * 2]
 
 
-async def stream(text: str, voice: str | None) -> tuple[AsyncIterator[bytes], str]:
-    """Text as PCM (RATE, 16-bit mono) as it's made, and the voice that says it. The first piece is
-    waited for here, so what goes wrong before any sound is a stand-in or an error, not a cut-off."""
+async def stream(text: str, voice: str | None, model: str = "") -> tuple[AsyncIterator[bytes], str, str]:
+    """Text as PCM (RATE, 16-bit mono) as it's made, the voice that says it, and why a stock one
+    stands in ("" when none does). The first piece is waited for here, so what goes wrong before
+    any sound is a stand-in or an error, not a cut-off."""
     text = text.strip()[:speech.MAX_SAY]
     if not text:
         raise SpeechError("there's nothing to say")
-    chosen = pick(voice)
+    chosen, model = choose(voice, model)
     problem = ""
     srv = _usable(chosen)
-    if srv is not None and _away.get(srv.id, 0) > time.monotonic() and speech.is_up():
-        problem = f"{srv.name} is away"
+    name = split(chosen)[1] if srv is not None else ""  # type: ignore[index]
+    if srv is not None and (why := _left_alone(srv, name, model)) and speech.is_up():
+        problem = why
     elif srv is not None:
-        source = _from_server(srv, split(chosen)[1], text)  # type: ignore[index]
+        source = _from_server(srv, name, text, model)
+        failed: Exception | None = None
         try:
-            return _with_first(await anext(source), source), chosen
+            return _with_first(await anext(source), source), chosen, ""
         except StopAsyncIteration:
             problem = f"{srv.name} answered without any sound"
-        except httpx.TimeoutException:
-            problem = f"{srv.name} took longer than {FIRST_SOUND:g} seconds"
+        except httpx.TimeoutException as e:
+            problem, failed = f"{srv.name} took longer than {FIRST_SOUND:g} seconds", e
         except httpx.HTTPError as e:
-            problem = f"can't reach {srv.name}: {e.__class__.__name__}"
+            problem, failed = f"can't reach {srv.name}: {e.__class__.__name__}", e
         except SpeechError as e:
-            problem = str(e)
+            problem, failed = str(e), e
         await source.aclose()
-        _away[srv.id] = time.monotonic() + AWAY
+        _leave_alone(srv, name, model, problem, failed)
         log.warning("speech: %s; using a stock voice", problem)
         if not speech.is_up():
             raise SpeechError(problem)
@@ -290,7 +387,7 @@ async def stream(text: str, voice: str | None) -> tuple[AsyncIterator[bytes], st
         raise SpeechError("the voice it should use isn't available now, and there's no speech service to stand in "
                           "(Settings → Voice)")
     source = _from_stock(text, chosen)
-    return _with_first(await anext(source), source), chosen
+    return _with_first(await anext(source), source), chosen, problem
 
 
 async def _with_first(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
@@ -308,9 +405,9 @@ async def _with_first(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator
 # --------------------------------------------------------------------------- the voice library
 
 
-def _prepare(data: bytes) -> tuple[dict, bytes]:
+def _prepare(data: bytes, most: float = LONGEST) -> tuple[dict, bytes]:
     try:
-        r = subprocess.run([sys.executable, "-P", str(PROGRAM)], input=data, capture_output=True, timeout=60)
+        r = subprocess.run([sys.executable, "-P", str(PROGRAM), str(most)], input=data, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired as e:
         raise SpeechError("the recording took too long to read") from e
     head, _, wav = r.stdout.partition(b"\n")
@@ -324,9 +421,9 @@ def _prepare(data: bytes) -> tuple[dict, bytes]:
     return got, wav
 
 
-async def check_recording(data: bytes) -> dict[str, Any]:
+async def check_recording(data: bytes, most: float = LONGEST) -> dict[str, Any]:
     """How good a recording is, and what's said in it (when the speech service can listen)."""
-    got, wav = await asyncio.to_thread(_prepare, data)
+    got, wav = await asyncio.to_thread(_prepare, data, most)
     transcript = ""
     if speech.is_up():
         try:
@@ -350,7 +447,7 @@ async def add_voice(server_id: str, name: str, person: str, transcript: str, dat
         srv = s.get(SpeechServer, server_id)
     if srv is None:
         raise LookupError("that speech server no longer exists")
-    got, wav = await asyncio.to_thread(_prepare, data)
+    got, wav = await asyncio.to_thread(_prepare, data, longest(srv))
     async with _locks[server_id]:
         await _new_voice(srv, name, person, " ".join(transcript.split()), wav, got["seconds"], confirmed_by)
         await _refresh(server_id)
@@ -423,12 +520,14 @@ def view() -> list[dict[str, Any]]:
         rows = []
         for name in [*have, *(n for n in mine if n not in have)]:
             v = mine.get(name)
+            can = _speaks(srv, name) or {"models": [], "default": ""}
             rows.append({"id": f"{srv.id}:{name}", "name": _shown(name, v[8], v[3]) if v else name, "here": name in have,
+                         "models": can["models"], "default_model": can["default"],
                          "agents": sorted(a for a, x in used if x == f"{srv.id}:{name}"),
                          "library": v and {"id": v[0], "person": v[3], "seconds": v[4], "confirmed_at": speech.utc(v[5]),
                                            "confirmed_by": v[6], "copy_here": bool(v[7])}})
         out.append({"id": srv.id, "name": srv.name, "url": srv.url, "has_key": bool(srv.api_key), "enabled": srv.enabled,
-                    "error": srv.error, "checked_at": speech.utc(srv.checked_at), "model": srv.model,
+                    "error": srv.error, "checked_at": speech.utc(srv.checked_at), "model": srv.model, "models": srv.models or [], "tells_models": tells(srv),
                     "saves_voices": srv.saves_voices, "clones": srv.clones, "voices": rows})
     return out
 
@@ -436,10 +535,13 @@ def view() -> list[dict[str, Any]]:
 async def try_out(srv: SpeechServer) -> dict[str, Any]:
     """Look at a server that isn't saved yet, with how soon it speaks when it has a voice."""
     seen = await look(srv)
-    if seen["voices"]:
-        srv.model = seen["model"]
+    take_note(srv, seen)
+    loaded = {m["id"] for m in seen["models"] if m["loaded"]}
+    able = [n for n in seen["voices"] if (can := _speaks(srv, n)) is None or can["models"]]
+    able.sort(key=lambda n: _own(srv, n, "") not in loaded)   # one whose model needn't be loaded first
+    if able:
         started = time.monotonic()
-        source = _from_server(srv, seen["voices"][0], "This is a test.")
+        source = _from_server(srv, able[0], "This is a test.")
         try:
             await anext(source)
             seen["first_sound_ms"] = round((time.monotonic() - started) * 1000)

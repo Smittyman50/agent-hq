@@ -61,7 +61,8 @@ import { VoicePicker } from './voice-picker';
         </div>
         @if (speech.info()?.enabled || speech.info()?.servers?.length || d.voice) {
           <div class="voice-row"><span>Voice <small>its replies are read aloud in it</small></span>
-            <hq-voice-picker label="Voice" none="Default voice" [voice]="d.voice ?? ''" (voiceChange)="d.voice = $event"
+            <hq-voice-picker label="Voice" none="Default voice" [voice]="d.voice ?? ''" [voiceModel]="d.voice_model ?? ''"
+              (picked)="d.voice = $event.voice; d.voice_model = $event.model"
               [says]="'Hello, ' + (d.name || 'your agent') + ' here. This is how I sound.'" /></div>
         }
         <label>Description <small>shown to other agents deciding whom to delegate to</small>

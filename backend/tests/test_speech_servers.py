@@ -3,7 +3,7 @@ and voices made from recordings.
 
 The server is a fake of qwentts.cpp's tts-server over real HTTP, answering as the real one was seen
 to: voices in memory unless it saves them, raw PCM in pieces, WAV recordings only, 400 for an
-unknown voice."""
+unknown voice. With `models` it's a server with several, which says which of them speak each voice."""
 
 from __future__ import annotations
 
@@ -34,6 +34,8 @@ class FakeTTS(FakeTEI):
     def __init__(self) -> None:
         self.mode, self.saves = "ok", False
         self.voices: dict[str, dict] = {"duke": {}}
+        self.models: dict[str, dict] = {}   # several: {id: {loaded, needs_text}}, the first is the default
+        self.trouble: dict[str, tuple[int, dict]] = {}   # model -> the status and headers it answers with
         self.said: list[dict] = []
         self.pieces_sent = 0
         self.gap = 0.0
@@ -52,9 +54,16 @@ class FakeTTS(FakeTEI):
     async def _list(self, request: Request):
         if self.mode == "key" and request.headers.get("authorization") != "Bearer sesame":
             return JSONResponse({}, status_code=401)
-        return {"voices": [{"name": n, "kind": "registered"} for n in self.voices], "saved": self.saves}
+        return {"voices": [{"name": n, "kind": "registered", **self._speakers(n)} for n in self.voices], "saved": self.saves}
+
+    def _speakers(self, name: str) -> dict:
+        ids = [m for m, x in self.models.items() if self.voices[name].get("text", "x") or not x.get("needs_text")]
+        return {"models": ids, "default_model": ids[0]} if self.models else {}
 
     async def _model_list(self):
+        if self.models:
+            return {"data": [{"id": m, "default": i == 0, "loaded": x["loaded"], "can_clone": True}
+                             for i, (m, x) in enumerate(self.models.items())]}
         return {"data": [{"id": "qwen3-tts"}]}
 
     async def _add(self, request: Request):
@@ -62,7 +71,7 @@ class FakeTTS(FakeTEI):
         wav = base64.b64decode(b["wav_b64"])
         if wav[:4] != b"RIFF":
             return JSONResponse({"error": {"message": "cannot decode the WAV payload"}}, status_code=400)
-        self.voices[b["name"]] = {"text": b["ref_text"], "wav": wav}
+        self.voices[b["name"]] = {"text": b.get("ref_text", ""), "wav": wav}
         return {"status": "registered"}
 
     async def _delete(self, name: str):
@@ -73,8 +82,18 @@ class FakeTTS(FakeTEI):
     async def _speak(self, request: Request):
         b = await request.json()
         self.said.append(b)
-        if self.mode == "broken" or b["voice"] not in self.voices:
-            return JSONResponse({"error": {"message": f"unknown voice '{b['voice']}'"}}, status_code=400)
+        if self.mode == "broken":
+            return JSONResponse({"error": {"message": "out of order"}}, status_code=500)
+        if b["voice"] not in self.voices:
+            return JSONResponse({"error": {"message": f"unknown voice '{b['voice']}'"}}, status_code=404 if self.models else 400)
+        if self.models:
+            can = self._speakers(b["voice"])
+            model = b.get("model") or can["default_model"]
+            if model not in can["models"]:
+                return JSONResponse({"error": {"message": f"{model} can't speak it"}}, status_code=400)
+            if model in self.trouble:
+                status, headers = self.trouble[model]
+                return JSONResponse({"error": {"message": f"{model} is still loading"}}, status_code=status, headers=headers)
 
         async def sound():
             for i in range(0 if self.mode == "silent" else 5):
@@ -174,7 +193,7 @@ async def test_its_voices_speak_without_the_speech_service(hq, tts):
     assert (await hq.http.get("/api/speech")).json()["can_speak"] is True
     a = await hq.agent(name="Duke", model="fake:x", voice=voice)
     got = (await hq.http.get(f"/api/speech/messages/{await reply(hq, a, 'All is well.')}")).json()
-    assert got == {"voice": voice, "parts": ["All is well."]}
+    assert got == {"voice": voice, "model": "", "parts": ["All is well."]}
     r = await hq.http.post("/api/speech/say", json={"text": "All is well.", "voice": voice})
     assert r.status_code == 200 and r.headers["x-voice"] == voice and r.content == PIECE * 5
     assert tts.said[-1] == {"model": "qwen3-tts", "voice": "duke", "input": "All is well.", "response_format": "pcm"}
@@ -188,7 +207,7 @@ async def test_its_voices_speak_without_the_speech_service(hq, tts):
 async def test_sound_is_passed_on_while_its_made_and_stops_when_you_do(hq, tts):
     srv = await add_server(hq, tts)
     tts.gap, tts.pieces_sent = 0.3, 0
-    audio, _ = await speech_servers.stream("A long one.", f"{srv['id']}:duke")
+    audio, *_ = await speech_servers.stream("A long one.", f"{srv['id']}:duke")
     first = await anext(audio)
     assert first == PIECE[:1998] and tts.pieces_sent <= 2  # whole samples, and the rest isn't made yet
     await audio.aclose()
@@ -234,6 +253,138 @@ async def test_turned_off_or_removed_its_voices_fall_back(hq, docker, server, tt
     assert speech_servers.pick(f"{srv['id']}:duke") == "af_heart"
     await hq.http.delete(f"/api/speech/servers/{srv['id']}")
     assert speech_servers.pick(f"{srv['id']}:duke") == "af_heart"
+
+
+# --------------------------------------------------------------------------- several models
+
+
+@pytest.fixture
+def many(tts):
+    tts.saves = True
+    tts.models = {"qwen": {"loaded": True, "needs_text": True}, "zonos": {"loaded": False}}
+    tts.voices = {"anna": {"text": ""}, "duke": {"text": "Hello."}}   # nobody wrote down what anna says
+    return tts
+
+
+async def test_its_models_and_which_speak_each_voice(hq, many):
+    srv = await add_server(hq, many)
+    assert srv["model"] == "qwen" and srv["tells_models"] and srv["clones"]
+    assert srv["models"] == [{"id": "qwen", "default": True, "loaded": True, "clones": True},
+                             {"id": "zonos", "default": False, "loaded": False, "clones": True}]
+    assert {v["name"]: (v["models"], v["default_model"]) for v in srv["voices"]} == {
+        "anna": (["zonos"], "zonos"), "duke": (["qwen", "zonos"], "qwen")}
+    assert many.said[-1]["voice"] == "duke"  # tried with a model that's loaded, though anna comes first
+    many.models["zonos"]["loaded"] = True
+    r = await hq.http.post(f"/api/speech/servers/{srv['id']}/check")
+    assert r.json()["servers"][0]["models"][1]["loaded"] is True
+
+
+async def test_a_server_with_one_model_says_no_more_than_before(hq, tts):
+    srv = await add_server(hq, tts)
+    assert srv["models"] == [{"id": "qwen3-tts", "default": True, "loaded": None, "clones": None}] and not srv["tells_models"]
+    assert srv["voices"][0]["models"] == [] and srv["voices"][0]["default_model"] == ""
+
+
+async def test_an_agent_speaks_with_the_model_chosen_for_it(hq, many):
+    srv = await add_server(hq, many)
+    duke, anna = f"{srv['id']}:duke", f"{srv['id']}:anna"
+
+    async def speaks(**agent) -> tuple[dict, dict]:
+        a = await hq.agent(model="fake:x", **agent)
+        got = (await hq.http.get(f"/api/speech/messages/{await reply(hq, a, 'All is well.')}")).json()
+        r = await hq.http.post("/api/speech/say", json={"text": "All is well.", "voice": got["voice"], "model": got["model"]})
+        assert r.status_code == 200 and r.headers["x-voice"] == agent["voice"] and "x-stand-in" not in r.headers
+        return got, many.said[-1]
+
+    got, said = await speaks(name="A", voice=duke, voice_model="zonos")
+    assert got["model"] == said["model"] == "zonos"
+    got, said = await speaks(name="B", voice=duke)
+    assert got["model"] == "" and "model" not in said  # no choice: the server's to make
+    got, said = await speaks(name="C", voice=anna)
+    assert "model" not in said
+    got, said = await speaks(name="D", voice=anna, voice_model="qwen")  # it can't: the voice's own does
+    assert got["model"] == "" and "model" not in said
+    r = await hq.http.post("/api/agents", json={"name": "Odd", "model": "fake:x", "voice_model": "a;b"})
+    assert r.status_code == 422
+
+
+async def test_the_default_voice_has_a_model_too(hq, many):
+    srv = await add_server(hq, many)
+    anna = f"{srv['id']}:anna"
+    r = await hq.http.put("/api/speech/voice", json={"voice": anna, "model": "qwen"})
+    assert r.status_code == 422 and "can't speak" in r.json()["detail"]
+    r = await hq.http.put("/api/speech/voice", json={"voice": anna, "model": "zonos"})
+    assert (r.json()["voice"], r.json()["voice_model"]) == (anna, "zonos")
+    await hq.http.post("/api/speech/say", json={"text": "Hi."})
+    assert many.said[-1]["model"] == "zonos"
+    r = await hq.http.put("/api/speech/voice", json={"voice": f"{srv['id']}:duke"})
+    assert r.json()["voice_model"] == ""
+
+
+async def test_one_models_trouble_leaves_the_others_alone(hq, docker, server, many, monkeypatch):  # noqa: F811
+    from urllib.parse import unquote
+
+    await ready(hq)
+    srv = await add_server(hq, many)
+
+    async def say(voice: str, model: str = ""):
+        r = await hq.http.post("/api/speech/say", json={"text": "Hello there.", "voice": f"{srv['id']}:{voice}", "model": model})
+        assert r.status_code == 200
+        return r.headers["x-voice"].partition(":")[2] or r.headers["x-voice"], unquote(r.headers.get("x-stand-in", ""))
+
+    many.trouble["zonos"] = (503, {"Retry-After": "5"})
+    who, why = await say("duke", "zonos")
+    assert who == "af_heart" and "zonos is still loading" in why
+    asked = len(many.said)
+    assert await say("anna") == ("af_heart", why) and len(many.said) == asked  # her own model is that one: not asked
+    assert await say("duke") == ("duke", "")  # the other model speaks
+    del many.trouble["zonos"]
+    clock = speech_servers.time.monotonic
+    monkeypatch.setattr(speech_servers.time, "monotonic", lambda: clock() + 6)  # it asked for 5 seconds
+    assert await say("duke", "zonos") == ("duke", "")
+
+    # What it refuses says nothing about the next request.
+    many.trouble["zonos"] = (400, {})
+    assert (await say("duke", "zonos"))[0] == "af_heart"
+    del many.trouble["zonos"]
+    assert await say("duke", "zonos") == ("duke", "")
+
+    # A key it doesn't take is the whole server's trouble.
+    many.trouble["zonos"] = (401, {})
+    assert (await say("duke", "zonos"))[0] == "af_heart" and (await say("duke"))[0] == "af_heart"
+
+
+async def test_a_voice_that_went_away_refreshes_the_list(hq, docker, server, many):  # noqa: F811
+    await ready(hq)
+    srv = await add_server(hq, many)
+    del many.voices["anna"]
+    r = await hq.http.post("/api/speech/say", json={"text": "Hi.", "voice": f"{srv['id']}:anna"})
+    assert r.headers["x-voice"] == "af_heart"
+    for _ in range(50):
+        names = [v["name"] for v in (await hq.http.get("/api/speech")).json()["servers"][0]["voices"]]
+        if names == ["duke"]:
+            break
+        await asyncio.sleep(0.1)
+    assert names == ["duke"]
+
+
+async def test_a_voice_without_a_transcript_or_a_long_one(hq, many, recording):
+    srv = await add_server(hq, many)
+    r = await add_voice(hq, srv["id"], recording, transcript=" ")
+    assert r.status_code == 201, r.text
+    v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
+    assert v["models"] == ["zonos"] and many.voices["mary ann"]["text"] == ""
+
+    long = tone(45, rate=8000, channels=1)
+
+    async def check(**params):
+        return await hq.http.post("/api/speech/recording", params=params, files={"file": ("r", long, "audio/wav")})
+
+    r = await check(server=srv["id"])
+    assert r.status_code == 200 and any("30 seconds at most" in a for a in r.json()["advice"]), r.text
+    assert (await check()).status_code == 422  # for a server that doesn't say what its models take
+    assert (await check(server="nope")).status_code == 404
+    assert (await add_voice(hq, srv["id"], long, name="Long")).status_code == 201
 
 
 # --------------------------------------------------------------------------- voices from recordings

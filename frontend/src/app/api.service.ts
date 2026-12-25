@@ -53,6 +53,7 @@ export interface AgentDef {
   from_plan?: FromPlanMode;        // a task from inside another agent's plan: decide, or always one run
   launch_check?: LaunchCheckMode;  // start the programs it sends from its workbench first
   voice?: string;          // read aloud in this voice; '' = the default (Settings → Voice)
+  voice_model?: string;    // the speech server's model that speaks it; '' = the voice's own
   is_subagent?: boolean;
 }
 
@@ -569,7 +570,7 @@ export interface Embedder {
 export interface SpeechInfo {
   enabled: boolean; status: EmbedderStatus; message: string; error: string | null; docker: boolean;
   listen_model: string; listen_models: { id: string; label: string }[]; speak_model: string;
-  voice: string; voices: { id: string; name: string; language: string; gender: string }[];
+  voice: string; voice_model: string; voices: { id: string; name: string; language: string; gender: string }[];
   cpus: number; memory_gb: number; image: string | null; speak_ms: number | null; listen_ms: number | null;
   failures: number; log_tail: string; checked_at: string | null; ok_at: string | null; started_at: string | null;
   can_speak: boolean; servers: SpeechServer[];
@@ -578,9 +579,13 @@ export interface SpeechInfo {
 export interface SpeechServer {
   id: string; name: string; url: string; has_key: boolean; enabled: boolean; error: string; checked_at: string | null;
   model: string; saves_voices: boolean; clones: boolean; voices: ServerVoice[];
+  /** loaded and clones are null on a server that doesn't say; tells_models: it says what each model can do. */
+  models: { id: string; default: boolean; loaded: boolean | null; clones: boolean | null }[]; tells_models: boolean;
 }
 export interface ServerVoice {
   id: string; name: string; here: boolean; agents: string[];
+  /** The models that can speak it, and its own. Empty on a server that doesn't say. */
+  models: string[]; default_model: string;
   /** Set for a voice made in Agent HQ from a recording. */
   library: { id: string; person: string; seconds: number; confirmed_at: string; confirmed_by: string; copy_here: boolean } | null;
 }
@@ -680,7 +685,7 @@ export function blankAgent(): AgentDef {
     tool_server_ids: [], delegates: [], desktop_url: null, is_default: false, enabled: true,
     subagent_mode: 'off', subagent_limits: defaultSubagentLimits(), learning_mode: 'propose', use_profile: true, goal_wip: 1,
     goal_team_size: 1, next_actions: 'auto', from_plan: 'decide',
-    launch_check: 'off', voice: '' };
+    launch_check: 'off', voice: '', voice_model: '' };
 }
 
 export function blankSubscription(agent_id = ''): Subscription {
@@ -994,7 +999,7 @@ export class Api {
   }
   speech() { return this.http.get<SpeechInfo>('/api/speech'); }
   deploySpeech(body: { listen_model: string; cpus: number; memory_gb: number }) { return this.http.post<SpeechInfo>('/api/speech', body); }
-  setDefaultVoice(voice: string) { return this.http.put<SpeechInfo>('/api/speech/voice', { voice }); }
+  setDefaultVoice(voice: string, model: string) { return this.http.put<SpeechInfo>('/api/speech/voice', { voice, model }); }
   checkSpeech() { return this.http.post<SpeechInfo>('/api/speech/check', {}); }
   restartSpeech() { return this.http.post<SpeechInfo>('/api/speech/restart', {}); }
   removeSpeech(removeModels: boolean) {
@@ -1010,10 +1015,10 @@ export class Api {
   }
   checkSpeechServer(id: string) { return this.http.post<SpeechInfo>(`/api/speech/servers/${id}/check`, {}); }
   removeSpeechServer(id: string) { return this.http.delete<SpeechInfo>(`/api/speech/servers/${id}`); }
-  checkRecording(sound: Blob, name: string) {
+  checkRecording(sound: Blob, name: string, server: string) {
     const body = new FormData();
     body.append('file', sound, name);
-    return this.http.post<RecordingCheck>('/api/speech/recording', body);
+    return this.http.post<RecordingCheck>('/api/speech/recording', body, { params: { server } });
   }
   addVoice(serverId: string, sound: Blob, fileName: string, v: { name: string; person: string; transcript: string; permission: boolean }) {
     const body = new FormData();
@@ -1023,7 +1028,7 @@ export class Api {
   }
   deleteVoice(id: string) { return this.http.delete<SpeechInfo>(`/api/speech/voices/${id}`); }
   spokenMessage(id: string, brief: boolean) {
-    return this.http.get<{ voice: string; parts: string[] }>(`/api/speech/messages/${id}`, { params: { brief } });
+    return this.http.get<{ voice: string; model: string; parts: string[] }>(`/api/speech/messages/${id}`, { params: { brief } });
   }
   embedder() { return this.http.get<Embedder>('/api/embedder'); }
   deployEmbedder(body: { model: string; cpus: number; memory_gb: number; use_for_memory: boolean }) {

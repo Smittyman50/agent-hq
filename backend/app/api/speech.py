@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -26,6 +27,7 @@ class DeployIn(BaseModel):
 
 class VoiceIn(BaseModel):
     voice: str = Field(min_length=1, max_length=120)
+    model: str = Field(default="", max_length=200)   # of a speech server's; "": the voice's own
 
 
 class ServerIn(BaseModel):
@@ -38,6 +40,7 @@ class ServerIn(BaseModel):
 class SayIn(BaseModel):
     text: str = Field(min_length=1, max_length=sp.MAX_SAY)
     voice: str | None = Field(default=None, max_length=120)
+    model: str = Field(default="", max_length=200)
 
 
 def _ready() -> None:
@@ -73,9 +76,12 @@ async def deploy(body: DeployIn) -> dict[str, Any]:
 @router.put("/voice")
 def default_voice(body: VoiceIn) -> dict[str, Any]:
     """The voice of agents that have none of their own."""
-    if servers.pick(body.voice) != body.voice:
+    voice, model = servers.choose(body.voice, body.model)
+    if voice != body.voice:
         raise HTTPException(422, "there's no such voice")
-    sp.save_config(voice=body.voice)
+    if model != body.model:
+        raise HTTPException(422, "that model can't speak this voice")
+    sp.save_config(voice=voice, voice_model=model)
     return _view()
 
 
@@ -129,28 +135,31 @@ async def transcribe(file: UploadFile = File(...)) -> dict[str, str]:
 @router.post("/say")
 async def say(body: SayIn) -> StreamingResponse:
     """Text as sound while it's being made: raw PCM, 24 kHz, 16-bit little-endian, mono. X-Voice
-    says which voice speaks (a stock one stands in for a speech server that's away)."""
+    says which voice speaks. When a stock one stands in for a speech server's, X-Stand-In says why
+    (percent-encoded)."""
     if not servers.can_speak():
         _ready()
     try:
-        audio, voice = await servers.stream(body.text, body.voice)
+        audio, voice, problem = await servers.stream(body.text, body.voice, body.model)
     except sp.SpeechError as e:
         raise HTTPException(502, str(e)) from None
     return StreamingResponse(audio, media_type="audio/pcm", headers={
-        "Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Sample-Rate": str(servers.RATE), "X-Voice": voice})
+        "Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Sample-Rate": str(servers.RATE), "X-Voice": voice,
+        **({"X-Stand-In": quote(problem)} if problem else {})})
 
 
 @router.get("/messages/{message_id}")
 def message_parts(message_id: str, brief: bool = False) -> dict[str, Any]:
-    """An agent's reply as pieces to speak in turn, and the voice to say them in."""
+    """An agent's reply as pieces to speak in turn, and the voice (and its model) to say them in."""
     with session() as s:
         m = s.get(Message, message_id)
         if m is None or m.role != Role.agent:
             raise HTTPException(404, "no such reply")
         agent = s.get(AgentDef, m.agent_id) if m.agent_id else None
-        voice = agent.voice if agent else ""
+        wanted = (agent.voice, agent.voice_model) if agent else ("", "")
         text = m.content
-    return {"voice": servers.pick(voice), "parts": sp.parts(text, brief)}
+    voice, model = servers.choose(*wanted)
+    return {"voice": voice, "model": model, "parts": sp.parts(text, brief)}
 
 
 # --------------------------------------------------------------------------- speech servers
@@ -181,8 +190,8 @@ async def _save_server(srv: SpeechServer, body: ServerIn) -> dict[str, Any]:
             seen = await servers.try_out(srv)
         except sp.SpeechError as e:
             raise HTTPException(502, str(e)) from None
-        srv.voices, srv.model, srv.error = seen["voices"], seen["model"], ""
-        srv.saves_voices, srv.clones, srv.checked_at = seen["saves"], seen["clones"], sp.now()
+        servers.take_note(srv, seen)
+        srv.error, srv.checked_at = "", sp.now()
     with session() as s:
         s.merge(srv)
         s.commit()
@@ -229,25 +238,26 @@ async def _recording(file: UploadFile) -> bytes:
 
 
 @router.post("/recording")
-async def check_recording(file: UploadFile = File(...)) -> dict[str, Any]:
-    """How good a recording is for a voice, and what's said in it. It isn't kept."""
+async def check_recording(file: UploadFile = File(...), server: str | None = None) -> dict[str, Any]:
+    """How good a recording is for a voice (on this server), and what's said in it. It isn't kept."""
+    longest = servers.longest(_server(server)) if server else servers.LONGEST
     data = await _recording(file)
     try:
-        return await servers.check_recording(data)
+        return await servers.check_recording(data, longest)
     except sp.SpeechError as e:
         raise HTTPException(422, str(e)) from None
 
 
 @router.post("/servers/{server_id}/voices", status_code=201)
 async def add_voice(request: Request, server_id: str, file: UploadFile = File(...), name: str = Form(..., max_length=100),
-                    person: str = Form(..., max_length=120), transcript: str = Form(..., max_length=2000),
+                    person: str = Form(..., max_length=120), transcript: str = Form("", max_length=2000),
                     permission: bool = Form(False)) -> dict[str, Any]:
     """Make a voice from a recording of someone who agreed to it."""
     if not permission:
         raise HTTPException(422, "confirm that the person agreed to have their voice used")
     if not person.strip():
         raise HTTPException(422, "say whose voice it is")
-    if not transcript.strip():
+    if not transcript.strip() and not servers.tells(_server(server_id)):
         raise HTTPException(422, "write down what's said in the recording: the voice needs it to sound right")
     try:
         name = servers.check_name(name)

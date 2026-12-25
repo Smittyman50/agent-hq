@@ -79,6 +79,7 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "listen_model": "Systran/faster-whisper-base.en",
     "voice": DEFAULT_VOICE,   # for agents without one of their own
+    "voice_model": "",        # which of a speech server's models speaks it ("" = the voice's own)
     "cpus": 4,
     "memory_gb": 3,
 }

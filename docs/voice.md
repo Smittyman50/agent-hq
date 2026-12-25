@@ -48,14 +48,30 @@ A speech server of your own adds its voices to the stock ones, and can make a vo
 
 - **Sound starts early:** it's passed on to the browser while the server makes it.
 - **When it's away,** a stock voice reads instead, and the chat says so. That needs the speech service above to be on. hq looks at each server every minute, and goes back to it once it answers.
+- **When only one of its models has trouble,** the others keep speaking. The chat says what the server's reason was.
 - **It isn't a model provider.** A speech model can't think for an agent, so it isn't listed with the others.
+
+### Several speech models
+
+A server can have more than one speech model and say which of them speak each voice. **Settings → Voice** then lists them, with the default one and which are loaded, and has a **Hear** button per model, so you can compare how the same voice sounds.
+
+Where you choose such a voice, for an agent or as the default, there's a second list for the model. **Its usual model** leaves the choice to the server. If the server stops offering the model you chose, the voice's usual one speaks.
+
+A model that **loads when needed** takes several seconds for the first words, and again after it has been idle. On a server too small to hold two at once, agents on different models can keep each other waiting, most of all in a huddle.
+
+For this, a server adds to what's listed above:
+
+- `GET /v1/models`: `default`, `loaded` and `can_clone` for each model
+- `GET /v1/audio/voices`: `models` (their IDs) and `default_model` for each voice
+
+It gets `model` in a request to speak only when one was chosen. A `400` or `404` counts for that request alone. A `503` sets the model aside for as long as `Retry-After` says, other failures for 30 seconds.
 
 ### A voice from a recording
 
 **+ New voice from a recording**, on a server that can make them:
 
-1. Record it there or choose a file: any sound or video file, 3 to 30 seconds of speech. 10 to 15 seconds of one person talking naturally in a quiet room is best.
-2. Agent HQ cuts the silence off both ends, says what would make it better (too short, too loud, too quiet, noisy), and writes down what's said. Correct the text if it's wrong: the voice is made from both.
+1. Record it there or choose a file: any sound or video file, 3 to 30 seconds of speech. 10 to 15 seconds of one person talking naturally in a quiet room is best. A server that says [what its models can do](#several-speech-models) takes up to 60 seconds, though some models may only speak voices made from 30 or less.
+2. Agent HQ cuts the silence off both ends, says what would make it better (too short, too loud, too quiet, noisy), and writes down what's said. Correct the text if it's wrong: the voice is made from both. On a server that says what its models can do, you can leave it empty, and only the models that don't need it speak the voice.
 3. Name the voice, say whose it is, and confirm that **this person agreed** to it. Your user name and the date are kept with that. The name is shown as you type it, but capitals don't make it a different one: a server can't have both `Ann` and `ann`.
 
 **Where recordings are kept.** On the speech server alone, if it saves its voices (its list of voices says `"saved": true`). Then back up its folder of voices. If it only has them in memory, Agent HQ keeps the recordings in its database and adds the voices again after the server restarts. Once such a server starts saving them, Agent HQ hands its copies over and deletes them. The API never gives out a recording.
@@ -94,5 +110,5 @@ All of these need a sign-in or an API token, like the rest of the API.
 | | |
 |---|---|
 | `POST /api/speech/transcribe` | a recording (form field `file`, up to 25 MB) → `{"text"}` |
-| `POST /api/speech/say` | `{"text", "voice"}` → sound as it's made: raw PCM, 24 kHz, 16-bit, mono. `X-Voice` says which voice speaks |
-| `GET /api/speech/messages/{id}` | a reply as the parts to speak, and its agent's voice (`?brief=true` cuts a long one) |
+| `POST /api/speech/say` | `{"text", "voice", "model"}` → sound as it's made: raw PCM, 24 kHz, 16-bit, mono. `X-Voice` says which voice speaks, and `X-Stand-In` why a stock one does (percent-encoded) |
+| `GET /api/speech/messages/{id}` | a reply as the parts to speak, and its agent's voice and speech model (`?brief=true` cuts a long one) |

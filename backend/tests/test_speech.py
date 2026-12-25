@@ -263,7 +263,7 @@ async def test_a_reply_is_read_in_its_agents_voice(hq, docker, server):
     b = await hq.agent(name="Plain", model="fake:x")
     await ready(hq)
     got = (await hq.http.get(f"/api/speech/messages/{await reply(hq, a, 'All **three** nodes are up.')}")).json()
-    assert got == {"voice": "bm_george", "parts": ["All three nodes are up."]}
+    assert got == {"voice": "bm_george", "model": "", "parts": ["All three nodes are up."]}
     r = await hq.http.post("/api/speech/say", json={"text": got["parts"][0], "voice": got["voice"]})
     assert r.status_code == 200 and r.headers["content-type"] == "audio/pcm" and b"three nodes" in r.content
     assert r.headers["x-voice"] == "bm_george" and server.said[-1]["response_format"] == "pcm"

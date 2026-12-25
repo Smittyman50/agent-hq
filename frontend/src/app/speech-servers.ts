@@ -24,12 +24,19 @@ interface NewVoice {
           <strong>{{ s.name }}</strong>
           <span class="pill" [class.done]="s.enabled && !s.error" [class.failed]="s.enabled && s.error">
             {{ !s.enabled ? 'off' : s.error ? 'not answering' : 'ready' }}</span>
-          <span class="muted speech-url" [title]="s.url + (s.model ? ' · ' + s.model : '')">{{ s.url }}@if (s.model) { · {{ s.model }} }</span>
+          <span class="muted speech-url" [title]="s.url + (s.model ? ' · ' + s.model : '')">{{ s.url }}@if (s.model && s.models.length < 2) { · {{ s.model }} }</span>
           <span class="speech-acts"><button type="button" class="ghost" (click)="run(api.checkSpeechServer(s.id))" [disabled]="busy()">Check now</button>
           <button type="button" class="ghost" (click)="edit(s)">Edit</button>
           <button type="button" class="danger" (click)="remove(s)" [disabled]="busy()">Remove</button></span>
         </div>
         @if (s.error && s.enabled) { <p class="error">{{ s.error }}. Until it's back, a stock voice reads instead.</p> }
+        @if (s.models.length > 1) {
+          <p class="hint inline-hint speech-models">Models
+            @for (m of s.models; track m.id) {
+              <span class="pill" [class.done]="m.loaded" [title]="m.loaded ? 'Loaded: speaks right away' : m.loaded === false ? 'Loaded by the first request for it, which takes several seconds' : ''">
+                {{ m.id }}{{ m.default ? ' · default' : '' }}{{ m.loaded ? ' · loaded' : m.loaded === false ? ' · loads when needed' : '' }}</span>
+            }</p>
+        }
         @for (v of s.voices; track v.id) {
           <div class="speech-voice">
             <span class="speech-name"><strong>{{ v.name }}</strong>
@@ -37,11 +44,14 @@ interface NewVoice {
               <span class="muted">
                 @if (v.library; as l) { {{ l.person }} · agreed {{ l.confirmed_at | date:'MMM d, y' }} }
                 @else { added on the server }
+                @if (s.models.length > 1 && v.models.length === 1) { · {{ v.models[0] }} only }
                 @if (v.agents.length) { · used by {{ v.agents.join(', ') }} }
               </span></span>
-            <button type="button" class="ghost" (click)="hear(v)" [disabled]="!v.here || !s.enabled">
-              <hq-icon [name]="voice.reading() === v.id ? 'square' : 'speaker'" [size]="14" />
-              {{ voice.reading() === v.id ? 'Stop' : 'Hear it' }}</button>
+            @for (m of v.models.length > 1 ? v.models : ['']; track m) {
+              <button type="button" class="ghost" (click)="hear(v, m)" [disabled]="!v.here || !s.enabled">
+                <hq-icon [name]="voice.reading() === v.id + '/' + m ? 'square' : 'speaker'" [size]="14" />
+                {{ voice.reading() === v.id + '/' + m ? 'Stop' : m ? 'Hear ' + m : 'Hear it' }}</button>
+            }
             @if (v.library) { <button type="button" class="danger" (click)="deleteVoice(v)" [disabled]="busy()">Delete</button> }
           </div>
         } @empty { <p class="hint inline-hint">No voices on it yet.</p> }
@@ -54,6 +64,10 @@ interface NewVoice {
               <p class="hint inline-hint">Use 10 to 15 seconds of one person talking naturally, in a quiet room. To record it here,
                 this is about the right length to read out:</p>
               <blockquote>{{ script }}</blockquote>
+              @if (s.tells_models) {
+                <p class="hint inline-hint">This server takes up to 60 seconds. More speech can carry more of someone's accent and
+                  the ways their voice rises and falls, but some of its models only take 30. After you add the voice, you see which ones speak it.</p>
+              }
               <div class="actions">
                 <label class="ghost file">Choose a file<input type="file" accept="audio/*,video/*" (change)="pick(d, $event)"></label>
                 @if (!voice.micProblem()) {
@@ -67,7 +81,7 @@ interface NewVoice {
                 <audio controls [src]="d.url"></audio>
                 <p class="hint inline-hint">{{ c.seconds }} seconds of speech.@if (!c.advice.length) { It sounds good. }</p>
                 @for (a of c.advice; track a) { <p class="hint inline-hint needs-hint">{{ a }}</p> }
-                <label>What's said in it <small>word for word: correct it if it's wrong</small>
+                <label>What's said in it <small>word for word: correct it if it's wrong{{ s.tells_models ? ', or leave it empty for only the models that don\\'t need it' : '' }}</small>
                   <textarea name="transcript" rows="3" [(ngModel)]="d.transcript"></textarea></label>
                 <div class="inline">
                   <label>Name of the voice<input name="voicename" [(ngModel)]="d.name" maxlength="64" autocomplete="off"></label>
@@ -77,7 +91,7 @@ interface NewVoice {
                   This person agreed to have their voice used here <small>your name and today's date are kept with it</small></label>
               }
               <div class="actions">
-                <button type="submit" [disabled]="busy() || !d.check || !d.permission || !d.name.trim() || !d.person.trim() || !d.transcript.trim()">
+                <button type="submit" [disabled]="busy() || !d.check || !d.permission || !d.name.trim() || !d.person.trim() || (!s.tells_models && !d.transcript.trim())">
                   {{ busy() ? 'Making it…' : 'Make the voice' }}</button>
                 <button type="button" class="ghost" (click)="close()">Cancel</button>
               </div>
@@ -137,7 +151,7 @@ export class SpeechServers implements OnDestroy {
     if (confirm(`Remove ${s.name}? Its voices stay on the server, and agents that use them go back to the default voice.`
       + (copies ? ` The recordings Agent HQ keeps for it (${copies}) are deleted.` : ''))) this.run(this.api.removeSpeechServer(s.id));
   }
-  hear(v: ServerVoice) { this.voice.sample(v.id, 'Hello. This is how I sound when I read a reply to you.', v.id); }
+  hear(v: ServerVoice, model: string) { this.voice.sample(v.id + '/' + model, 'Hello. This is how I sound when I read a reply to you.', v.id, model); }
   deleteVoice(v: ServerVoice) {
     const used = v.agents.length ? ` ${v.agents.join(', ')} will use the default voice.` : '';
     if (confirm(`Delete the voice ${v.name} and its recording? This can't be undone.${used}`)) this.run(this.api.deleteVoice(v.library!.id));
@@ -169,7 +183,7 @@ export class SpeechServers implements OnDestroy {
     this.problem.set('');
     this.checking.set(true);
     this.draft.set({ ...d, sound: null, url: '', check: null });
-    this.api.checkRecording(sound, file).subscribe({
+    this.api.checkRecording(sound, file, d.server).subscribe({
       next: check => {
         this.checking.set(false);
         this.draft.update(x => x && { ...x, sound, file, url: URL.createObjectURL(sound), check, transcript: check.transcript, permission: false });

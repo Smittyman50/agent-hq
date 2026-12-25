@@ -202,6 +202,8 @@ class AgentDef(SQLModel, table=True):
     launch_check: str = "off"
     # The voice its replies are read aloud in (app/speech.py); empty = the default voice.
     voice: str = ""
+    # The speech server's model that speaks it, where a voice has several; empty = the voice's own.
+    voice_model: str = ""
     # Set on sub-agents themselves: temporary agents created by another agent for one task.
     # They are hidden from agent lists, can't delegate or spawn, and retire when done.
     is_subagent: bool = Field(default=False, index=True)
@@ -833,7 +835,11 @@ class SpeechServer(SQLModel, table=True):
     enabled: bool = True
     # What it said when last looked at.
     voices: list[str] = Field(default_factory=list, sa_column=Column(JSON))
-    model: str = ""
+    model: str = ""                # its default one
+    # [{id, default, loaded, clones}]; loaded and clones are None on a server that doesn't say.
+    models: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
+    # {voice: {models: [id], default: id}}, on a server that says which models speak a voice.
+    voice_models: dict = Field(default_factory=dict, sa_column=Column(JSON))
     saves_voices: bool = False     # keeps the voices added to it across restarts
     clones: bool = False           # makes voices from recordings
     error: str = ""

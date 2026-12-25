@@ -103,7 +103,7 @@ flowchart LR
 **Voice** ([Voice](docs/voice.md))
 
 - Talk to agents with the microphone and hear their replies, each agent in its own voice. Set up from **Settings → Voice**; it runs on your server's CPU, and what you say isn't kept.
-- Add a speech server of your own, such as Qwen3-TTS, for more voices, including ones made from a recording of someone who agreed.
+- Add a speech server of your own, such as Qwen3-TTS, for more voices, including ones made from a recording of someone who agreed. If it has several speech models, each agent can have its own.
 
 **Memory and knowledge** ([Memory and knowledge](docs/memory-and-knowledge.md))
 - Long-term memory with keyword and embedding search.

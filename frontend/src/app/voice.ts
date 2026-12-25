@@ -25,7 +25,7 @@ async function reason(e: unknown, fallback: string): Promise<string> {
   return typeof body?.detail === 'string' ? body.detail : fallback;
 }
 
-interface Reading { id: string; get: () => Promise<{ voice: string; parts: string[] }>; }
+interface Reading { id: string; get: () => Promise<{ voice: string; model: string; parts: string[] }>; }
 
 /** The microphone and the speaker: recording you, and reading replies aloud (backend app/speech.py). */
 @Injectable({ providedIn: 'root' })
@@ -37,7 +37,7 @@ export class Voice {
   /** Something can speak: the speech service, or a speech server of yours. */
   canSpeak = computed(() => !!this.info()?.can_speak);
   error = signal('');
-  /** Set while a stock voice stands in for one whose speech server is away. */
+  /** Set while a stock voice stands in for a speech server's, with why. */
   standIn = signal('');
 
   /** Read new replies aloud, and send what you say without a look first. Kept per browser. */
@@ -166,11 +166,11 @@ export class Voice {
     this.quiet();
     if (!same) this.start(this.message(id, false));
   }
-  /** Say some text in a voice (Settings). */
-  sample(id: string, text: string, voice: string) {
+  /** Say some text in a voice (Settings), with one of its speech server's models or the voice's own (''). */
+  sample(id: string, text: string, voice: string, model = '') {
     const same = this.reading() === id;
     this.quiet();
-    if (!same) this.start({ id, get: async () => ({ voice, parts: [text] }) });
+    if (!same) this.start({ id, get: async () => ({ voice, model, parts: [text] }) });
   }
   /** A new reply came in: read it after whatever is being read now. Not while you're talking. */
   arrived(id: string) {
@@ -197,11 +197,11 @@ export class Voice {
     for (let next: Reading | undefined = first; next && turn === this.turn; next = this.queue.shift()) {
       this.reading.set(next.id);
       try {
-        const { voice, parts } = await next.get();
+        const { voice, model, parts } = await next.get();
         await this.running(turn);
         for (const text of parts) {
           if (turn !== this.turn) return;
-          await this.part(text, voice, turn);
+          await this.part(text, voice, model, turn);
           await this.until(turn, () => this.at - this.ctx!.currentTime < AHEAD);
         }
         await this.until(turn, () => this.ctx!.currentTime >= this.at);
@@ -235,20 +235,21 @@ export class Voice {
   }
 
   /** One part: asked for, and lined up piece by piece as it comes. Before any sound a failure is tried once more. */
-  private async part(text: string, voice: string, turn: number, again = true): Promise<void> {
+  private async part(text: string, voice: string, model: string, turn: number, again = true): Promise<void> {
     let heard = false;
     this.request = new AbortController();
     try {
       const r = await fetch('/api/speech/say', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.request.signal,
-        body: JSON.stringify({ text, voice: voice || null }),
+        body: JSON.stringify({ text, voice: voice || null, model }),
       });
       if (!r.ok || !r.body) {
         const detail = (await r.json().catch(() => null))?.detail;
         throw new Error(typeof detail === 'string' ? detail : 'Could not read that aloud');
       }
       if (voice.includes(':') && r.headers.get('X-Voice') !== voice) {
-        this.standIn.set('Its speech server isn\'t answering, so a stock voice is reading (Settings → Voice)');
+        const why = decodeURIComponent(r.headers.get('X-Stand-In') ?? '') || 'Its speech server isn\'t answering';
+        this.standIn.set(`A stock voice is reading: ${why} (Settings → Voice)`);
       }
       const reader = r.body.getReader();
       let odd: number | null = null;  // half a sample, left over from the last piece
@@ -263,7 +264,7 @@ export class Voice {
       if (turn !== this.turn || heard) return;  // cut off part way: go on with the next part
       if (!again) throw e;
       await nap(1000);
-      if (turn === this.turn) await this.part(text, voice, turn, false);
+      if (turn === this.turn) await this.part(text, voice, model, turn, false);
     }
   }
 

@@ -67,6 +67,7 @@ class AgentIn(BaseModel):
     from_plan: str = "decide"
     launch_check: str = "off"
     voice: str = Field(default="", max_length=120, pattern=r"^[\w .:-]*$")  # read aloud in (app/speech.py); "" = the default
+    voice_model: str = Field(default="", max_length=200, pattern=r"^[\w .:/@+-]*$")  # that speaks it; "" = the voice's own
 
 
 LIMIT_RANGES = {"concurrent": (1, 10), "per_task": (1, 20), "per_day": (1, 200),

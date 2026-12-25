@@ -67,7 +67,7 @@ import { SpeechServers } from './speech-servers';
 
       @if (i.can_speak) {
         <h3>Default voice</h3>
-        <hq-voice-picker label="Default voice" [voice]="i.voice" (voiceChange)="setVoice($event)" />
+        <hq-voice-picker label="Default voice" [voice]="i.voice" [voiceModel]="i.voice_model" (picked)="setVoice($event)" />
         <p class="hint inline-hint">For agents without a voice of their own. Give an agent one on
           <a routerLink="/settings/agents">Agents</a>.</p>
 
@@ -127,7 +127,7 @@ export class VoicePage implements OnInit, OnDestroy {
   }
   deploy() { this.editing.set(false); this.run(this.api.deploySpeech(this.form), 'The first start takes a few minutes.'); }
   act(what: 'check' | 'restart') { this.run(what === 'check' ? this.api.checkSpeech() : this.api.restartSpeech()); }
-  setVoice(voice: string) { this.run(this.api.setDefaultVoice(voice)); }
+  setVoice(v: { voice: string; model: string }) { this.run(this.api.setDefaultVoice(v.voice, v.model)); }
   remove() {
     if (!confirm('Turn voice off and remove the speech service?')) return;
     const models = confirm('Also delete the models it downloaded? (OK deletes them; Cancel keeps them for next time.)');
