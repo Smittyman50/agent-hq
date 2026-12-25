@@ -238,26 +238,32 @@ async def _recording(file: UploadFile) -> bytes:
 
 
 @router.post("/recording")
-async def check_recording(file: UploadFile = File(...), server: str | None = None) -> dict[str, Any]:
-    """How good a recording is for a voice (on this server), and what's said in it. It isn't kept."""
-    longest = servers.longest(_server(server)) if server else servers.LONGEST
+async def check_recording(file: UploadFile = File(...), server: str | None = None, model: str = "") -> dict[str, Any]:
+    """How good a recording is for a voice (on this server, for this model of it or for all), and
+    what's said in it. It isn't kept."""
+    srv = _server(server) if server else None
     data = await _recording(file)
     try:
-        return await servers.check_recording(data, longest)
-    except sp.SpeechError as e:
+        return await servers.check_recording(data, srv, model)
+    except (sp.SpeechError, ValueError) as e:
         raise HTTPException(422, str(e)) from None
 
 
 @router.post("/servers/{server_id}/voices", status_code=201)
 async def add_voice(request: Request, server_id: str, file: UploadFile = File(...), name: str = Form(..., max_length=100),
                     person: str = Form(..., max_length=120), transcript: str = Form("", max_length=2000),
-                    permission: bool = Form(False)) -> dict[str, Any]:
-    """Make a voice from a recording of someone who agreed to it."""
+                    permission: bool = Form(False), model: str = Form("", max_length=200)) -> dict[str, Any]:
+    """Make a voice from a recording of someone who agreed to it. model: for only this one of the
+    server's; "": for all of them, so with what the most demanding one needs."""
     if not permission:
         raise HTTPException(422, "confirm that the person agreed to have their voice used")
     if not person.strip():
         raise HTTPException(422, "say whose voice it is")
-    if not transcript.strip() and not servers.tells(_server(server_id)):
+    try:
+        needs_text = servers.choice(_server(server_id), model)["needs_text"]
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    if needs_text and not transcript.strip():
         raise HTTPException(422, "write down what's said in the recording: the voice needs it to sound right")
     try:
         name = servers.check_name(name)
@@ -265,7 +271,7 @@ async def add_voice(request: Request, server_id: str, file: UploadFile = File(..
         raise HTTPException(422, str(e)) from None
     user = getattr(request.state, "user", None)
     try:
-        await servers.add_voice(server_id, name, person, transcript, await _recording(file), user.username if user else "")
+        await servers.add_voice(server_id, name, person, transcript, await _recording(file), user.username if user else "", model)
     except LookupError as e:
         raise HTTPException(404, str(e)) from None
     except FileExistsError as e:

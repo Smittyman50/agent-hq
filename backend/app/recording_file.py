@@ -2,7 +2,7 @@
 with it. A program of its own for app/speech_servers.py: FFmpeg (PyAV) must never be loaded into
 an Agent HQ process (app/video_file.py says why).
 
-    python recording_file.py [the most seconds of speech it may have]
+    python recording_file.py [the most seconds of speech it may have [the most to aim for]]
 
 Takes the recording on stdin (anything FFmpeg reads: WAV, MP3, M4A, WebM, a phone's video);
 writes one line of JSON, then the WAV: 24 kHz, mono, 16-bit, silence cut from both ends.
@@ -22,8 +22,7 @@ import av
 RATE = 24_000
 FRAME = RATE // 50          # 20 ms
 SHORTEST, LONGEST = 3.0, 30.0
-BEST = (8.0, 20.0)
-USUAL = 30.0                # longer than this, and some models can't use it
+BEST = (8.0, 20.0)          # when the aim is LONGEST at most; else the longer half of the aim
 
 
 class RecordingError(ValueError):
@@ -41,7 +40,7 @@ def _samples(data: bytes, longest: float) -> array.array:
                 for f in to.resample(frame):
                     out.frombytes(bytes(f.planes[0])[:f.samples * 2])
                 if len(out) > 10 * 60 * RATE:
-                    raise RecordingError(f"it's too long: use {longest:g} seconds at most")
+                    raise RecordingError(f"it's too long: {longest:g} seconds is the most that can be used")
             for f in to.resample(None):
                 out.frombytes(bytes(f.planes[0])[:f.samples * 2])
     except (av.FFmpegError, ValueError) as e:
@@ -57,7 +56,8 @@ def _db(x: float) -> float:
     return 20 * math.log10(max(x, 1) / 32768)
 
 
-def prepare(data: bytes, longest: float = LONGEST) -> tuple[dict, bytes]:
+def prepare(data: bytes, longest: float = LONGEST, aim: float = LONGEST) -> tuple[dict, bytes]:
+    best = BEST if aim <= LONGEST else (aim / 2, aim)
     s = _samples(data, longest)
     levels = [_db(math.sqrt(sum(x * x for x in s[i:i + FRAME]) / FRAME)) for i in range(0, len(s) - FRAME + 1, FRAME)]
     ranked = sorted(levels)
@@ -69,16 +69,14 @@ def prepare(data: bytes, longest: float = LONGEST) -> tuple[dict, bytes]:
     s = s[first * FRAME:last * FRAME]
     seconds = len(s) / RATE
     if seconds < SHORTEST:
-        raise RecordingError(f"it has only {seconds:.1f} seconds of speech: use {BEST[0]:g} to {BEST[1]:g}")
+        raise RecordingError(f"it has only {seconds:.1f} seconds of speech: use {best[0]:g} to {best[1]:g}")
     if seconds > longest:
-        raise RecordingError(f"it's {seconds:.0f} seconds long: use {BEST[0]:g} to {BEST[1]:g}, {longest:g} at most")
+        raise RecordingError(f"it's {seconds:.0f} seconds long, and {longest:g} is the most that can be used")
     advice = []
-    if seconds < BEST[0]:
-        advice.append(f"It's short ({seconds:.0f} seconds). {BEST[0]:g} to {BEST[1]:g} seconds sound more like the person.")
-    elif seconds > USUAL:
-        advice.append(f"It's long ({seconds:.0f} seconds). Models that take {USUAL:g} seconds at most can't speak this voice.")
-    elif seconds > BEST[1]:
-        advice.append(f"It's long ({seconds:.0f} seconds), so each reply takes longer to start. {BEST[0]:g} to {BEST[1]:g} is enough.")
+    if seconds < best[0]:
+        advice.append(f"It's short ({seconds:.0f} seconds). {best[0]:g} to {best[1]:g} seconds sound more like the person.")
+    elif seconds > best[1]:
+        advice.append(f"It's long ({seconds:.0f} seconds), so each reply takes longer to start. {best[0]:g} to {best[1]:g} is enough.")
     if sum(1 for x in s if abs(x) >= 32_600) > len(s) * 0.0005:
         advice.append("It's too loud in places and crackles there. Record again further from the microphone.")
     if loud < -35:
@@ -98,7 +96,7 @@ def prepare(data: bytes, longest: float = LONGEST) -> tuple[dict, bytes]:
 def main() -> None:
     body = b""
     try:
-        head, body = prepare(sys.stdin.buffer.read(), float(sys.argv[1]) if len(sys.argv) > 1 else LONGEST)
+        head, body = prepare(sys.stdin.buffer.read(), *map(float, sys.argv[1:3]))
     except RecordingError as e:
         head = {"error": str(e)}
     sys.stdout.buffer.write(json.dumps(head).encode() + b"\n" + body)

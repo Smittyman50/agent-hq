@@ -34,7 +34,7 @@ class FakeTTS(FakeTEI):
     def __init__(self) -> None:
         self.mode, self.saves = "ok", False
         self.voices: dict[str, dict] = {"duke": {}}
-        self.models: dict[str, dict] = {}   # several: {id: {loaded, needs_text}}, the first is the default
+        self.models: dict[str, dict] = {}   # several: {id: {loaded, seconds, needs_text}}, the first is the default
         self.trouble: dict[str, tuple[int, dict]] = {}   # model -> the status and headers it answers with
         self.said: list[dict] = []
         self.pieces_sent = 0
@@ -57,12 +57,15 @@ class FakeTTS(FakeTEI):
         return {"voices": [{"name": n, "kind": "registered", **self._speakers(n)} for n in self.voices], "saved": self.saves}
 
     def _speakers(self, name: str) -> dict:
-        ids = [m for m, x in self.models.items() if self.voices[name].get("text", "x") or not x.get("needs_text")]
-        return {"models": ids, "default_model": ids[0]} if self.models else {}
+        v = self.voices[name]
+        ids = [m for m, x in self.models.items() if (v.get("text", "x") or not x.get("needs_text"))
+               and v.get("seconds", 0) <= x.get("seconds", 30) + 0.5]
+        return {"models": ids, "default_model": v.get("model") or ids[0]} if self.models else {}
 
     async def _model_list(self):
         if self.models:
-            return {"data": [{"id": m, "default": i == 0, "loaded": x["loaded"], "can_clone": True}
+            return {"data": [{"id": m, "default": i == 0, "loaded": x["loaded"], "can_clone": True,
+                              **({"max_reference_seconds": x["seconds"], "needs_transcript": x["needs_text"]} if "seconds" in x else {})}
                              for i, (m, x) in enumerate(self.models.items())]}
         return {"data": [{"id": "qwen3-tts"}]}
 
@@ -72,6 +75,12 @@ class FakeTTS(FakeTEI):
         if wav[:4] != b"RIFF":
             return JSONResponse({"error": {"message": "cannot decode the WAV payload"}}, status_code=400)
         self.voices[b["name"]] = {"text": b.get("ref_text", ""), "wav": wav}
+        if self.models:
+            with wave.open(io.BytesIO(wav)) as w:
+                self.voices[b["name"]] |= {"seconds": w.getnframes() / w.getframerate(), "model": b.get("default_model")}
+            if b.get("default_model") not in (None, *self._speakers(b["name"])["models"]):
+                del self.voices[b["name"]]
+                return JSONResponse({"error": {"message": f"{b['default_model']} can't use it"}}, status_code=400)
         return {"status": "registered"}
 
     async def _delete(self, name: str):
@@ -261,7 +270,8 @@ async def test_turned_off_or_removed_its_voices_fall_back(hq, docker, server, tt
 @pytest.fixture
 def many(tts):
     tts.saves = True
-    tts.models = {"qwen": {"loaded": True, "needs_text": True}, "zonos": {"loaded": False}}
+    tts.models = {"qwen": {"loaded": True, "seconds": 30.0, "needs_text": True},
+                  "zonos": {"loaded": False, "seconds": 60.0, "needs_text": False}}
     tts.voices = {"anna": {"text": ""}, "duke": {"text": "Hello."}}   # nobody wrote down what anna says
     return tts
 
@@ -269,8 +279,8 @@ def many(tts):
 async def test_its_models_and_which_speak_each_voice(hq, many):
     srv = await add_server(hq, many)
     assert srv["model"] == "qwen" and srv["tells_models"] and srv["clones"]
-    assert srv["models"] == [{"id": "qwen", "default": True, "loaded": True, "clones": True},
-                             {"id": "zonos", "default": False, "loaded": False, "clones": True}]
+    assert srv["models"] == [{"id": "qwen", "default": True, "loaded": True, "clones": True, "seconds": 30.0, "text": True},
+                             {"id": "zonos", "default": False, "loaded": False, "clones": True, "seconds": 60.0, "text": False}]
     assert {v["name"]: (v["models"], v["default_model"]) for v in srv["voices"]} == {
         "anna": (["zonos"], "zonos"), "duke": (["qwen", "zonos"], "qwen")}
     assert many.said[-1]["voice"] == "duke"  # tried with a model that's loaded, though anna comes first
@@ -281,7 +291,8 @@ async def test_its_models_and_which_speak_each_voice(hq, many):
 
 async def test_a_server_with_one_model_says_no_more_than_before(hq, tts):
     srv = await add_server(hq, tts)
-    assert srv["models"] == [{"id": "qwen3-tts", "default": True, "loaded": None, "clones": None}] and not srv["tells_models"]
+    assert srv["models"] == [{"id": "qwen3-tts", "default": True, "loaded": None, "clones": None, "seconds": None, "text": None}]
+    assert not srv["tells_models"] and srv["recording_for"] == [{"model": "", "models": ["qwen3-tts"], "seconds": 30.0, "needs_text": True}]
     assert srv["voices"][0]["models"] == [] and srv["voices"][0]["default_model"] == ""
 
 
@@ -368,23 +379,57 @@ async def test_a_voice_that_went_away_refreshes_the_list(hq, docker, server, man
     assert names == ["duke"]
 
 
-async def test_a_voice_without_a_transcript_or_a_long_one(hq, many, recording):
+async def test_a_new_voice_is_for_all_models_or_for_one_that_takes_more(hq, many, recording):
     srv = await add_server(hq, many)
-    r = await add_voice(hq, srv["id"], recording, transcript=" ")
-    assert r.status_code == 201, r.text
-    v = next(x for x in r.json()["servers"][0]["voices"] if x["library"])
-    assert v["models"] == ["zonos"] and many.voices["mary ann"]["text"] == ""
+    assert srv["recording_for"] == [{"model": "", "models": ["qwen", "zonos"], "seconds": 30.0, "needs_text": True},
+                                    {"model": "zonos", "models": ["zonos"], "seconds": 60.0, "needs_text": False}]
+
+    async def add(data: bytes, **form):
+        r = await add_voice(hq, srv["id"], data, **form)
+        if r.status_code != 201:
+            return r.status_code, r.json()["detail"]
+        name = form.get("name", "Mary Ann")
+        v = next(x for x in r.json()["servers"][0]["voices"] if x["name"] == name)
+        return v["models"], v["default_model"]
+
+    # For all of them: what the most demanding one needs.
+    status, why = await add(recording, transcript=" ")
+    assert status == 422 and "write down" in why
+    assert await add(recording, name="Both") == (["qwen", "zonos"], "qwen")
+    # For one: only what that one needs. Another that can use it all the same still speaks it.
+    assert await add(recording, name="No text", transcript=" ", model="zonos") == (["zonos"], "zonos")
+    assert await add(recording, name="Short", model="zonos") == (["qwen", "zonos"], "zonos")
+    for model in ("qwen", "nope"):  # it takes no more than all of them do, so it's no choice of its own
+        status, why = await add(recording, name="X", model=model)
+        assert status == 422 and model in why
 
     long = tone(45, rate=8000, channels=1)
+    status, why = await add(long, name="Long")
+    assert status == 422 and "45 seconds long" in why and "30 is the most" in why
+    assert await add(long, name="Long", model="zonos") == (["zonos"], "zonos")
 
-    async def check(**params):
-        return await hq.http.post("/api/speech/recording", params=params, files={"file": ("r", long, "audio/wav")})
+    async def check(data: bytes, **params):
+        return await hq.http.post("/api/speech/recording", params=params, files={"file": ("r", data, "audio/wav")})
 
-    r = await check(server=srv["id"])
-    assert r.status_code == 200 and any("30 seconds at most" in a for a in r.json()["advice"]), r.text
-    assert (await check()).status_code == 422  # for a server that doesn't say what its models take
-    assert (await check(server="nope")).status_code == 404
-    assert (await add_voice(hq, srv["id"], long, name="Long")).status_code == 201
+    r = (await check(long, server=srv["id"])).json()
+    assert r["problem"] == "It's 45 seconds long, and qwen can use 30 at most." and r["fits"] == ["zonos"]
+    r = (await check(long, server=srv["id"], model="zonos")).json()
+    assert (r["problem"], r["fits"], r["advice"]) == ("", [], [])
+    r = (await check(recording, server=srv["id"], model="zonos")).json()
+    assert any("30 to 60 seconds" in a for a in r["advice"])  # short, for what this one takes
+    assert (await check(recording, server=srv["id"])).json()["advice"] == []
+    r = await check(tone(63, rate=8000, channels=1), server=srv["id"])
+    assert r.status_code == 422 and "60 is the most" in r.json()["detail"]
+    assert (await check(long)).status_code == 422  # no server said it takes more
+    assert (await check(recording, server="nope")).status_code == 404
+    assert (await check(recording, server=srv["id"], model="nope")).status_code == 422
+
+
+async def test_models_that_dont_say_what_they_take(hq, many, recording):
+    for m in many.models.values():
+        m.pop("seconds")
+    srv = await add_server(hq, many)
+    assert srv["recording_for"] == [{"model": "", "models": ["qwen", "zonos"], "seconds": 30.0, "needs_text": True}]
 
 
 # --------------------------------------------------------------------------- voices from recordings

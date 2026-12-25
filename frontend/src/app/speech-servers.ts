@@ -1,12 +1,12 @@
 import { DatePipe } from '@angular/common';
 import { Component, OnDestroy, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Api, RecordingCheck, ServerVoice, SpeechInfo, SpeechServer } from './api.service';
+import { Api, RecordingCheck, RecordingFor, ServerVoice, SpeechInfo, SpeechServer } from './api.service';
 import { Icon } from './icon';
 import { Voice } from './voice';
 
 interface NewVoice {
-  server: string; name: string; person: string; transcript: string; permission: boolean;
+  server: string; model: string; name: string; person: string; transcript: string; permission: boolean;
   sound: Blob | null; file: string; url: string; check: RecordingCheck | null;
 }
 
@@ -59,30 +59,47 @@ interface NewVoice {
         @if (s.clones && s.enabled && !s.error) {
           <p class="hint inline-hint">{{ s.saves_voices ? 'Recordings are kept on this server only.'
             : 'This server forgets its voices when it restarts, so Agent HQ keeps the recordings and adds them again.' }}</p>
-          @if (draft(); as d) { @if (d.server === s.id) {
+          @if (draft(); as d) { @if (d.server === s.id) { @let f = takes(s, d.model);
             <form class="speech-new" (ngSubmit)="add(d)">
               <h3>New voice</h3>
-              <p class="hint inline-hint">Use 10 to 15 seconds of one person talking naturally, in a quiet room. To record it here,
-                this is about the right length to read out:</p>
-              <blockquote>{{ script }}</blockquote>
-              @if (s.tells_models) {
-                <p class="hint inline-hint">This server takes up to 60 seconds. More speech can carry more of someone's accent and
-                  the ways their voice rises and falls, but some of its models only take 30. After you add the voice, you see which ones speak it.</p>
+              @if (s.recording_for.length > 1) {
+                <p class="inline-hint">Which speech models should speak it?</p>
+                @for (c of s.recording_for; track c.model) {
+                  <label class="check"><input type="radio" name="recordingfor" [value]="c.model" [checked]="c === f" [disabled]="checking() || voice.recording()"
+                      (change)="choose(d, c.model)">
+                    {{ named(c) }} <small>up to {{ c.seconds }} seconds{{ c.needs_text ? ', with a transcript' : ', transcript optional' }}</small></label>
+                }
               }
+              @if (f.seconds > 30) {
+                <p class="hint inline-hint">Use {{ f.seconds / 2 }} to {{ f.seconds }} seconds of one person talking naturally, in a quiet room. More speech can
+                  carry more of their accent and the way their voice rises and falls. The first words of a reply can then take longer to start.
+                  Tell a story of your own, or read {{ f.seconds >= 55 ? 'this' : 'something like this' }} the way you'd say it to a friend:</p>
+              } @else {
+                <p class="hint inline-hint">Use 10 to 20 seconds of one person talking naturally, in a quiet room. To record it here,
+                  this is about the right length to read out:</p>
+              }
+              <blockquote>{{ f.seconds >= 55 ? longScript : script }}</blockquote>
               <div class="actions">
                 <label class="ghost file">Choose a file<input type="file" accept="audio/*,video/*" (change)="pick(d, $event)"></label>
                 @if (!voice.micProblem()) {
                   <button type="button" class="ghost" (click)="record(d)" [disabled]="voice.transcribing()">
                     <hq-icon [name]="voice.recording() ? 'square' : 'mic'" [size]="15" /> {{ voice.recording() ? 'Finish' : 'Record' }}</button>
                 }
+                @if (voice.recording()) { <span class="muted">{{ spoken() }} of {{ f.seconds }} seconds</span> }
                 @if (checking()) { <span class="muted">Listening to it…</span> }
               </div>
               @if (voice.error()) { <p class="error">{{ voice.error() }}</p> }
               @if (d.check; as c) {
                 <audio controls [src]="d.url"></audio>
+                @if (c.problem) {
+                  <p class="error">{{ c.problem }} Use a shorter one{{ c.fits.length ? ', or make the voice for:' : '.' }}</p>
+                  <div class="actions">
+                    @for (m of c.fits; track m) { <button type="button" class="ghost" (click)="choose(d, m)">{{ named(takes(s, m)) }}</button> }
+                  </div>
+                } @else {
                 <p class="hint inline-hint">{{ c.seconds }} seconds of speech.@if (!c.advice.length) { It sounds good. }</p>
                 @for (a of c.advice; track a) { <p class="hint inline-hint needs-hint">{{ a }}</p> }
-                <label>What's said in it <small>word for word: correct it if it's wrong{{ s.tells_models ? ', or leave it empty for only the models that don\\'t need it' : '' }}</small>
+                <label>What's said in it <small>word for word: correct it if it's wrong{{ f.needs_text ? '' : ', or leave it empty' }}</small>
                   <textarea name="transcript" rows="3" [(ngModel)]="d.transcript"></textarea></label>
                 <div class="inline">
                   <label>Name of the voice<input name="voicename" [(ngModel)]="d.name" maxlength="64" autocomplete="off"></label>
@@ -90,9 +107,10 @@ interface NewVoice {
                 </div>
                 <label class="check"><input type="checkbox" name="permission" [(ngModel)]="d.permission">
                   This person agreed to have their voice used here <small>your name and today's date are kept with it</small></label>
+                }
               }
               <div class="actions">
-                <button type="submit" [disabled]="busy() || !d.check || !d.permission || !d.name.trim() || !d.person.trim() || (!s.tells_models && !d.transcript.trim())">
+                <button type="submit" [disabled]="busy() || !d.check || !!d.check.problem || !d.permission || !d.name.trim() || !d.person.trim() || (f.needs_text && !d.transcript.trim())">
                   {{ busy() ? 'Making it…' : 'Make the voice' }}</button>
                 <button type="button" class="ghost" (click)="close()">Cancel</button>
               </div>
@@ -129,7 +147,23 @@ export class SpeechServers implements OnDestroy {
   readonly script = 'Good morning. I had a look at everything before breakfast, and it all seems to be running well. '
     + 'There was one small thing in the kitchen, but I fixed it myself. Shall we go over the rest together this afternoon?';
 
+  /** Most of a minute, with the turns a voice takes: calm, curious, pleased, annoyed, warm. */
+  readonly longScript = 'Good morning! I was up at six, put the coffee on, and stood at the window for a while. It rained all night, so the '
+    + 'yard\'s a mess again. Wait, did you hear that? What was it? It sounded like it came from the roof. Never mind, it\'s only the wind. '
+    + 'Anyway, I finally fixed that old radio. I plugged it in, the light came on, and it worked the first time! I couldn\'t believe it. '
+    + 'The bill, though, was another story: two hundred and eighty-five dollars, and nobody could tell me why. That\'s not what I asked for. '
+    + 'Still, it\'s been a good week. Call me when you\'re ready, and we\'ll go over the rest together this afternoon.';
+  /** How long you've been recording, in seconds. */
+  spoken = signal(0);
+  private counter?: ReturnType<typeof setInterval>;
+
   ngOnDestroy() { this.close(); }
+
+  /** The recording a choice of models takes. */
+  takes(s: SpeechServer, model: string): RecordingFor { return s.recording_for.find(c => c.model === model) ?? s.recording_for[0]; }
+  named(c: RecordingFor) {
+    return c.model ? `${c.model} only` : c.models.length > 1 ? `${c.models.slice(0, -1).join(', ')} and ${c.models.at(-1)}` : c.models[0] ?? 'This server';
+  }
 
   run(req: ReturnType<Api['speech']>, then?: () => void) {
     this.busy.set(true);
@@ -160,9 +194,10 @@ export class SpeechServers implements OnDestroy {
 
   open(s: SpeechServer) {
     this.close();
-    this.draft.set({ server: s.id, name: '', person: '', transcript: '', permission: false, sound: null, file: '', url: '', check: null });
+    this.draft.set({ server: s.id, model: '', name: '', person: '', transcript: '', permission: false, sound: null, file: '', url: '', check: null });
   }
   close() {
+    clearInterval(this.counter);
     const d = this.draft();
     if (d?.url) URL.revokeObjectURL(d.url);
     if (this.voice.recording()) this.voice.drop();
@@ -176,25 +211,39 @@ export class SpeechServers implements OnDestroy {
   }
   record(d: NewVoice) {
     if (this.voice.recording()) { this.voice.finish(); return; }
-    this.voice.capture(async (sound, name) => this.take(d, sound, name), true);
+    this.voice.capture(async (sound, name) => this.take(this.draft() ?? d, sound, name), true);
+    clearInterval(this.counter);
+    this.spoken.set(0);
+    let since = 0;  // the browser may ask about the microphone first
+    this.counter = setInterval(() => {
+      if (this.voice.recording()) this.spoken.set(Math.floor((Date.now() - (since ||= Date.now())) / 1000));
+      else if (since) clearInterval(this.counter);
+    }, 250);
   }
-  private take(d: NewVoice, sound: Blob, file: string) {
+  /** Make it for other models. A recording that's there is looked at again, and what you typed stays. */
+  choose(d: NewVoice, model: string) {
+    const next = { ...d, model };
+    this.draft.set(next);
+    if (d.sound) this.take(next, d.sound, d.file, true);
+  }
+  private take(d: NewVoice, sound: Blob, file: string, again = false) {
     if (this.draft()?.server !== d.server) return;
     if (d.url) URL.revokeObjectURL(d.url);
     this.problem.set('');
     this.checking.set(true);
     this.draft.set({ ...d, sound: null, url: '', check: null });
-    this.api.checkRecording(sound, file, d.server).subscribe({
+    this.api.checkRecording(sound, file, d.server, d.model).subscribe({
       next: check => {
         this.checking.set(false);
-        this.draft.update(x => x && { ...x, sound, file, url: URL.createObjectURL(sound), check, transcript: check.transcript, permission: false });
+        this.draft.update(x => x && { ...x, sound, file, url: URL.createObjectURL(sound), check,
+          transcript: again && x.transcript || check.transcript, permission: again && x.permission });
       },
       error: e => { this.checking.set(false); this.problem.set(typeof e.error?.detail === 'string' ? `That recording can't be used: ${e.error.detail}` : 'Could not read the recording'); },
     });
   }
   add(d: NewVoice) {
     if (!d.sound) return;
-    this.run(this.api.addVoice(d.server, d.sound, d.file, { name: d.name, person: d.person, transcript: d.transcript, permission: d.permission }),
+    this.run(this.api.addVoice(d.server, d.sound, d.file, { name: d.name, person: d.person, transcript: d.transcript, permission: d.permission, model: d.model }),
       () => this.close());
   }
 }

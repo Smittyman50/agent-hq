@@ -61,8 +61,10 @@ A model that **loads when needed** takes several seconds for the first words, an
 
 For this, a server adds to what's listed above:
 
-- `GET /v1/models`: `default`, `loaded` and `can_clone` for each model
+- `GET /v1/models`: `default`, `loaded` and `can_clone` for each model, and what it needs to make a voice: `max_reference_seconds` (its longest recording) and `needs_transcript`. A model that doesn't say counts as 30 seconds, with the text
 - `GET /v1/audio/voices`: `models` (their IDs) and `default_model` for each voice
+
+`POST /v1/audio/voices` then has a `default_model`: the one you made the voice for, or else the server's default.
 
 It gets `model` in a request to speak only when one was chosen. A `400` or `404` counts for that request alone. A `503` sets the model aside for as long as `Retry-After` says, other failures for 30 seconds.
 
@@ -70,9 +72,10 @@ It gets `model` in a request to speak only when one was chosen. A `400` or `404`
 
 **+ New voice from a recording**, on a server that can make them:
 
-1. Record it there or choose a file: any sound or video file, 3 to 30 seconds of speech. 10 to 15 seconds of one person talking naturally in a quiet room is best. A server that says [what its models can do](#several-speech-models) takes up to 60 seconds, though some models may only speak voices made from 30 or less.
-2. Agent HQ cuts the silence off both ends, says what would make it better (too short, too loud, too quiet, noisy), and writes down what's said. Correct the text if it's wrong: the voice is made from both. On a server that says what its models can do, you can leave it empty, and only the models that don't need it speak the voice.
-3. Name the voice, say whose it is, and confirm that **this person agreed** to it. Your user name and the date are kept with that. The name is shown as you type it, but capitals don't make it a different one: a server can't have both `Ann` and `ann`.
+1. If the server's [models differ](#several-speech-models) in what they need, choose which should speak the voice: all of them, or only one that takes a longer recording or doesn't need its text. The instructions and checks below follow your choice.
+2. Record it there or choose a file: any sound or video file with at least 3 seconds of speech from one person, talking naturally in a quiet room. For up to 30 seconds, 10 to 20 is best. For a model that takes more, use the longer half of what it takes: that can carry more of the person's accent, though replies can take longer to start. One that's too long for your choice says so, and which models could use it.
+3. Agent HQ cuts the silence off both ends, says what would make it better (too short, too loud, too quiet, noisy), and writes down what's said. Correct the text if it's wrong: the voice is made from both. If none of the models you chose need it, you can leave it empty.
+4. Name the voice, say whose it is, and confirm that **this person agreed** to it. Your user name and the date are kept with that. The name is shown as you type it, but capitals don't make it a different one: a server can't have both `Ann` and `ann`.
 
 **Where recordings are kept.** On the speech server alone, if it saves its voices (its list of voices says `"saved": true`). Then back up its folder of voices. If it only has them in memory, Agent HQ keeps the recordings in its database and adds the voices again after the server restarts. Once such a server starts saving them, Agent HQ hands its copies over and deletes them. The API never gives out a recording.
 

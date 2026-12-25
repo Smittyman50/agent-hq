@@ -581,6 +581,8 @@ export interface SpeechServer {
   model: string; saves_voices: boolean; clones: boolean; voices: ServerVoice[];
   /** loaded and clones are null on a server that doesn't say; tells_models: it says what each model can do. */
   models: { id: string; default: boolean; loaded: boolean | null; clones: boolean | null }[]; tells_models: boolean;
+  /** Which models a new voice can be for (model '': all of them), and the recording that takes. */
+  recording_for: RecordingFor[];
 }
 export interface ServerVoice {
   id: string; name: string; here: boolean; agents: string[];
@@ -589,7 +591,9 @@ export interface ServerVoice {
   /** Set for a voice made in Agent HQ from a recording. */
   library: { id: string; person: string; seconds: number; confirmed_at: string; confirmed_by: string; copy_here: boolean } | null;
 }
-export interface RecordingCheck { seconds: number; advice: string[]; transcript: string; }
+export interface RecordingFor { model: string; models: string[]; seconds: number; needs_text: boolean; }
+/** problem: it's too long for the models chosen; fits: the choices it does fit. */
+export interface RecordingCheck { seconds: number; advice: string[]; transcript: string; problem: string; fits: string[]; }
 export interface MemoryStats { total: number; active: number; retired: number; embedded_with_current_model: number; pgvector: boolean; }
 
 export interface DesktopRequest { agent_id: string; agent: string; thread_id: string; reason: string; at: string; }
@@ -1015,12 +1019,12 @@ export class Api {
   }
   checkSpeechServer(id: string) { return this.http.post<SpeechInfo>(`/api/speech/servers/${id}/check`, {}); }
   removeSpeechServer(id: string) { return this.http.delete<SpeechInfo>(`/api/speech/servers/${id}`); }
-  checkRecording(sound: Blob, name: string, server: string) {
+  checkRecording(sound: Blob, name: string, server: string, model: string) {
     const body = new FormData();
     body.append('file', sound, name);
-    return this.http.post<RecordingCheck>('/api/speech/recording', body, { params: { server } });
+    return this.http.post<RecordingCheck>('/api/speech/recording', body, { params: { server, model } });
   }
-  addVoice(serverId: string, sound: Blob, fileName: string, v: { name: string; person: string; transcript: string; permission: boolean }) {
+  addVoice(serverId: string, sound: Blob, fileName: string, v: { name: string; person: string; transcript: string; permission: boolean; model: string }) {
     const body = new FormData();
     body.append('file', sound, fileName);
     for (const [k, x] of Object.entries(v)) body.append(k, String(x));
