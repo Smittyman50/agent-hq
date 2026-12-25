@@ -883,7 +883,7 @@ def memory_on(agent: AgentDef) -> bool:
 
 MEMORY_RULES = """\
 Long-term memory:
-- Relevant memories may be listed below. Treat them as leads to verify, not facts.
+- Relevant memories may come with the user's message. Treat them as leads to verify, not facts.
 - Use `remember` for things worth knowing next time (how the environment is set up, what
   fixed a problem, the user's preferences). One clear, self-contained statement each.
   Never use it for notes about the task you're doing now or how you plan to answer.
@@ -1299,7 +1299,7 @@ def trim_old_tool_results(messages: list[ModelMessage], window: int | None = Non
         for j in parts_idx:
             p = parts[j]
             text = p.content if isinstance(p.content, str) else json.dumps(p.content, default=str)
-            if len(text) > TRIM_TOOL_RESULT_TO:
+            if len(text) > TRIM_TOOL_RESULT_TO + 200:  # with its note, a shortened one is longer than the limit
                 parts[j] = dataclasses.replace(p, content=text[:TRIM_TOOL_RESULT_TO] + (
                     f"… [shortened from {len(text)} characters to save space; call the tool "
                     "again if you need the rest]"))
@@ -1400,7 +1400,7 @@ class PlannedSubagent(BaseModel):
 
 
 SKILL_INTRO = """Skills (written-down know-how from earlier work):
-- If one of the skills listed below fits the task, call `load_skill` with its name and
+- If one of the skills listed with the user's message fits the task, call `load_skill` with its name and
   follow it: it gives the steps and the pitfalls. `list_skills` searches all of them.
 - Skills don't give you permissions: tool approvals still apply."""
 
@@ -2656,8 +2656,7 @@ class Runtime:
     # ------------------------------------------------------------ agents
 
     def build_agent(self, agent: AgentDef, *, as_worker: bool, on_fallback: bool = False,
-                    memory_context: str = "", skills_context: str = "",
-                    knowledge_context: str = "", window: int | None = None,
+                    window: int | None = None,
                     thread_id: str | None = None,
                     model_settings: ModelSettings | None = None,
                     request_budget: int | None = None, budget_note: str = BUDGET_NOTE,
@@ -2666,7 +2665,11 @@ class Runtime:
                     can_watch: bool = False) -> Agent:
         """`step`: one next action of a planned request (app/nextactions.py): it hands in a
         WorkResult like a delegate, without the chat-only tools (goal board, huddle note).
-        `can_watch`: one of its models takes video (video.watcher)."""
+        `can_watch`: one of its models takes video (video.watcher).
+
+        The instructions hold only what is the same from one run to the next, so the model
+        server can reuse them; what was recalled for this message, and the time, go with the
+        prompt instead (context.turn_context)."""
         instructions = [agent.instructions or f"You are {agent.name}."]
         about_user = profile.context_for(agent)
         if about_user:
@@ -2712,24 +2715,18 @@ class Runtime:
             toolsets.append((self._escalate_toolset(), None))
         if memory_on(agent):
             instructions.append(MEMORY_RULES)
-            if memory_context:
-                instructions.append(memory_context)
             toolsets.append((self._memory_toolset(), None))
         if roster:
             toolsets.append((self._delegation_toolset(), None))
         if roster or subagents.mode_of(agent) != SubagentMode.off:
             toolsets.append((self._jobs_toolset(), None))
-        if knowledge_context or knowledge.has_knowledge(agent):
+        if knowledge.has_knowledge(agent):
             instructions.append(knowledge.KNOWLEDGE_RULES)
-            if knowledge_context:
-                instructions.append(knowledge_context)
             toolsets.append((self._knowledge_toolset(), None))
         learning = skills.mode_of(agent)
-        if skills_context or learning != LearningMode.off:
+        if learning != LearningMode.off or skills.visible_to(agent):
             instructions.append(SKILL_INTRO + (("\n" + skills.PROPOSE_RULES)
                                                if learning != LearningMode.off else ""))
-            if skills_context:
-                instructions.append(skills_context)
             toolsets.append((self._skills_toolset(learning), None))
         if learning != LearningMode.off and kprop.enabled():
             instructions.append(kprop.SUGGEST_RULES)
@@ -2780,7 +2777,6 @@ class Runtime:
                                  named=tool_offer.named_in("\n\n".join(instructions)),
                                  working=as_worker or step)
         toolsets.append((tool_offer.toolset(), None))
-        instructions.append(clock.instructions())  # last: it changes every minute (caching)
         model = (build_model_for(agent.fallback_provider_id, agent.fallback_model,
                                  f"{agent.name} (fallback)")
                  if on_fallback else build_agent_model(agent))
@@ -3012,8 +3008,7 @@ class Runtime:
             try:
                 window, _ = await context.window_for(agent, on_fallback=on_fallback)
                 pa_agent = self.build_agent(agent, as_worker=as_worker, on_fallback=on_fallback,
-                                            memory_context=recalled, skills_context=skills_block,
-                                            knowledge_context=excerpts, window=window,
+                                            window=window,
                                             thread_id=deps.thread_id,
                                             model_settings=(ModelSettings(**{
                                                 **(await thinking.settings_for(
@@ -3026,6 +3021,8 @@ class Runtime:
                                             fresh_after=(takestock.after(agent)
                                                          if starts_left and not on_fallback else 0),
                                             record=record if starts_left and not on_fallback else None)
+                if text is not None:  # a transcript carried on from has its own already
+                    text = context.turn_context(recalled, excerpts, skills_block, clock.instructions()) + text
                 start = resume if resume is not None else history
                 start = await self._fit_history(agent, pa_agent, start, window, text or "", deps)
                 if resume is None:
@@ -3043,12 +3040,12 @@ class Runtime:
                         raise RuntimeError(f"stopped at its {cap:g}-minute limit") from None
                     except Exception:
                         progress[:] = captured
-                        clock = getattr(pa_agent, "ahq_request_clock", None)
-                        in_flight[0] = clock.tokens_in_flight() if clock else None
+                        timer = getattr(pa_agent, "ahq_request_clock", None)
+                        in_flight[0] = timer.tokens_in_flight() if timer else None
                         raise
                 usage, ok = result.usage, True
                 # Images were for this run; the saved history keeps a placeholder instead.
-                return result.output, att.strip_images(result.all_messages())
+                return result.output, context.drop_turn_context(att.strip_images(result.all_messages()))
             finally:
                 subagents.record_usage(agent, provider_id=pid, model=model, usage=usage,
                                        seconds=asyncio.get_running_loop().time() - started, ok=ok,
@@ -3767,8 +3764,8 @@ class Runtime:
             if reply_check.worth_it(reply, deps.read, notes):
                 await self.broker.publish(deps.thread_id, "checking", agent=agent.name, agent_id=agent.id,
                                           job_id=deps.job_id, depth=deps.depth)
-                asked = asked if isinstance(asked, str) else next(
-                    (p.content for m in messages for p in m.parts
+                asked = context.without_turn_context(asked) if isinstance(asked, str) else next(
+                    (context.without_turn_context(p.content) for m in messages for p in m.parts
                      if isinstance(p, UserPromptPart) and isinstance(p.content, str)), "")
                 window, _ = await context.window_for(agent)
                 read = list(deps.read)

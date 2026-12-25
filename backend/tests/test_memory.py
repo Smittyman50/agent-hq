@@ -23,7 +23,7 @@ from pydantic_ai.models.function import AgentInfo
 from app import db, memory
 from app.config import reload_settings
 
-from .conftest import SCRIPTS, _instructions, _last_prompt, _tool_returns
+from .conftest import SCRIPTS, _last_prompt, _tool_returns, _turn_context
 
 EMBED_INPUTS: list[str] = []
 
@@ -158,7 +158,7 @@ async def test_scopes(hq, embed_server):
 
 
 def mem_echo(messages, info: AgentInfo) -> ModelResponse:
-    ins = _instructions(messages)
+    ins = _turn_context(messages)
     recalled = re.findall(r"^- \[\w+ · [\d-]+ · \w+ · \w+ · [^\]]+\] (.+)$", ins, re.M)
     has_tools = {"remember", "recall", "forget", "confirm"} <= {t.name for t in info.function_tools}
     return ModelResponse(parts=[TextPart(json.dumps({"recalled": recalled, "tools": has_tools}))])
@@ -191,7 +191,7 @@ SCRIPTS.update({"mem-echo": mem_echo, "rememberer": rememberer, "tidier": tidier
                 "greedy-tidier": greedy_tidier})
 
 
-async def test_recall_is_injected_into_instructions(hq, embed_server):
+async def test_recall_comes_with_the_prompt(hq, embed_server):
     await hq.start_worker()
     await use_embeddings(hq, embed_server)
     for t in SEED:

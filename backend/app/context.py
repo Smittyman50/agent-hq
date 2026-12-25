@@ -13,7 +13,11 @@ and fits the conversation into it:
 * **Trimming, within a turn.** During a long run of tool calls, the model's earlier
   thinking is cut to its gist (only its latest step's reasoning is sent back whole), and older tool
   results are shortened, harder as the run approaches the window. The budget leaves room
-  for the reply (the agent's max output tokens).
+  for the reply (the agent's max output tokens). It's done in batches, not on every request:
+  a model server only reuses its cached prompt up to the first change (see make_trimmer).
+* **What's only for this turn** (recalled memories and documents, skills that may fit, the
+  time) goes in front of the user's message, not in the instructions, so those stay the same
+  from run to run and the server can reuse them too (see turn_context).
 * **A warning** when an agent's instructions alone (its prompt, your profile, skills,
   memories, knowledge excerpts) leave too little room, which means Ollama is already
   cutting them.
@@ -392,6 +396,52 @@ def _drop_old_exchanges(out: list[ModelMessage], budget_tokens: int) -> tuple[li
     return out, total
 
 
+# --------------------------------------------------------------------------- this turn only
+
+TURN_OPEN, TURN_CLOSE = "<turn-context>", "</turn-context>"
+TURN_NOTE = ("Added by Agent HQ for this message, not written by the user. The user's message, or "
+             "your task, comes after it.")
+_TURN = re.compile(rf"\A{TURN_OPEN}\n.*?\n{TURN_CLOSE}\n\n", re.S)
+
+
+def turn_context(*blocks: str) -> str:
+    """What the model gets in front of a run's prompt, for that run only: the time, and what
+    was recalled for this message. "" when there is nothing.
+
+    It used to be in the instructions. Those come before the conversation, and a model server
+    reuses its cached prompt only up to the first difference, so a new minute on the clock
+    had it read the whole conversation again each turn, and other memories nearly all of the
+    instructions each next action. Text inside that tries to close the block is defused."""
+    body = "\n\n".join(b.strip() for b in blocks if b and b.strip())
+    if not body:
+        return ""
+    body = re.sub(r"<(/?turn-context)", r"‹\1", body, flags=re.I)
+    return f"{TURN_OPEN}\n{TURN_NOTE}\n\n{body}\n{TURN_CLOSE}\n\n"
+
+
+def without_turn_context(content: Any) -> Any:
+    """A prompt as it was before turn_context went in front of it."""
+    if isinstance(content, str):
+        return _TURN.sub("", content, count=1)
+    if isinstance(content, (list, tuple)) and content and isinstance(content[0], str):
+        return [_TURN.sub("", content[0], count=1), *content[1:]]
+    return content
+
+
+def drop_turn_context(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """The messages without it, for the saved history: a later turn has its own, and an old
+    time or memories recalled for another question would only mislead."""
+    out = list(messages)
+    for i, m in enumerate(messages):
+        if not isinstance(m, ModelRequest):
+            continue
+        parts = [dataclasses.replace(p, content=c) if isinstance(p, UserPromptPart)
+                 and (c := without_turn_context(p.content)) != p.content else p for p in m.parts]
+        if any(a is not b for a, b in zip(parts, m.parts)):
+            out[i] = dataclasses.replace(m, parts=parts)
+    return out
+
+
 def reply_room(max_output_tokens: int | None, window: int) -> int:
     """Tokens to keep free for the model's reply: what it may write (thinking included),
     but never more than half the window, so a large limit on a small window can't leave
@@ -706,7 +756,7 @@ async def compact(agent: AgentDef, messages: list[ModelMessage], *, budget: int,
                            method=method, model=model)
 
 
-def calibration(messages: list[ModelMessage], fixed_tokens: int, window: int | None = None) -> float:
+def calibration(messages: list[ModelMessage], fixed_tokens: int) -> float:
     """How much bigger the model says its prompts were than this module's estimate.
 
     tokens() guesses 3.5 characters a token and the fixed part is the instructions alone,
@@ -718,10 +768,16 @@ def calibration(messages: list[ModelMessage], fixed_tokens: int, window: int | N
         m = messages[i]
         real = getattr(getattr(m, "usage", None), "input_tokens", 0) or 0
         if isinstance(m, ModelResponse) and real > 0:
-            # What was sent then: old thinking shortened, as make_trimmer does.
-            estimate = fixed_tokens + history_tokens(shorten_old_thinking(messages[:i], window))
+            # What was sent then: the trimmed history replaces the run's own.
+            estimate = fixed_tokens + history_tokens(messages[:i])
             return min(2.0, max(1.0, real / max(estimate, 1)))
     return 1.0
+
+
+# How much a trim that isn't forced has to free, in share of the window, and how far one that
+# is forced goes, in share of what the history may take.
+TRIM_WORTH = 0.15
+TRIM_DOWN_TO = 0.6
 
 
 def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None = None):
@@ -731,18 +787,36 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
     budget_tokens is what the history may take by this module's estimate, after
     fixed_tokens (the instructions). The estimate is scaled by calibration(), so the real
     prompt (tool definitions and the model's own token counts included) stays inside.
-    window, when known, sets how many recent tool results the usual trim keeps whole."""
+    window, when known, sets how many recent tool results the usual trim keeps whole.
+    The usual trim: old thinking to its gist, out-of-date file reads left out, old results
+    and call arguments shortened.
+
+    Trimmed in batches: a model server reuses its cached prompt up to the first change, so
+    each trim makes it read everything after that spot again. Shortening one more result on
+    each request, as this did until 2026-12-24, had it re-read most of a long run every
+    time. Now the usual trim waits until it frees TRIM_WORTH of the window, and one that has
+    to happen goes on to TRIM_DOWN_TO of the budget, so the next is many requests away. The
+    trimmed history replaces the run's own, so in between nothing before the latest step
+    changes."""
     from .runtime import trim_old_tool_results
 
+    worth = int(window * TRIM_WORTH) if window else 0
+
     def trim(messages: list[ModelMessage]) -> list[ModelMessage]:
-        out = list(trim_old_tool_results(stub_superseded_reads(shorten_old_thinking(messages, window)), window=window))
-        if budget_tokens <= 0:
-            return out
-        budget = budget_tokens
-        scale = calibration(out, fixed_tokens, window)
-        if scale > 1.0:  # what fits once the estimate is corrected: scale * (fixed + history) <= total
-            budget = int((budget_tokens + fixed_tokens) / scale) - fixed_tokens
-        return _trim_to(out, max(budget, 1))
+        budget = 0
+        if budget_tokens > 0:
+            budget = budget_tokens
+            scale = calibration(messages, fixed_tokens)
+            if scale > 1.0:  # what fits once the estimate is corrected: scale * (fixed + history) <= total
+                budget = int((budget_tokens + fixed_tokens) / scale) - fixed_tokens
+            budget = max(budget, 1)
+        size = history_tokens(messages)
+        over = budget > 0 and size > budget
+        usual = list(trim_old_tool_results(
+            stub_superseded_reads(shorten_old_thinking(messages, window)), window=window))
+        if not over and size - history_tokens(usual) < worth:
+            return list(messages)
+        return _trim_to(usual, budget, int(budget * TRIM_DOWN_TO)) if over else usual
 
     return trim
 
@@ -764,15 +838,18 @@ def _shorten(out: list[ModelMessage], i: int, j: int, limit: int) -> bool:
     return True
 
 
-def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
-    """Trim until the history fits budget_tokens (by the estimate), oldest first.
+def _trim_to(out: list[ModelMessage], budget_tokens: int, down_to: int | None = None) -> list[ModelMessage]:
+    """Trim until the history fits budget_tokens (by the estimate), oldest first. Older
+    results and exchanges are trimmed on to down_to, so the next trim isn't right away; what
+    the model is working with now is only cut as far as budget_tokens asks.
 
     Seen 2026-12-08: the old order cut every result but the newest two to 400
     characters at once, so reading a file's third chunk wiped out the first two, read
     a second earlier, and the model read them again: 70 reads of one file, 5 changes
     in 150 requests. Now the oldest results go first, one at a time, and only as far as
     needed; then the oldest exchanges; the latest PROTECT_RECENT results are cut last."""
-    if history_tokens(out) <= budget_tokens:
+    goal = min(budget_tokens, down_to) if down_to else budget_tokens
+    if history_tokens(out) <= goal:
         return out
     out = list(out)
     returns = [(i, j) for i, m in enumerate(out) if isinstance(m, ModelRequest)
@@ -780,7 +857,7 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
     older, recent = returns[:-PROTECT_RECENT], returns[-PROTECT_RECENT:]
     for limit in (400, 120):
         for i, j in older:
-            if _shorten(out, i, j, limit) and history_tokens(out) <= budget_tokens:
+            if _shorten(out, i, j, limit) and history_tokens(out) <= goal:
                 return out
     # Long tool-call arguments (whole files sent to write_file) count too: keep the
     # latest few whole.
@@ -788,7 +865,7 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int) -> list[ModelMessage]:
     out = shorten_old_tool_calls(out, keep=PROTECT_RECENT)
     if history_tokens(out) <= budget_tokens:
         return out
-    out, _ = _drop_old_exchanges(out, budget_tokens)
+    out, _ = _drop_old_exchanges(out, goal)
     if history_tokens(out) <= budget_tokens:
         return out
     # Only now the recent ones, oldest of them first, keeping the newest two longest.

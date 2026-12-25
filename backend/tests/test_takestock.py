@@ -238,8 +238,8 @@ async def test_a_stuck_run_starts_fresh_on_its_own_model(hq):
     assert SEEN["requests"] == 8 and kinds.count("fresh_start") == 1
     assert SEEN["fresh"].startswith("find the bug") and "tool-call" not in SEEN["kinds"]
     assert "number 1" in SEEN["log"] and "number 8" in SEEN["log"]  # its whole run
-    assert SEEN["most"] == 7 and "middle1." not in SEEN["sent"]  # earlier thoughts sent as gists
-    assert "middle1." in SEEN["log"]  # while the run's own record keeps them whole
+    assert SEEN["most"] == 7 and "middle1." in SEEN["sent"]  # too little to be worth a trim
+    assert "middle1." in SEEN["log"]
 
 
 async def test_out_of_requests_starts_fresh_before_the_fallback(hq):

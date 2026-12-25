@@ -14,6 +14,7 @@ from pydantic_ai.models.function import AgentInfo
 
 from app import db, nextactions
 from app.config import reload_settings, settings
+from app.context import without_turn_context
 from app.models import Role
 
 from .conftest import SCRIPTS, _instructions, _last_prompt
@@ -39,7 +40,8 @@ def _first_prompt(messages: list[ModelMessage]) -> str:
     for m in messages:
         for p in getattr(m, "parts", []):
             if p.part_kind == "user-prompt":
-                return p.content if isinstance(p.content, str) else str(p.content)
+                c = without_turn_context(p.content)
+                return c if isinstance(c, str) else str(c)
     return ""
 
 

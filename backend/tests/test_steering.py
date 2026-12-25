@@ -11,6 +11,7 @@ from sqlmodel import select
 
 from app import db, nextactions, notifications, steering
 from app.config import reload_settings
+from app.context import without_turn_context
 from app.models import JobStatus, Role, SteeringMessage
 
 from .conftest import SCRIPTS, _instructions
@@ -29,8 +30,8 @@ def _prompts(messages) -> str:
     for m in messages:
         for p in getattr(m, "parts", []):
             if p.part_kind == "user-prompt":
-                out.append(p.content if isinstance(p.content, str)
-                           else " ".join(x for x in p.content if isinstance(x, str)))
+                c = without_turn_context(p.content)
+                out.append(c if isinstance(c, str) else " ".join(x for x in c if isinstance(x, str)))
     return "\n---\n".join(out)
 
 

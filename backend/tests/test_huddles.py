@@ -10,7 +10,7 @@ from pydantic_ai.models.function import AgentInfo
 from app import db, huddles, memory
 from app.models import AgentDef, Role, Thread
 
-from .conftest import SCRIPTS, _instructions, _last_prompt
+from .conftest import SCRIPTS, _instructions, _last_prompt, _turn_context
 
 SEEN: dict[str, list[dict]] = {}
 
@@ -20,7 +20,7 @@ def recorder(tag: str, reply: str | None = None):
     its own history), then answers `reply` or "<tag> here"."""
     def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         SEEN.setdefault(tag, []).append({
-            "instructions": _instructions(messages), "prompt": _last_prompt(messages),
+            "instructions": _instructions(messages), "recalled": _turn_context(messages), "prompt": _last_prompt(messages),
             "requests": sum(1 for m in messages if getattr(m, "kind", "") == "request"),
             "history": " ".join(str(getattr(p, "content", "")) for m in messages
                                 for p in getattr(m, "parts", [])),
@@ -249,9 +249,9 @@ async def test_memory_scopes_follow_the_agent_answering(hq):
     await hq.wait_agent_replies(t["id"], 1)
     await hq.say(t["id"], "and you, Duke? where is the RSS feed list?")
     await hq.wait_agent_replies(t["id"], 2)
-    s_ins, d_ins = SEEN["scarlett"][0]["instructions"], SEEN["duke"][0]["instructions"]
-    assert "feeds.opml" in s_ins and "gitserver" not in s_ins
-    assert "gitserver" in d_ins and "feeds.opml" not in d_ins
+    for_s, for_d = SEEN["scarlett"][0]["recalled"], SEEN["duke"][0]["recalled"]
+    assert "feeds.opml" in for_s and "gitserver" not in for_s
+    assert "gitserver" in for_d and "feeds.opml" not in for_d
 
 
 async def test_deleting_a_member_keeps_the_huddle(hq):

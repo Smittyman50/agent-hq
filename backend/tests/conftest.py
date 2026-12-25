@@ -87,10 +87,29 @@ def _instructions(messages: list[ModelMessage]) -> str:
 
 
 def _last_prompt(messages: list[ModelMessage]) -> str:
+    """The latest message to the model, without what Agent HQ puts in front of it."""
+    from app.context import without_turn_context
+
     for m in reversed(messages):
         for p in getattr(m, "parts", []):
             if p.part_kind == "user-prompt":
-                return p.content if isinstance(p.content, str) else str(p.content)
+                c = without_turn_context(p.content)
+                return c if isinstance(c, str) else str(c)
+    return ""
+
+
+def _turn_context(messages: list[ModelMessage]) -> str:
+    """What Agent HQ put in front of the latest prompt that has it (context.turn_context):
+    recalled memories and documents, skills that may fit, the time."""
+    from app.context import without_turn_context
+
+    for m in reversed(messages):
+        for p in getattr(m, "parts", []):
+            if p.part_kind == "user-prompt":
+                c = p.content if isinstance(p.content, str) else next(
+                    (x for x in p.content if isinstance(x, str)), "")
+                if (rest := without_turn_context(c)) != c:
+                    return c[:len(c) - len(rest)]
     return ""
 
 
@@ -226,11 +245,11 @@ def coder(calls: int = 1):
 
 
 def skilled(messages, info):
-    """Loads the first skill listed in its instructions and reports its first step;
+    """Loads the first skill listed with its prompt and reports its first step;
     without one listed, says which skill tools it has."""
     import re as _re
     returns = [r for r in reversed(_tool_returns(messages)) if r.tool_name == "load_skill"]
-    listed = _re.findall(r"^- ([a-z0-9_]+): ", info.instructions or "", _re.M)
+    listed = _re.findall(r"^- ([a-z0-9_]+): ", _turn_context(messages), _re.M)
     if returns:
         c = returns[-1].content
         return ModelResponse(parts=[TextPart(f"Following {c.get('name')} v{c.get('version')}: "
@@ -307,11 +326,10 @@ def whoami(messages, info):
 
 def reader(messages, info):
     """Searches the knowledge library for the prompt, then reports what it found and
-    whether excerpts came with its instructions."""
+    whether excerpts came with its prompt."""
     tools = {t.name for t in info.function_tools}
     got = [r for r in _tool_returns(messages) if r.tool_name == "search_knowledge"]
-    text = next((m.instructions for m in reversed(messages) if getattr(m, "instructions", None)), "") or ""
-    excerpts = "<recalled-knowledge>" in text
+    excerpts = "<recalled-knowledge>" in _turn_context(messages)
     if "search_knowledge" not in tools:
         return ModelResponse(parts=[TextPart(f"no library; excerpts={excerpts}")])
     if not got:

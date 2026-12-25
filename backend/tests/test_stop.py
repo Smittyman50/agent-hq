@@ -13,7 +13,7 @@ from app import clock
 from app.config import reload_settings
 from app.models import JobKind, JobStatus, Role
 
-from .conftest import SCRIPTS, _instructions, boss, worker_fn
+from .conftest import SCRIPTS, _turn_context, boss, worker_fn
 
 # --------------------------------------------------------------------------- the date
 
@@ -22,7 +22,7 @@ SEEN: dict[str, str] = {}
 
 def _seeing(name, inner):
     def fn(messages, info):
-        SEEN[name] = _instructions(messages)
+        SEEN[name] = _turn_context(messages)
         return inner(messages, info)
     return fn
 
@@ -54,11 +54,11 @@ async def test_every_agent_is_told_the_current_date(hq, monkeypatch):
     await hq.say(t["id"], "what's on this weekend?")
     await hq.wait_agent_replies(t["id"], 1)
     today = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
-    # The agent you talk to, and the one it delegates to, both get it, as the last block
-    # (it changes every minute, so it must not break prompt caching of what comes before).
+    # The agent you talk to, and the one it delegates to, both get it, with the
+    # prompt (it changes every minute, so in the instructions it would break prompt caching).
     for who in ("boss", "worker"):
         assert f"today's date is {today}" in SEEN[who], who
-        assert SEEN[who].rstrip().endswith("give the actual date."), who
+        assert "give the actual date." in SEEN[who], who
         assert "(America/New_York)" in SEEN[who]
 
 # --------------------------------------------------------------------------- Stop
