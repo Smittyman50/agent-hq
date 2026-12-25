@@ -20,6 +20,7 @@ Key layout (all prefixed "ahq:"):
   ahq:desktop:<server_id>:blocked   an agent tried the desktop while you had control
   ahq:desktop:<server_id>:handback  list a waiting agent blocks on until you hand back
   ahq:pad:<job_id>, ahq:padinfo:<job_id>  a job's scratch-pad notes (app/scratchpad.py)
+  ahq:kept:<thread>:<agent>:<id>, ahq:keptlist:<thread>:<agent>  shortened tool results (app/kept.py)
   ahq:plan:<job_id>, ahq:plans:<thread>    a request's next actions (app/nextactions.py)
 """
 

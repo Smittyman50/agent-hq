@@ -126,6 +126,7 @@ backend/app/
   huddles.py         huddles: members, lead, @mentions, per-agent checkpoints, catch-up
   huddle_router.py   the huddle router: a model picks who answers a message that mentions nobody
   scratchpad.py      scratch pads: per-job notes in Valkey, outside the context window
+  kept.py            kept results: shortened tool results, read back with read_result
   reply_check.py     a reply compared with the notes and what was read, before it goes out
   nextactions.py     next actions: big requests planned and worked one step at a time
   version.py         the version shown in the API and on Settings → System

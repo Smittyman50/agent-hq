@@ -96,7 +96,7 @@ Things to know:
 
 Long research runs used to lose their early findings. As tool results piled up they were trimmed to fit the window, and a final report too long for what was left got cut off. Now every job, whether a turn or a delegated task, has a **scratch pad**: notes the agent keeps outside its context window.
 
-- **`note(text)`** writes one finding as soon as the agent has it, with its source: title, date, link, or the command and host it came from. Agents are told to note anything they'll need later, because older tool results get shortened.
+- **`note(text)`** writes one finding as soon as the agent has it, with its source: title, date, link, or the command and host it came from. Agents are told to note anything they'll need later, because older tool results get shortened (the rest of one can be [read back](#shortened-results-reading-the-rest)).
 - **`read_notes(offset)`** reads the pad back, numbered, a page at a time. When the agent has finished gathering, it reads its notes and writes its answer from them.
 - **Delegators can read a delegate's notes.** The delegate's result says how many notes it kept, and `read_notes(job_id="…")` gives the delegator the evidence behind a short summary. This also works when the result comes back later as a report. Any agent in the same conversation can read a pad, but not one from another conversation.
 - **A follow-up finds the earlier notes.** Every job starts with a pad of its own, so when an agent gets another task in the same conversation, the task tells it which of its earlier pads are still there (up to three, with `read_notes(job_id="…")` and the task each came from). A request for "the source already in your notes" then works. Recall never matches on this pointer.
@@ -106,6 +106,20 @@ Long research runs used to lose their early findings. As tool results piled up t
 **Pads live in Valkey only,** not in Postgres, so they don't grow the database. A pad is kept while its job runs, then `AHQ_PAD_TTL_HOURS` (24) hours after it finishes, and then it expires. It holds at most `AHQ_PAD_MAX_BYTES` (64 KB). When it's full, the agent is told to read its notes and answer. Keep as file is the only way a pad reaches the database. A pad survives a worker crash, since the job and its notes are picked up on another worker, but not a Valkey restart unless Valkey keeps its data on disk.
 
 **API:** `GET /api/jobs/{id}/notes` returns a job's notes and how long they're kept (`gone: true` once they've expired). `POST /api/jobs/{id}/notes/keep` saves them as a file (`410` once they've expired).
+
+## Shortened results: reading the rest
+
+To fit the context window, older tool results are shortened as a run grows, and one too big for the window is cut (see [Models](models.md)). The whole text is kept first, and what's left of the result names it. The agent gets the rest with `read_result` instead of calling the tool again, which would take longer and could give a different answer.
+
+- **`read_result("r1a2b3c4d5e")`** returns the text a page at a time (about 8,000 characters).
+- **`find`** returns the places a word comes up, with the text around them, so a small model doesn't have to read a long log for one line.
+- **Without a name,** it lists the agent's kept results, with the tool and arguments each came from.
+
+**What isn't kept:** file reads, because reading the file again gives its current text, and pictures.
+
+**Where they live:** in Valkey only, like scratch pads, for one agent in one conversation. Other agents can't read them. They expire a day after their last use, or after **Keep working notes** (Settings → System → Agents) if that's longer. An agent asking for one that has expired is told to call the tool again. Up to 1,000,000 characters are kept of one result and 20 million for an agent in a conversation, oldest out first. Secrets are masked in the kept copy, as in traces.
+
+It works for every agent, with no setting.
 
 ## File attachments
 

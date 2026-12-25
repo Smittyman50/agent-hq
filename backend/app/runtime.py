@@ -65,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
-from . import budgets, deliveries, huddle_router, huddles, interrupt, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -1275,10 +1275,11 @@ def shorten_old_tool_calls(messages: list[ModelMessage], keep: int = KEEP_RECENT
     return out
 
 
-def trim_old_tool_results(messages: list[ModelMessage], window: int | None = None) -> list[ModelMessage]:
+def trim_old_tool_results(messages: list[ModelMessage], window: int | None = None,
+                          keep=None) -> list[ModelMessage]:
     """PydanticAI history processor: shorten all but the latest few large tool results,
     and the long arguments of all but the latest few tool calls. How few depends on the
-    model's context window: see tool_result_limits."""
+    model's context window: see tool_result_limits. `keep`: see context.keeper."""
     keep_recent, trim_over = tool_result_limits(window)
     messages = shorten_old_tool_calls(messages, keep=keep_recent)
     def size(c: Any) -> int:
@@ -1300,8 +1301,9 @@ def trim_old_tool_results(messages: list[ModelMessage], window: int | None = Non
             p = parts[j]
             text = p.content if isinstance(p.content, str) else json.dumps(p.content, default=str)
             if len(text) > TRIM_TOOL_RESULT_TO + 200:  # with its note, a shortened one is longer than the limit
-                parts[j] = dataclasses.replace(p, content=text[:TRIM_TOOL_RESULT_TO] + (
-                    f"… [shortened from {len(text)} characters to save space; call the tool "
+                parts[j] = dataclasses.replace(p, content=context.shortened(
+                    p, text, TRIM_TOOL_RESULT_TO, keep,
+                    "… [shortened from {n} characters to save space; call the tool "
                     "again if you need the rest]"))
         out[i] = dataclasses.replace(out[i], parts=parts)
     return out
@@ -2803,16 +2805,18 @@ class Runtime:
         # (The fallback runs without the agent's output limit: see limit_settings.)
         room = context.reply_room(None if on_fallback else agent.max_output_tokens, window) if window else 0
         trimmer = context.make_trimmer(window - room - used - reserve if window else 0, fixed_tokens=used,
-                                       window=window)
+                                       window=window, shelf=(shelf := kept.Shelf()))
         # Times each model request, so a server error can be told apart from a cut-off.
         request_clock = RequestClock()
         progress = takestock.Progress(fresh_after, record,
                                       remind=remind_after if keeps_files(agent) else 0)
 
-        def process_history(ctx: RunContext[RunDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
+        async def process_history(ctx: RunContext[RunDeps], messages: list[ModelMessage]) -> list[ModelMessage]:
             request_clock.mark(messages)
             progress.request(ctx.usage.requests, messages)  # raises takestock.Stuck
-            out = trimmer(messages)
+            out = await asyncio.to_thread(trimmer, messages)  # a long history takes a while to measure
+            # Before the model is told where the rest of a shortened result is.
+            await shelf.save(self.broker.r, ctx.deps.thread_id, ctx.deps.agent_id)
             if request_budget:  # this run's last chance: tell it to wrap up near the limit
                 out = with_budget_note(out, ctx.usage.requests, request_budget, budget_note)
             if note := progress.reminder():
@@ -4755,7 +4759,29 @@ class Runtime:
                 out["by"] = _agent_name(info["agent"]) or "an agent"
             return out
 
-        return FunctionToolset([note, read_notes], id="scratchpad")
+        async def read_result(ctx: RunContext[RunDeps], result_id: str = "", find: str = "",
+                              start: int = 0) -> dict:
+            """Read an earlier tool result that was shortened in your context, without calling
+            that tool again.
+
+            Args:
+                result_id: the name given where it was shortened. Empty lists the kept ones.
+                find: a word or phrase; returns the places it comes up instead of a page.
+                start: the character to read from (use next_start from the previous page).
+            """
+            d = ctx.deps
+            rid = result_id.strip()
+            if rid:
+                out = await kept.read(rt.broker.r, d.thread_id, d.agent_id, rid, find=find, start=start)
+                if out is not None:
+                    return out
+            there = await kept.listing(rt.broker.r, d.thread_id, d.agent_id)
+            if rid:
+                return {"error": "That result isn't kept (any more). Call the tool again.",
+                        **({"kept": there} if there else {})}
+            return {"kept": there} if there else {"kept": [], "note": "None of your results were shortened."}
+
+        return FunctionToolset([note, read_notes, read_result], id="scratchpad")
 
     async def _pad_pointer(self, job_id: str, name: str) -> str:
         """For a delegator: where the delegate's notes are, if it kept any."""

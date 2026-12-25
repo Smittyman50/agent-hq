@@ -50,7 +50,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from . import db
+from . import db, kept
 from .models import AgentDef, ModelProvider, ProviderKind, SystemSetting
 
 log = logging.getLogger("agent_hq.context")
@@ -346,7 +346,7 @@ KEEP_EXCHANGES = 6
 _DROPPED_N = re.compile(r"removed to fit the context window: (\d+)")
 
 
-def _drop_old_exchanges(out: list[ModelMessage], budget_tokens: int) -> tuple[list[ModelMessage], int]:
+def _drop_old_exchanges(out: list[ModelMessage], budget_tokens: int, listed: bool = False) -> tuple[list[ModelMessage], int]:
     """Remove the oldest tool calls of the run, with their results, until the history fits.
 
     Seen 2026-12-07: a 166-call run had every result already cut to a few hundred
@@ -387,7 +387,8 @@ def _drop_old_exchanges(out: list[ModelMessage], budget_tokens: int) -> tuple[li
         prior = int(_DROPPED_N.search(parts[k].content).group(1)) if k is not None else 0
         note = UserPromptPart(content=(
             f"{DROPPED_PREFIX}{prior + calls} of them, with their results. Files on disk are "
-            "current and your notes still hold what you wrote down; read again anything you need.]"))
+            "current and your notes still hold what you wrote down; read again anything you need."
+            f"{' read_result() lists the longer results.' if listed else ''}]"))
         if k is None:
             parts.append(note)
         else:
@@ -780,7 +781,42 @@ TRIM_WORTH = 0.15
 TRIM_DOWN_TO = 0.6
 
 
-def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None = None):
+def keeper(messages: list[ModelMessage], shelf: "kept.Shelf | None"):
+    """For the trims below: puts a result they shorten aside (app/kept.py) and returns its
+    name, or None for one that isn't kept. File reads aren't (read again, a file gives its
+    current text), nor pictures."""
+    if shelf is None:
+        return None
+    calls = {p.tool_call_id: p for m in messages if isinstance(m, ModelResponse)
+             for p in m.parts if isinstance(p, ToolCallPart)}
+
+    def keep(p: ToolReturnPart, text: str) -> str | None:
+        if _has_binary(p.content):
+            return None
+        args = getattr(calls.get(p.tool_call_id), "args", None)
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"arguments": args}
+        op = _file_op(p.tool_name, args if isinstance(args, dict) else {})
+        return None if op and op[0] == "read" else shelf.put(p.tool_name, args, text)
+    return keep
+
+
+def shortened(p: ToolReturnPart, text: str, limit: int, keep=None, otherwise: str = "") -> str:
+    """The first `limit` characters of a result, with a note that names the kept whole one.
+    One shortened before already names it: what's left of it isn't kept in its place.
+    `otherwise`: the note when it isn't kept, with {n} for its length."""
+    before = kept.named_in(text)
+    rid, n = before if before else (keep(p, text) if keep else None, len(text))
+    if rid is None:
+        return text[:limit] + otherwise.format(n=len(text))
+    return text[:limit] + f'… [shortened from {n:,} characters to save space; read_result("{rid}") has all of it]'
+
+
+def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None = None,
+                 shelf: "kept.Shelf | None" = None):
     """A history processor for one run: the usual trim of old tool results, then harder
     trimming when the run is about to outgrow the window.
 
@@ -797,7 +833,9 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
     time. Now the usual trim waits until it frees TRIM_WORTH of the window, and one that has
     to happen goes on to TRIM_DOWN_TO of the budget, so the next is many requests away. The
     trimmed history replaces the run's own, so in between nothing before the latest step
-    changes."""
+    changes.
+
+    shelf: gets the whole text of each result a trim shortens, for the caller to save."""
     from .runtime import trim_old_tool_results
 
     worth = int(window * TRIM_WORTH) if window else 0
@@ -811,12 +849,15 @@ def make_trimmer(budget_tokens: int, fixed_tokens: int = 0, window: int | None =
                 budget = int((budget_tokens + fixed_tokens) / scale) - fixed_tokens
             budget = max(budget, 1)
         size = history_tokens(messages)
+        keep = keeper(messages, shelf)
         over = budget > 0 and size > budget
         usual = list(trim_old_tool_results(
-            stub_superseded_reads(shorten_old_thinking(messages, window)), window=window))
+            stub_superseded_reads(shorten_old_thinking(messages, window)), window=window, keep=keep))
         if not over and size - history_tokens(usual) < worth:
+            if shelf is not None:
+                shelf.items.clear()  # nothing was shortened after all
             return list(messages)
-        return _trim_to(usual, budget, int(budget * TRIM_DOWN_TO)) if over else usual
+        return _trim_to(usual, budget, int(budget * TRIM_DOWN_TO), keep) if over else usual
 
     return trim
 
@@ -825,7 +866,7 @@ PROTECT_RECENT = 6  # results the trim reaches last: what the model is working w
 _SHORTENED = "… [shortened to fit the context window: about {n:,} characters. Read again only the part you need.]"
 
 
-def _shorten(out: list[ModelMessage], i: int, j: int, limit: int) -> bool:
+def _shorten(out: list[ModelMessage], i: int, j: int, limit: int, keep=None) -> bool:
     p = out[i].parts[j]
     if _has_binary(p.content):
         return False
@@ -833,12 +874,13 @@ def _shorten(out: list[ModelMessage], i: int, j: int, limit: int) -> bool:
     if len(text) <= limit + 120 or text.startswith(("[earlier read of", )):
         return False
     parts = list(out[i].parts)
-    parts[j] = dataclasses.replace(p, content=text[:limit] + _SHORTENED.format(n=len(text)))
+    parts[j] = dataclasses.replace(p, content=shortened(p, text, limit, keep, _SHORTENED))
     out[i] = dataclasses.replace(out[i], parts=parts)
     return True
 
 
-def _trim_to(out: list[ModelMessage], budget_tokens: int, down_to: int | None = None) -> list[ModelMessage]:
+def _trim_to(out: list[ModelMessage], budget_tokens: int, down_to: int | None = None,
+             keep=None) -> list[ModelMessage]:
     """Trim until the history fits budget_tokens (by the estimate), oldest first. Older
     results and exchanges are trimmed on to down_to, so the next trim isn't right away; what
     the model is working with now is only cut as far as budget_tokens asks.
@@ -857,7 +899,7 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int, down_to: int | None = 
     older, recent = returns[:-PROTECT_RECENT], returns[-PROTECT_RECENT:]
     for limit in (400, 120):
         for i, j in older:
-            if _shorten(out, i, j, limit) and history_tokens(out) <= goal:
+            if _shorten(out, i, j, limit, keep) and history_tokens(out) <= goal:
                 return out
     # Long tool-call arguments (whole files sent to write_file) count too: keep the
     # latest few whole.
@@ -865,15 +907,15 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int, down_to: int | None = 
     out = shorten_old_tool_calls(out, keep=PROTECT_RECENT)
     if history_tokens(out) <= budget_tokens:
         return out
-    out, _ = _drop_old_exchanges(out, goal)
+    out, _ = _drop_old_exchanges(out, goal, listed=keep is not None)
     if history_tokens(out) <= budget_tokens:
         return out
     # Only now the recent ones, oldest of them first, keeping the newest two longest.
     returns = [(i, j) for i, m in enumerate(out) if isinstance(m, ModelRequest)
                for j, p in enumerate(m.parts) if isinstance(p, ToolReturnPart)]
-    for limit, keep in ((400, 2), (120, 1)):
-        for i, j in returns[:-keep]:
-            if _shorten(out, i, j, limit) and history_tokens(out) <= budget_tokens:
+    for limit, whole in ((400, 2), (120, 1)):
+        for i, j in returns[:-whole]:
+            if _shorten(out, i, j, limit, keep) and history_tokens(out) <= budget_tokens:
                 return out
     if history_tokens(out) > budget_tokens:
         out = shorten_old_tool_calls(out, keep=1)
@@ -890,15 +932,19 @@ def _trim_to(out: list[ModelMessage], budget_tokens: int, down_to: int | None = 
             continue
         text = _part_text(p)
         room = max(tokens(text) - over, 250)  # tokens this result may keep
-        keep = int(room * 3.5 * 0.9)
-        if keep >= len(text):
+        size = int(room * 3.5 * 0.9)
+        if size >= len(text):
             continue
+        before = kept.named_in(text)
+        rid, n = before if before else (keep(p, text) if keep else None, len(text))
+        rest = (f' All {n:,} characters are kept: read_result("{rid}", find="a word") shows where it '
+                'comes up, without calling the tool again.') if rid else ""
         parts = list(out[i].parts)
-        parts[j] = dataclasses.replace(p, content=text[:keep] + (
+        parts[j] = dataclasses.replace(p, content=text[:size] + (
             f"\n… [cut: this {p.tool_name} result was about {tokens(text):,} tokens, more than "
             "your context window has room for; only the start is shown. Ask for less: a "
             "narrower tool or query, or for a web page, a screenshot or a specific element "
-            "instead of the whole page]"))
+            f"instead of the whole page.{rest}]"))
         out[i] = dataclasses.replace(out[i], parts=parts)
     over = history_tokens(out) - budget_tokens
     if over > 0:

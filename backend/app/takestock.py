@@ -50,7 +50,7 @@ MAX_STARTS = 2          # fresh starts in one run, whatever the reasons
 # Tools that only look, or prepare to, without saying so in their metadata.
 # Delegating isn't one of them: handing work over gets something done.
 LOOKING = (interrupt.CUTTABLE_TOOLS - {"delegate", "spawn_subagent"}) | {
-    "load_tools", "load_skill", "recall", "read_notes", "job_status", "search_knowledge", "read_document",
+    "load_tools", "load_skill", "recall", "read_notes", "read_result", "job_status", "search_knowledge", "read_document",
     "knowledge_targets", "list_attachments", "read_attachment", "list_desktop_files"}
 SHARE_OF_WINDOW = 0.4   # of the context window, for the log of the run
 MAX_ITEMS = 12          # of each kind in the list

@@ -34,7 +34,8 @@ that takes several steps (research, checks, comparisons): call `note` with each 
 soon as you have it, in a line or two with its source (title, date, link or command), e.g.
 "NVIDIA Newsroom, NVIDIA Announces CEO Transition, Nov 12 2026, https://...: Huang resigns,
 CFO named interim." Older tool results are shortened as your run grows, so anything you
-will need later must be in your notes. When you're done gathering, call `read_notes`, and
+will need later must be in your notes. One that was shortened says how to see all of it with
+`read_result`; use that instead of calling the tool again. When you're done gathering, call `read_notes`, and
 write your answer from your notes. A short task needs no notes."""
 
 
