@@ -2,7 +2,7 @@
 name = "agent-hq"
 version = "1.2.0"
 description = "Self-hosted multi-agent system: data-defined agents, MCP tools, reliable delegation"
-requires-python = ">=3.11"
+requires-python = ">=3.13"  # Path.full_match (app/knowledge.py)
 dependencies = [
   "fastapi>=0.165.2",
   "uvicorn[standard]>=0.55.0",     # [standard] also brings websockets: the Discord Gateway
