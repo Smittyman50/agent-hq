@@ -3,6 +3,7 @@ with it. A program of its own for app/speech_servers.py: FFmpeg (PyAV) must neve
 an Agent HQ process (app/video_file.py says why).
 
     python recording_file.py [the most seconds of speech it may have [the most to aim for]]
+    python recording_file.py wav      only turns it into a WAV (16 kHz), for a server that listens
 
 Takes the recording on stdin (anything FFmpeg reads: WAV, MP3, M4A, WebM, a phone's video);
 writes one line of JSON, then the WAV: 24 kHz, mono, 16-bit, silence cut from both ends.
@@ -29,17 +30,17 @@ class RecordingError(ValueError):
     pass
 
 
-def _samples(data: bytes, longest: float) -> array.array:
+def _samples(data: bytes, longest: float, rate: int = RATE) -> array.array:
     out = array.array("h")
     try:
         with av.open(io.BytesIO(data)) as box:
             if not box.streams.audio:
                 raise RecordingError("there's no sound in it")
-            to = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+            to = av.AudioResampler(format="s16", layout="mono", rate=rate)
             for frame in box.decode(box.streams.audio[0]):
                 for f in to.resample(frame):
                     out.frombytes(bytes(f.planes[0])[:f.samples * 2])
-                if len(out) > 10 * 60 * RATE:
+                if len(out) > 10 * 60 * rate:
                     raise RecordingError(f"it's too long: {longest:g} seconds is the most that can be used")
             for f in to.resample(None):
                 out.frombytes(bytes(f.planes[0])[:f.samples * 2])
@@ -84,19 +85,26 @@ def prepare(data: bytes, longest: float = LONGEST, aim: float = LONGEST) -> tupl
     kept = sorted(levels[first:last])
     if loud - kept[int(len(kept) * 0.05)] < 25:  # the quietest moments are the room; a quiet one is 35 or more below
         advice.append("There's a lot of background noise, and the voice will pick it up. A quiet room helps.")
+    return {"seconds": round(seconds, 1), "advice": advice}, _wav(s, RATE)
+
+
+def _wav(s: array.array, rate: int) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(RATE)
+        w.setframerate(rate)
         w.writeframes(s.tobytes())
-    return {"seconds": round(seconds, 1), "advice": advice}, buf.getvalue()
+    return buf.getvalue()
 
 
 def main() -> None:
     body = b""
     try:
-        head, body = prepare(sys.stdin.buffer.read(), *map(float, sys.argv[1:3]))
+        if sys.argv[1:] == ["wav"]:
+            head, body = {}, _wav(_samples(sys.stdin.buffer.read(), 600, 16_000), 16_000)
+        else:
+            head, body = prepare(sys.stdin.buffer.read(), *map(float, sys.argv[1:3]))
     except RecordingError as e:
         head = {"error": str(e)}
     sys.stdout.buffer.write(json.dumps(head).encode() + b"\n" + body)

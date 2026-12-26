@@ -1,4 +1,4 @@
-"""Speech servers: voices from a speech server of your own, cloned ones included.
+"""Speech servers: voices from a speech server of your own, cloned ones included, and listening.
 
 Settings -> Voice -> Speech servers takes the address of a server with OpenAI-style speech
 endpoints, such as qwentts.cpp's tts-server (Qwen3-TTS). Its voices join the stock ones wherever
@@ -10,8 +10,11 @@ a voice is chosen, as "<server id>:<voice name>".
   with no choice, the request names none and the server uses the voice's own.
 * **Streamed:** speech is asked for as raw PCM and passed on as it's made (`stream`), so sound
   starts before the sentence is finished. A server that's away, or fails before the first sound,
-  is stood in for by the stock voice of the speech service (app/speech.py). One model's trouble
+  is stood in for by the stock voice of the built-in speech server (app/speech.py). One model's trouble
   leaves the others alone, and a request it refuses (400, 404) sets nothing aside.
+* **Listening:** one that says a model of its turns speech into text (`can_transcribe`), or for
+  which you typed one in, can listen in place of the built-in server (`hear`), which stands in
+  when it's away.
 * **Voice library:** a voice made from a recording of a person, who has to have agreed: who, when
   and which user confirmed it is kept (SpeechVoice). The recording goes to the server. One that
   says it saves its voices (`"saved": true` in its list, tts-server --voices-dir) keeps the only
@@ -22,12 +25,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import re
 import subprocess
 import sys
 import time
+import wave
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -105,10 +110,11 @@ async def look(srv: SpeechServer) -> dict[str, Any]:
     r = await _call(srv, "GET", "/v1/audio/voices")
     if r.status_code in (401, 403):
         raise SpeechError(f"{srv.name} wants an API key, or another one")
-    if r.status_code != 200:
+    mute = r.status_code in (404, 405, 501)   # it may only listen
+    if r.status_code != 200 and not mute:
         raise SpeechError(f"{srv.name} has no list of voices ({r.status_code}): is it a speech server?")
     try:
-        body = r.json()
+        body = {"voices": []} if mute else r.json()
         rows = body["voices"]
         names = list(dict.fromkeys(str(v if isinstance(v, str) else v.get("name") or v.get("id") or "") for v in rows))
         voice_models = {str(v.get("name") or v.get("id")): _speakers(v) for v in rows
@@ -116,27 +122,47 @@ async def look(srv: SpeechServer) -> dict[str, Any]:
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise SpeechError(f"{srv.name}'s list of voices isn't readable: is it a speech server?") from e
     # tts-server tells what kind each voice is; one with no voices yet is given the benefit of the doubt.
-    clones = "saved" in body or not rows or any(isinstance(v, dict) and "kind" in v for v in rows)
+    clones = not mute and ("saved" in body or not rows or any(isinstance(v, dict) and "kind" in v for v in rows))
     models: list[dict[str, Any]] = []
     r = await _call(srv, "GET", "/v1/models")
     if r.status_code == 200:
         try:
             models = [{"id": str(m["id"]), "default": m.get("default") is True, "loaded": _flag(m.get("loaded")),
                        "clones": _flag(m.get("can_clone")), "seconds": _seconds(m.get("max_reference_seconds")),
-                       "text": _flag(m.get("needs_transcript"))} for m in r.json()["data"] if m.get("id")]
+                       "text": _flag(m.get("needs_transcript")), "listens": _listens(m)} for m in r.json()["data"] if m.get("id")]
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
-    if models and not any(m["default"] for m in models):
-        models[0]["default"] = True
-    if any(m["clones"] is not None for m in models):
-        clones = any(m["clones"] for m in models)
+    if mute and not srv.listen_model and not any(m["listens"] for m in models):
+        raise SpeechError(f"{srv.name} has no list of voices, and doesn't say that it can listen: is it a speech "
+                          "server? If it turns speech into text, type in the model that does")
+    speaking = _speaking(models)
+    if speaking and not any(m["default"] for m in speaking):
+        speaking[0]["default"] = True
+    if any(m["clones"] is not None for m in speaking):
+        clones = any(m["clones"] for m in speaking)
     return {"voices": [n for n in names if n and len(n) <= 100], "models": models, "voice_models": voice_models,
-            "model": next((m["id"] for m in models if m["default"]), ""),
+            "model": next((m["id"] for m in speaking if m["default"]), ""),
             "saves": body.get("saved") is True, "clones": clones}
 
 
 def _flag(x: Any) -> bool | None:
     return x if isinstance(x, bool) else None
+
+
+def _listens(m: dict[str, Any]) -> bool | None:
+    """Whether a model turns speech into text: `can_transcribe`, or Speaches' `task`."""
+    return True if m.get("task") == "automatic-speech-recognition" else _flag(m.get("can_transcribe"))
+
+
+def _speaking(models: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The models that aren't there only to listen."""
+    return [m for m in models or [] if not m.get("listens") or m.get("clones")]
+
+
+def listeners(srv: SpeechServer) -> list[str]:
+    """Its models that turn speech into text."""
+    ids = [m["id"] for m in srv.models or [] if m.get("listens")]
+    return [*ids, *([srv.listen_model] if srv.listen_model and srv.listen_model not in ids else [])]
 
 
 def _seconds(x: Any) -> float | None:
@@ -157,14 +183,14 @@ def take_note(srv: SpeechServer, seen: dict[str, Any]) -> None:
 
 def tells(srv: SpeechServer) -> bool:
     """Whether it says what each of its models can do, and so which can use a recording."""
-    return any(m.get("clones") is not None for m in srv.models or [])
+    return any(m.get("clones") is not None for m in _speaking(srv.models))
 
 
 def choices(srv: SpeechServer) -> list[dict[str, Any]]:
     """Which models a new voice can be made for, and the recording that takes: [{model, models,
     seconds, needs_text}]. First all of them (model ""), then each that alone takes a longer
     recording, or one without its text. A model that doesn't say takes LONGEST, with the text."""
-    able = [m for m in srv.models or [] if m.get("clones") is not False]
+    able = [m for m in _speaking(srv.models) if m.get("clones") is not False]
 
     def takes(model: str, ms: list[dict[str, Any]]) -> dict[str, Any]:
         return {"model": model, "models": [m["id"] for m in ms],
@@ -409,7 +435,7 @@ async def stream(text: str, voice: str | None, model: str = "") -> tuple[AsyncIt
     if problem:
         chosen = speech.stock_voice()
     if not speech.is_up():
-        raise SpeechError("the voice it should use isn't available now, and there's no speech service to stand in "
+        raise SpeechError("the voice it should use isn't available now, and there's no built-in speech server to stand in "
                           "(Settings → Voice)")
     source = _from_stock(text, chosen)
     return _with_first(await anext(source), source), chosen, problem
@@ -427,12 +453,103 @@ async def _with_first(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator
         await rest.aclose()  # type: ignore[attr-defined]  # stopped: let the server go too
 
 
+# --------------------------------------------------------------------------- listening
+
+HEAR_TIMEOUT = 120.0
+_wav_only: set[str] = set()     # servers that turned down what the browser records
+
+
+def listening() -> tuple[SpeechServer | None, str]:
+    """Who listens, and with which model: (None, "") is the built-in server. With no choice made and
+    the built-in one off, it's the first server that can."""
+    cfg = speech.get_config()
+    with db.session() as s:
+        servers = s.exec(select(SpeechServer).where(SpeechServer.enabled == True)  # noqa: E712
+                         .order_by(SpeechServer.name)).all()
+    for srv in servers:
+        if srv.id == cfg["listen_on"] and cfg["listen_with"] in listeners(srv):
+            return srv, cfg["listen_with"]
+    if not cfg["enabled"]:
+        for srv in servers:
+            if can := listeners(srv):
+                return srv, can[0]
+    return None, ""
+
+
+def can_listen() -> bool:
+    if speech.is_up():
+        return True
+    srv, _ = listening()
+    return srv is not None and not srv.error
+
+
+async def hear(data: bytes, name: str, mime: str, hint: str = "") -> tuple[str, str]:
+    """What was said ('' when nothing was), and why the built-in server listened in place of the
+    one you chose ('' when it didn't)."""
+    srv, model = listening()
+    why = ""
+    if srv is not None:
+        why = _left_alone(srv, "", model)
+        if not why or not speech.is_up():
+            failed: Exception
+            try:
+                return await _hear_there(srv, model, data, name, mime, hint), ""
+            except httpx.TimeoutException as e:
+                why, failed = f"{srv.name} took longer than {HEAR_TIMEOUT:g} seconds", e
+            except httpx.HTTPError as e:
+                why, failed = f"can't reach {srv.name}: {e.__class__.__name__}", e
+            except SpeechError as e:
+                why, failed = str(e), e
+            _leave_alone(srv, "", model, why, failed)
+            log.warning("listening: %s", why)
+            if not speech.is_up():
+                raise SpeechError(why)
+    return await speech.transcribe(data, name, mime, hint), why
+
+
+async def _hear_there(srv: SpeechServer, model: str, data: bytes, name: str, mime: str, hint: str) -> str:
+    if speech.is_up():   # models make words up for silence: the built-in server can tell whether anyone spoke
+        try:
+            if await speech._heard_nothing({"file": (name, data, mime)}):
+                return ""
+        except SpeechError:
+            pass
+    form = {"model": model, "response_format": "json", **({"prompt": hint} if hint else {})}
+    wav = mime == "audio/wav"
+    async with client(HEAR_TIMEOUT) as c:
+        while True:
+            if srv.id in _wav_only and not wav:
+                data, name, mime, wav = await asyncio.to_thread(_as_wav, data), "speech.wav", "audio/wav", True
+            r = await c.post(f"{srv.url}/v1/audio/transcriptions", headers=_headers(srv), data=form,
+                             files={"file": (name, data, mime)})
+            if r.status_code in (400, 415, 422) and not wav:   # perhaps it reads only WAV
+                _wav_only.add(srv.id)
+                continue
+            break
+    if r.status_code != 200:
+        after = r.headers.get("retry-after", "")
+        raise Refused(f"{srv.name} couldn't listen: {_why(r)}", r.status_code,
+                      min(max(float(after), 1), 300) if after.isdecimal() else None)
+    try:
+        return str(r.json()["text"]).strip()
+    except (ValueError, KeyError, TypeError) as e:
+        raise SpeechError(f"{srv.name}'s answer isn't a transcript") from e
+
+
+def _as_wav(data: bytes) -> bytes:
+    return _program(data, "wav")[1]
+
+
 # --------------------------------------------------------------------------- the voice library
 
 
 def _prepare(data: bytes, most: float = LONGEST, aim: float = LONGEST) -> tuple[dict, bytes]:
+    return _program(data, str(most), str(aim))
+
+
+def _program(data: bytes, *args: str) -> tuple[dict, bytes]:
     try:
-        r = subprocess.run([sys.executable, "-P", str(PROGRAM), str(most), str(aim)], input=data, capture_output=True, timeout=60)
+        r = subprocess.run([sys.executable, "-P", str(PROGRAM), *args], input=data, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired as e:
         raise SpeechError("the recording took too long to read") from e
     head, _, wav = r.stdout.partition(b"\n")
@@ -448,7 +565,7 @@ def _prepare(data: bytes, most: float = LONGEST, aim: float = LONGEST) -> tuple[
 
 async def check_recording(data: bytes, srv: SpeechServer | None = None, model: str = "") -> dict[str, Any]:
     """How good a recording is for a voice on this server (for `model` alone, or for all of them),
-    and what's said in it (when the speech service can listen). `problem`: too long for that, with
+    and what's said in it (when something can listen). `problem`: too long for that, with
     the choices it does fit in `fits`."""
     for_ = choice(srv, model) if srv else {"seconds": LONGEST, "models": []}
     every = choices(srv) if srv else [for_]
@@ -459,9 +576,9 @@ async def check_recording(data: bytes, srv: SpeechServer | None = None, model: s
         return {**got, "advice": [], "transcript": "", "fits": [c["model"] for c in every if c["seconds"] >= got["seconds"]],
                 "problem": f"It's {got['seconds']:.0f} seconds long, and {' and '.join(by)} can use {for_['seconds']:g} at most."}
     transcript = ""
-    if speech.is_up():
+    if can_listen():
         try:
-            transcript = await speech.transcribe(wav, "recording.wav", "audio/wav", speech.names_hint())
+            transcript, _ = await hear(wav, "recording.wav", "audio/wav", speech.names_hint())
         except SpeechError as e:
             log.warning("couldn't transcribe a recording: %s", e)
     return {**got, "transcript": transcript, "problem": "", "fits": []}
@@ -590,7 +707,8 @@ def view() -> list[dict[str, Any]]:
                                            "confirmed_by": v[6], "copy_here": bool(v[7])}})
         out.append({"id": srv.id, "name": srv.name, "url": srv.url, "has_key": bool(srv.api_key), "enabled": srv.enabled,
                     "error": srv.error, "checked_at": speech.utc(srv.checked_at), "model": srv.model, "models": srv.models or [],
-                    "tells_models": tells(srv), "recording_for": choices(srv),
+                    "tells_models": tells(srv), "listen_model": srv.listen_model, "listens_with": listeners(srv),
+                    "recording_for": choices(srv),
                     "saves_voices": srv.saves_voices, "clones": srv.clones, "voices": rows})
     return out
 
@@ -614,4 +732,16 @@ async def try_out(srv: SpeechServer) -> dict[str, Any]:
             raise SpeechError(f"{srv.name} didn't speak: {e.__class__.__name__}") from e
         finally:
             await source.aclose()
+    if srv.listen_model:   # typed in: see that it's right
+        quiet = io.BytesIO()
+        with wave.open(quiet, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16_000)
+            w.writeframes(bytes(2 * 16_000))
+        r = await _call(srv, "POST", "/v1/audio/transcriptions", HEAR_TIMEOUT,
+                        data={"model": srv.listen_model, "response_format": "json"},
+                        files={"file": ("quiet.wav", quiet.getvalue(), "audio/wav")})
+        if r.status_code != 200:
+            raise SpeechError(f"{srv.name} couldn't listen with {srv.listen_model}: {_why(r)}")
     return seen

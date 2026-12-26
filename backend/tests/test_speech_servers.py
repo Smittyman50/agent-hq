@@ -46,6 +46,10 @@ class FakeTTS(FakeTEI):
         self.app.post("/v1/audio/voices")(self._add)
         self.app.delete("/v1/audio/voices/{name}")(self._delete)
         self.app.post("/v1/audio/speech")(self._speak)
+        self.app.post("/v1/audio/transcriptions")(self._transcribe)
+        self.ears: list[str] = []                 # models that turn speech into text
+        self.says_so, self.only_wav, self.mute = True, False, False
+        self.heard: list[dict] = []
 
     def restart(self) -> None:
         if not self.saves:
@@ -54,6 +58,8 @@ class FakeTTS(FakeTEI):
     async def _list(self, request: Request):
         if self.mode == "key" and request.headers.get("authorization") != "Bearer sesame":
             return JSONResponse({}, status_code=401)
+        if self.mute:  # it only listens
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
         return {"voices": [{"name": n, "kind": "registered", **self._speakers(n)} for n in self.voices], "saved": self.saves}
 
     def _speakers(self, name: str) -> dict:
@@ -62,7 +68,22 @@ class FakeTTS(FakeTEI):
                and v.get("seconds", 0) <= x.get("seconds", 30) + 0.5]
         return {"models": ids, "default_model": v.get("model") or ids[0]} if self.models else {}
 
+    async def _transcribe(self, request: Request):
+        form = await request.form()
+        data = await form["file"].read()
+        self.heard.append({**{k: v for k, v in form.items() if k != "file"}, "wav": data[:4] == b"RIFF"})
+        if self.mode == "broken":
+            return JSONResponse({"error": {"message": "out of order"}}, status_code=500)
+        if form["model"] not in self.ears:
+            return JSONResponse({"error": {"message": f"no model {form['model']}"}}, status_code=404)
+        if self.only_wav and data[:4] != b"RIFF":
+            return JSONResponse({"error": {"message": "failed to read audio"}}, status_code=400)
+        return {"text": " Heard elsewhere. "}
+
     async def _model_list(self):
+        if self.ears:
+            ears = [{"id": m, **({"can_transcribe": True} if self.says_so else {})} for m in self.ears]
+            return {"data": ears + ([] if self.mute else [{"id": "qwen3-tts"}])}
         if self.models:
             return {"data": [{"id": m, "default": i == 0, "loaded": x["loaded"], "can_clone": True,
                               **({"max_reference_seconds": x["seconds"], "needs_transcript": x["needs_text"]} if "seconds" in x else {})}
@@ -264,6 +285,83 @@ async def test_turned_off_or_removed_its_voices_fall_back(hq, docker, server, tt
     assert speech_servers.pick(f"{srv['id']}:duke") == "af_heart"
 
 
+# --------------------------------------------------------------------------- listening
+
+
+async def send(hq, data: bytes = b"AUDIO:Heard here.", mime: str = "audio/webm") -> dict:
+    r = await hq.http.post("/api/speech/transcribe", files={"file": ("s.webm", data, mime)})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_a_server_of_yours_listens(hq, docker, server, tts, recording):  # noqa: F811
+    from .test_speech import SILENCE
+
+    await ready(hq)
+    await hq.agent(name="Hi-Tech", model="fake:x")
+    tts.ears = ["whisper-large"]
+    srv = await add_server(hq, tts)
+    # It's one of its models, but not one that speaks, though it's the first in the list.
+    assert srv["listens_with"] == ["whisper-large"] and srv["model"] == "qwen3-tts"
+    assert srv["recording_for"][0]["models"] == ["qwen3-tts"]
+    assert await send(hq) == {"text": "Heard here."} and tts.heard == []  # the built-in one, until you choose
+    r = await hq.http.put("/api/speech/listen", json={"server": srv["id"], "model": "qwen3-tts"})
+    assert r.status_code == 422
+    r = await hq.http.put("/api/speech/listen", json={"server": srv["id"], "model": "whisper-large"})
+    assert r.json()["listening"] == {"server": srv["id"], "model": "whisper-large"} and r.json()["can_listen"]
+    assert await send(hq) == {"text": "Heard elsewhere."}
+    assert tts.heard[-1] == {"model": "whisper-large", "response_format": "json", "prompt": "Hi-Tech.", "wav": False}
+    asked = len(tts.heard)
+    assert await send(hq, SILENCE) == {"text": ""} and len(tts.heard) == asked  # nobody spoke: it isn't asked
+    r = await hq.http.post("/api/speech/recording", files={"file": ("r", recording, "audio/wav")})
+    assert r.json()["transcript"] == "Heard elsewhere."
+
+    tts.mode = "broken"
+    got = await send(hq)
+    assert got["text"] == "Heard here." and "out of order" in got["stand_in"]
+    asked = len(tts.heard)
+    assert (await send(hq))["text"] == "Heard here." and len(tts.heard) == asked  # left alone for a while
+    tts.mode = "ok"
+    speech_servers._away.clear()
+    assert await send(hq) == {"text": "Heard elsewhere."}
+
+    await hq.http.delete(f"/api/speech/servers/{srv['id']}")
+    assert (await hq.http.get("/api/speech")).json()["listening"] == {"server": "", "model": ""}
+    assert await send(hq) == {"text": "Heard here."}
+
+
+async def test_one_that_only_listens_and_reads_only_wav(hq, tts, recording):
+    tts.ears, tts.says_so, tts.only_wav, tts.mute = ["base.en"], False, True, True
+    r = await hq.http.post("/api/speech/servers", json={"name": "Ears", "url": tts.url})
+    assert r.status_code == 502 and "type in the model" in r.json()["detail"]
+    r = await hq.http.post("/api/speech/servers", json={"name": "Ears", "url": tts.url, "listen_model": "tiny"})
+    assert r.status_code == 502 and "no model tiny" in r.json()["detail"]  # tried before it's saved
+    srv = await add_server(hq, tts, name="Ears", listen_model="base.en")
+    assert srv["listens_with"] == ["base.en"] and srv["voices"] == [] and not srv["clones"]
+    view = (await hq.http.get("/api/speech")).json()
+    assert view["can_listen"] and not view["can_speak"]  # with no built-in server it listens without being chosen
+    assert view["listening"] == {"server": srv["id"], "model": "base.en"}
+
+    make = ("import av,io,sys\nsrc=av.open(io.BytesIO(sys.stdin.buffer.read())); b=io.BytesIO(); out=av.open(b,'w',format='webm'); "
+            "st=out.add_stream('libopus',rate=48000); rs=av.AudioResampler(format='s16',layout='stereo',rate=48000)\n"
+            "for f in src.decode(audio=0):\n  for g in rs.resample(f): g.pts=None; out.mux(st.encode(g))\n"
+            "out.mux(st.encode(None)); out.close(); sys.stdout.buffer.write(b.getvalue())")
+    webm = subprocess.run([sys.executable, "-c", make], input=recording, capture_output=True).stdout
+    tts.heard.clear()
+    assert await send(hq, webm) == {"text": "Heard elsewhere."}
+    assert [h["wav"] for h in tts.heard] == [False, True]
+    await send(hq, webm)
+    assert [h["wav"] for h in tts.heard] == [False, True, True]  # it knows by now
+    tts.mode = "broken"
+    r = await hq.http.post("/api/speech/transcribe", files={"file": ("s.webm", webm, "audio/webm")})
+    assert r.status_code == 502 and "out of order" in r.json()["detail"]  # nothing to stand in
+
+    body = {"name": "Ears", "url": tts.url}
+    tts.mode = "ok"
+    r = await hq.http.put(f"/api/speech/servers/{srv['id']}", json=body)
+    assert r.json()["servers"][0]["listen_model"] == "base.en"  # left out: as it was
+
+
 # --------------------------------------------------------------------------- several models
 
 
@@ -279,8 +377,8 @@ def many(tts):
 async def test_its_models_and_which_speak_each_voice(hq, many):
     srv = await add_server(hq, many)
     assert srv["model"] == "qwen" and srv["tells_models"] and srv["clones"]
-    assert srv["models"] == [{"id": "qwen", "default": True, "loaded": True, "clones": True, "seconds": 30.0, "text": True},
-                             {"id": "zonos", "default": False, "loaded": False, "clones": True, "seconds": 60.0, "text": False}]
+    assert srv["models"] == [{"id": "qwen", "default": True, "loaded": True, "clones": True, "seconds": 30.0, "text": True, "listens": None},
+                             {"id": "zonos", "default": False, "loaded": False, "clones": True, "seconds": 60.0, "text": False, "listens": None}]
     assert {v["name"]: (v["models"], v["default_model"]) for v in srv["voices"]} == {
         "anna": (["zonos"], "zonos"), "duke": (["qwen", "zonos"], "qwen")}
     assert many.said[-1]["voice"] == "duke"  # tried with a model that's loaded, though anna comes first
@@ -291,7 +389,7 @@ async def test_its_models_and_which_speak_each_voice(hq, many):
 
 async def test_a_server_with_one_model_says_no_more_than_before(hq, tts):
     srv = await add_server(hq, tts)
-    assert srv["models"] == [{"id": "qwen3-tts", "default": True, "loaded": None, "clones": None, "seconds": None, "text": None}]
+    assert srv["models"] == [{"id": "qwen3-tts", "default": True, "loaded": None, "clones": None, "seconds": None, "text": None, "listens": None}]
     assert not srv["tells_models"] and srv["recording_for"] == [{"model": "", "models": ["qwen3-tts"], "seconds": 30.0, "needs_text": True}]
     assert srv["voices"][0]["models"] == [] and srv["voices"][0]["default_model"] == ""
 

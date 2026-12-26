@@ -845,13 +845,15 @@ class SpeechServer(SQLModel, table=True):
     # What it said when last looked at.
     voices: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     model: str = ""                # its default one
-    # [{id, default, loaded, clones, seconds, text}]: seconds is the longest recording it can use, text
-    # whether it needs what's said in it. All but the first two are None on a server that doesn't say.
+    # [{id, default, loaded, clones, seconds, text, listens}]: seconds is the longest recording it can
+    # use for a voice, text whether it needs what's said in it, listens whether it turns speech into
+    # text. All but the first two are None on a server that doesn't say.
     models: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     # {voice: {models: [id], default: id}}, on a server that says which models speak a voice.
     voice_models: dict = Field(default_factory=dict, sa_column=Column(JSON))
     saves_voices: bool = False     # keeps the voices added to it across restarts
     clones: bool = False           # makes voices from recordings
+    listen_model: str = ""         # typed in: the model that listens, on a server that doesn't say
     error: str = ""
     checked_at: datetime | None = None
     created_at: datetime = Field(default_factory=_now)

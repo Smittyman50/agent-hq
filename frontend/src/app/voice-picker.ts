@@ -1,5 +1,6 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { SpeechInfo, speakingModels } from './api.service';
 import { Icon } from './icon';
 import { Voice } from './voice';
 
@@ -66,21 +67,16 @@ export class VoicePicker {
       const at = s.name + (s.error ? ', not answering' : ''), here = s.voices.filter(v => v.here);
       const group = (voices: typeof here) => voices.length ? [{ name: '', voices: voices.map(v => ({ id: v.id, name: v.name })) }] : [];
       if (s.tells_models || here.some(v => v.models.length)) {
-        for (const m of s.models) {
+        for (const m of speakingModels(s)) {
           out.push({ key: `${s.id}:${m.id}`, label: `${m.id} (${at})`, model: m.id, loads: m.loaded === false,
             groups: group(here.filter(v => v.models.includes(m.id))) });
         }
-      } else {  // it doesn't say which model speaks what: its default one speaks them all
+      } else if (here.length || speakingModels(s).length) {  // it doesn't say which model speaks what: its default one speaks them all
         out.push({ key: s.id, label: s.model ? `${s.model} (${at})` : at, model: '', loads: false, groups: group(here) });
       }
     }
-    const by = new Map<string, Group>(), rank = (l: string) => l === 'en-us' ? 0 : l.startsWith('en') ? 1 : 2;
-    for (const v of [...info?.voices ?? []].sort((a, b) => rank(a.language) - rank(b.language) || a.language.localeCompare(b.language))) {
-      const g = by.get(v.language) ?? { name: LANGUAGES[v.language] ?? (v.language || 'Other'), voices: [] };
-      g.voices.push({ id: v.id, name: v.name + (v.gender ? ` (${v.gender})` : '') });
-      by.set(v.language, g);
-    }
-    if (by.size) out.push({ key: 'builtin', label: 'Kokoro (built in)', model: '', loads: false, groups: [...by.values()] });
+    const groups = builtInVoices(info);
+    if (groups.length) out.push({ key: 'builtin', label: 'Kokoro (built in)', model: '', loads: false, groups });
     return out;
   });
   /** The model that speaks the voice now: the one chosen for it if it can, else the voice's own. */
@@ -97,6 +93,17 @@ export class VoicePicker {
     else if (!key) this.picked.emit({ voice: '', model: '' });
   }
   hear() { this.speech.sample(this.sampleId(), this.says(), this.voice(), this.source()?.model ?? ''); }
+}
+
+/** The built-in server's voices by language, English first. */
+export function builtInVoices(info: SpeechInfo | null): Group[] {
+  const by = new Map<string, Group>(), rank = (l: string) => l === 'en-us' ? 0 : l.startsWith('en') ? 1 : 2;
+  for (const v of [...info?.voices ?? []].sort((a, b) => rank(a.language) - rank(b.language) || a.language.localeCompare(b.language))) {
+    const g = by.get(v.language) ?? { name: LANGUAGES[v.language] ?? (v.language || 'Other'), voices: [] };
+    g.voices.push({ id: v.id, name: v.name + (v.gender ? ` (${v.gender})` : '') });
+    by.set(v.language, g);
+  }
+  return [...by.values()];
 }
 
 function has(s: Source, voice: string): boolean { return s.groups.some(g => g.voices.some(v => v.id === voice)); }

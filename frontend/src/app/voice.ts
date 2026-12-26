@@ -32,12 +32,12 @@ interface Reading { id: string; get: () => Promise<{ voice: string; model: strin
 export class Voice {
   private api = inject(Api);
   info = signal<SpeechInfo | null>(null);
-  /** The speech service is up: you can talk. */
-  usable = computed(() => ['ready', 'unhealthy'].includes(this.info()?.status ?? ''));
-  /** Something can speak: the speech service, or a speech server of yours. */
+  /** Something can listen: you can talk. */
+  usable = computed(() => !!this.info()?.can_listen);
+  /** Something can speak: the built-in speech server, or one of yours. */
   canSpeak = computed(() => !!this.info()?.can_speak);
   error = signal('');
-  /** Set while a stock voice stands in for a speech server's, with why. */
+  /** Set while the built-in server stands in for one of yours, with why. */
   standIn = signal('');
 
   /** Read new replies aloud, and send what you say without a look first. Kept per browser. */
@@ -80,8 +80,9 @@ export class Voice {
   record(done: (text: string) => void) {
     return this.capture(async (sound, name) => {
       try {
-        const { text } = await firstValueFrom(this.api.transcribe(sound, name));
+        const { text, stand_in } = await firstValueFrom(this.api.transcribe(sound, name));
         if (this.dropped) return;
+        this.standIn.set(stand_in ? `The built-in server listened: ${stand_in} (Settings → Voice)` : '');
         if (text) done(text); else this.error.set('Didn\'t hear anything');
       } catch (e) { this.error.set(await reason(e, 'Could not transcribe that')); }
     });

@@ -1,7 +1,7 @@
 import { DatePipe } from '@angular/common';
 import { Component, OnDestroy, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Api, RecordingCheck, RecordingFor, ServerVoice, SpeechInfo, SpeechServer } from './api.service';
+import { Api, RecordingCheck, RecordingFor, ServerVoice, SpeechServer, speakingModels } from './api.service';
 import { Icon } from './icon';
 import { Voice } from './voice';
 
@@ -10,32 +10,32 @@ interface NewVoice {
   sound: Blob | null; file: string; url: string; check: RecordingCheck | null;
 }
 
-/** Settings → Voice: your own speech servers, and voices made from recordings on them. */
+/** Settings → Voice: your own speech servers, after the built-in one, and voices made from recordings on them. */
 @Component({
   selector: 'hq-speech-servers',
   imports: [FormsModule, DatePipe, Icon],
   template: `
-    <h3>Speech servers</h3>
-    <p class="hint inline-hint">Voices from a speech server of your own, such as Qwen3-TTS, which can also make a voice
-      from a recording. Wherever you choose a voice, you pick
-      a speech model first and then see the voices it has.</p>
     @for (s of voice.info()?.servers ?? []; track s.id) {
       <section class="speech-server">
         <div class="speech-head">
           <strong>{{ s.name }}</strong>
           <span class="pill" [class.done]="s.enabled && !s.error" [class.failed]="s.enabled && s.error">
             {{ !s.enabled ? 'off' : s.error ? 'not answering' : 'ready' }}</span>
-          <span class="muted speech-url" [title]="s.url + (s.model ? ' · ' + s.model : '')">{{ s.url }}@if (s.model && s.models.length < 2) { · {{ s.model }} }</span>
+          <span class="muted speech-url" [title]="s.url">{{ s.url }}</span>
           <span class="speech-acts"><button type="button" class="ghost" (click)="run(api.checkSpeechServer(s.id))" [disabled]="busy()">Check now</button>
           <button type="button" class="ghost" (click)="edit(s)">Edit</button>
           <button type="button" class="danger" (click)="remove(s)" [disabled]="busy()">Remove</button></span>
         </div>
-        @if (s.error && s.enabled) { <p class="error">{{ s.error }}. Until it's back, a stock voice reads instead.</p> }
-        @if (s.models.length > 1) {
-          <p class="hint inline-hint speech-models">Models
-            @for (m of s.models; track m.id) {
+        @if (s.error && s.enabled) { <p class="error">{{ s.error }}. Until it's back, the built-in server stands in, if it's on.</p> }
+        @if (s.listens_with.length) {
+          <p class="hint inline-hint speech-models">Listens with
+            @for (m of s.listens_with; track m) { <span class="pill">{{ m }}</span> }</p>
+        }
+        @if (speaking(s).length) {
+          <p class="hint inline-hint speech-models">Speaks with
+            @for (m of speaking(s); track m.id) {
               <span class="pill" [class.done]="m.loaded" [title]="m.loaded ? 'Loaded: speaks right away' : m.loaded === false ? 'Loaded by the first request for it, which takes several seconds' : ''">
-                {{ m.id }}{{ m.default ? ' · default' : '' }}{{ m.loaded ? ' · loaded' : m.loaded === false ? ' · loads when needed' : '' }}</span>
+                {{ m.id }}{{ m.default && speaking(s).length > 1 ? ' · default' : '' }}{{ m.loaded ? ' · loaded' : m.loaded === false ? ' · loads when needed' : '' }}</span>
             }</p>
         }
         @for (v of s.voices; track v.id) {
@@ -45,7 +45,7 @@ interface NewVoice {
               <span class="muted">
                 @if (v.library; as l) { {{ l.person }} · agreed {{ l.confirmed_at | date:'MMM d, y' }} }
                 @else { added on the server }
-                @if (s.models.length > 1 && v.models.length === 1) { · {{ v.models[0] }} only }
+                @if (speaking(s).length > 1 && v.models.length === 1) { · {{ v.models[0] }} only }
                 @if (v.agents.length) { · used by {{ v.agents.join(', ') }} }
               </span></span>
             @for (m of v.models.length > 1 ? v.models : ['']; track m) {
@@ -55,7 +55,7 @@ interface NewVoice {
             }
             @if (v.library || (s.clones && s.enabled)) { <button type="button" class="danger" (click)="deleteVoice(s, v)" [disabled]="busy()">Delete</button> }
           </div>
-        } @empty { <p class="hint inline-hint">No voices on it yet.</p> }
+        } @empty { @if (speaking(s).length || s.clones) { <p class="hint inline-hint">No voices on it yet.</p> } }
         @if (s.clones && s.enabled && !s.error) {
           <p class="hint inline-hint">{{ s.saves_voices ? 'Recordings are kept on this server only.'
             : 'This server forgets its voices when it restarts, so Agent HQ keeps the recordings and adds them again.' }}</p>
@@ -127,6 +127,8 @@ interface NewVoice {
         </div>
         <label>API key <small>{{ f.has_key ? 'set; leave empty to keep it' : 'if it needs one' }}</small>
           <input name="srvkey" type="password" [(ngModel)]="f.key" autocomplete="new-password"></label>
+        <label>Listening model <small>only for a server that turns speech into text and doesn't say with which model</small>
+          <input name="srvlisten" [(ngModel)]="f.listen_model" maxlength="200" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="srvon" [(ngModel)]="f.enabled"> On</label>
         <div class="actions">
           <button type="submit" [disabled]="busy() || !f.name.trim() || !f.url.trim()">{{ busy() ? 'Trying it…' : 'Save' }}</button>
@@ -142,7 +144,7 @@ export class SpeechServers implements OnDestroy {
   busy = signal(false);
   problem = signal('');
   checking = signal(false);
-  form = signal<{ id: string | null; name: string; url: string; key: string; has_key: boolean; enabled: boolean } | null>(null);
+  form = signal<{ id: string | null; name: string; url: string; key: string; has_key: boolean; enabled: boolean; listen_model: string } | null>(null);
   draft = signal<NewVoice | null>(null);
   readonly script = 'Good morning. I had a look at everything before breakfast, and it all seems to be running well. '
     + 'There was one small thing in the kitchen, but I fixed it myself. Shall we go over the rest together this afternoon?';
@@ -159,6 +161,7 @@ export class SpeechServers implements OnDestroy {
 
   ngOnDestroy() { this.close(); }
 
+  speaking = speakingModels;
   /** The recording a choice of models takes. */
   takes(s: SpeechServer, model: string): RecordingFor { return s.recording_for.find(c => c.model === model) ?? s.recording_for[0]; }
   named(c: RecordingFor) {
@@ -175,11 +178,11 @@ export class SpeechServers implements OnDestroy {
   }
   edit(s: SpeechServer | null) {
     this.problem.set('');
-    this.form.set(s ? { id: s.id, name: s.name, url: s.url, key: '', has_key: s.has_key, enabled: s.enabled }
-      : { id: null, name: '', url: '', key: '', has_key: false, enabled: true });
+    this.form.set(s ? { id: s.id, name: s.name, url: s.url, key: '', has_key: s.has_key, enabled: s.enabled, listen_model: s.listen_model }
+      : { id: null, name: '', url: '', key: '', has_key: false, enabled: true, listen_model: '' });
   }
   save(f: NonNullable<ReturnType<typeof this.form>>) {
-    this.run(this.api.saveSpeechServer(f.id, { name: f.name, url: f.url, api_key: f.key || null, enabled: f.enabled }), () => this.form.set(null));
+    this.run(this.api.saveSpeechServer(f.id, { name: f.name, url: f.url, api_key: f.key || null, enabled: f.enabled, listen_model: f.listen_model }), () => this.form.set(null));
   }
   remove(s: SpeechServer) {
     const copies = s.voices.filter(v => v.library?.copy_here).length;

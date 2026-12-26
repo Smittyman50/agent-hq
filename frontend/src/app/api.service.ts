@@ -572,7 +572,7 @@ export interface Embedder {
   checked_at: string | null; ok_at: string | null; started_at: string | null;
   docker: boolean; in_use: boolean; url: string;
 }
-/** The speech service (Settings → Voice, app/speech.py). */
+/** The built-in speech server (Settings → Voice, app/speech.py), and yours. */
 export interface SpeechInfo {
   enabled: boolean; status: EmbedderStatus; message: string; error: string | null; docker: boolean;
   listen_model: string; listen_models: { id: string; label: string }[]; speak_model: string;
@@ -580,13 +580,17 @@ export interface SpeechInfo {
   cpus: number; memory_gb: number; image: string | null; speak_ms: number | null; listen_ms: number | null;
   failures: number; log_tail: string; checked_at: string | null; ok_at: string | null; started_at: string | null;
   can_speak: boolean; servers: SpeechServer[];
+  /** Who turns what you say into text: server '' is the built-in one. */
+  can_listen: boolean; listening: { server: string; model: string };
 }
 /** A speech server of your own (app/speech_servers.py). Its voices are chosen by `id`. */
 export interface SpeechServer {
   id: string; name: string; url: string; has_key: boolean; enabled: boolean; error: string; checked_at: string | null;
   model: string; saves_voices: boolean; clones: boolean; voices: ServerVoice[];
-  /** loaded and clones are null on a server that doesn't say; tells_models: it says what each model can do. */
-  models: { id: string; default: boolean; loaded: boolean | null; clones: boolean | null }[]; tells_models: boolean;
+  /** The models that turn speech into text; listen_model: typed in, for a server that doesn't say. */
+  listens_with: string[]; listen_model: string;
+  /** loaded, clones and listens are null on a server that doesn't say; tells_models: it says what each model can do. */
+  models: { id: string; default: boolean; loaded: boolean | null; clones: boolean | null; listens?: boolean | null }[]; tells_models: boolean;
   /** Which models a new voice can be for (model '': all of them), and the recording that takes. */
   recording_for: RecordingFor[];
 }
@@ -597,6 +601,8 @@ export interface ServerVoice {
   /** Set for a voice made in Agent HQ from a recording. */
   library: { id: string; person: string; seconds: number; confirmed_at: string; confirmed_by: string; copy_here: boolean } | null;
 }
+/** The models of a server that aren't there only to listen. */
+export const speakingModels = (s: SpeechServer) => s.models.filter(m => !m.listens || m.clones);
 export interface RecordingFor { model: string; models: string[]; seconds: number; needs_text: boolean; }
 /** problem: it's too long for the models chosen; fits: the choices it does fit. */
 export interface RecordingCheck { seconds: number; advice: string[]; transcript: string; problem: string; fits: string[]; }
@@ -1010,6 +1016,7 @@ export class Api {
   speech() { return this.http.get<SpeechInfo>('/api/speech'); }
   deploySpeech(body: { listen_model: string; cpus: number; memory_gb: number }) { return this.http.post<SpeechInfo>('/api/speech', body); }
   setDefaultVoice(voice: string, model: string) { return this.http.put<SpeechInfo>('/api/speech/voice', { voice, model }); }
+  setListening(server: string, model: string) { return this.http.put<SpeechInfo>('/api/speech/listen', { server, model }); }
   checkSpeech() { return this.http.post<SpeechInfo>('/api/speech/check', {}); }
   restartSpeech() { return this.http.post<SpeechInfo>('/api/speech/restart', {}); }
   removeSpeech(removeModels: boolean) {
@@ -1018,9 +1025,9 @@ export class Api {
   transcribe(sound: Blob, name: string) {
     const body = new FormData();
     body.append('file', sound, name);
-    return this.http.post<{ text: string }>('/api/speech/transcribe', body);
+    return this.http.post<{ text: string; stand_in?: string }>('/api/speech/transcribe', body);
   }
-  saveSpeechServer(id: string | null, body: { name: string; url: string; api_key: string | null; enabled: boolean }) {
+  saveSpeechServer(id: string | null, body: { name: string; url: string; api_key: string | null; enabled: boolean; listen_model: string }) {
     return id ? this.http.put<SpeechInfo>(`/api/speech/servers/${id}`, body) : this.http.post<SpeechInfo>('/api/speech/servers', body);
   }
   checkSpeechServer(id: string) { return this.http.post<SpeechInfo>(`/api/speech/servers/${id}/check`, {}); }

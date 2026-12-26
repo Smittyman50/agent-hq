@@ -32,7 +32,7 @@ server that hosts Agent HQ and redeploys it with `deploy/autodeploy/deploy.sh`:
 6. **Embedder.** If the [local embedder](memory-and-knowledge.md#local-embeddings) is
    deployed, checks that it still embeds properly (`AHQ_DEPLOY_EMBEDDER_WAIT`, 300 seconds by
    default) and fails the deploy, with its log, if it doesn't.
-7. **Voice.** If [voice](voice.md) is on, checks that the speech service can speak and listen.
+7. **Voice.** If [voice](voice.md) is on, checks that the built-in speech server can speak and listen.
    A failure is only a warning, since typing still works.
 
 Automatic deploys follow `main`, the development version, not releases. Pushing a release tag

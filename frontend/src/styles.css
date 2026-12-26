@@ -900,6 +900,10 @@ a.file { text-decoration: none; }
 .speech-acts { display: inline-flex; gap: 8px; }
 .speech-name { flex: 1; min-width: 180px; }
 .speech-voice button { gap: 6px; }
+details.speech-stock { margin: 6px 0; }
+.speech-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.speech-chips button { gap: 5px; padding: 3px 9px; font-size: 13px; }
+select.listen-with { width: auto; max-width: 100%; }
 .speech-models { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .speech-new { border-top: 1px solid var(--line); margin-top: 10px; }
 .speech-new blockquote { margin: 6px 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--panel2); border-radius: 0 6px 6px 0; }

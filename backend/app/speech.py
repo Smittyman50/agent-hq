@@ -79,6 +79,8 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "listen_model": "Systran/faster-whisper-base.en",
     "voice": DEFAULT_VOICE,   # for agents without one of their own
+    "listen_on": "",          # the speech server that listens ("" = this one), and with which model
+    "listen_with": "",
     "voice_model": "",        # which of a speech server's models speaks it ("" = the voice's own)
     "cpus": 4,
     "memory_gb": 3,
@@ -478,7 +480,7 @@ async def _ensure(d: resources.Docker, full: bool) -> dict[str, Any]:
         return get_state()
     if not d.enabled:
         return set_state(status="error", message="", error="Agent HQ has no Docker access, so it can't run the "
-                         "speech service (start docker-proxy and set AHQ_DOCKER_URL)")
+                         "built-in speech server (start docker-proxy and set AHQ_DOCKER_URL)")
     try:
         if not await d.image_exists(image()):
             set_state(status="pulling", message=f"Downloading {image()}…", error=None, image=image())
@@ -490,7 +492,7 @@ async def _ensure(d: resources.Docker, full: bool) -> dict[str, Any]:
             return await _create(d, cfg, replace=False)
         labels = (info.get("Config") or {}).get("Labels") or info.get("Labels") or {}
         if labels.get("agent-hq.spec") != spec_hash(cfg):
-            log.info("recreating the speech service: its image or settings changed")
+            log.info("recreating the built-in speech server: its image or settings changed")
             return await _create(d, cfg, replace=True)
         if (info.get("State") or {}).get("Status") not in ("running", "restarting"):
             await d.start(CONTAINER)

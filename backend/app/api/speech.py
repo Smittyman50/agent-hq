@@ -30,11 +30,17 @@ class VoiceIn(BaseModel):
     model: str = Field(default="", max_length=200)   # of a speech server's; "": the voice's own
 
 
+class ListenIn(BaseModel):
+    server: str = Field(default="", max_length=60)   # "": the built-in one, with its own model
+    model: str = Field(default="", max_length=200)
+
+
 class ServerIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     url: str = Field(min_length=1, max_length=300)
     api_key: str | None = Field(default=None, max_length=500)   # None: as it was; "": none
     enabled: bool = True
+    listen_model: str | None = Field(default=None, max_length=200)   # None: as it was; "": none, or it says itself
 
 
 class SayIn(BaseModel):
@@ -48,7 +54,7 @@ def _ready() -> None:
     if not cfg["enabled"]:
         raise HTTPException(409, "voice isn't set up yet: turn it on under Settings → Voice")
     if sp.get_state()["status"] not in ("ready", "unhealthy"):
-        raise HTTPException(409, "the speech service isn't ready yet (Settings → Voice shows what it's doing)")
+        raise HTTPException(409, "the built-in speech server isn't ready yet (Settings → Voice shows what it's doing)")
 
 
 @router.get("")
@@ -57,14 +63,16 @@ def get_speech() -> dict[str, Any]:
 
 
 def _view() -> dict[str, Any]:
-    return {**sp.view(rs.docker().enabled), "can_speak": servers.can_speak(), "servers": servers.view()}
+    srv, model = servers.listening()
+    return {**sp.view(rs.docker().enabled), "can_speak": servers.can_speak(), "servers": servers.view(),
+            "can_listen": servers.can_listen(), "listening": {"server": srv.id if srv else "", "model": model}}
 
 
 @router.post("", status_code=202)
 async def deploy(body: DeployIn) -> dict[str, Any]:
     """Deploy it, or apply new settings (downloaded models are kept)."""
     if not rs.docker().enabled:
-        raise HTTPException(409, "Agent HQ has no Docker access, so it can't run the speech service: start the "
+        raise HTTPException(409, "Agent HQ has no Docker access, so it can't run the built-in speech server: start the "
                                  "docker-proxy service and set AHQ_DOCKER_URL (docs/desktops-and-workbenches.md)")
     problem = sp.check_config(body.listen_model, body.cpus, body.memory_gb)
     if problem:
@@ -85,11 +93,20 @@ def default_voice(body: VoiceIn) -> dict[str, Any]:
     return _view()
 
 
+@router.put("/listen")
+def listen_with(body: ListenIn) -> dict[str, Any]:
+    """Who turns what you say into text."""
+    if body.server and body.model not in servers.listeners(_server(body.server)):
+        raise HTTPException(422, "that server has no such model to listen with")
+    sp.save_config(listen_on=body.server, listen_with=body.model if body.server else "")
+    return _view()
+
+
 @router.post("/check")
 async def check_now() -> dict[str, Any]:
     """Speak and transcribe a sentence now (and fix what can be fixed)."""
     if not sp.get_config()["enabled"]:
-        raise HTTPException(409, "the speech service isn't deployed")
+        raise HTTPException(409, "the built-in speech server isn't deployed")
     await sp.ensure(full=True)
     return _view()
 
@@ -97,7 +114,7 @@ async def check_now() -> dict[str, Any]:
 @router.post("/restart")
 async def restart() -> dict[str, Any]:
     if not sp.get_config()["enabled"]:
-        raise HTTPException(409, "the speech service isn't deployed")
+        raise HTTPException(409, "the built-in speech server isn't deployed")
     try:
         await sp.restart()
     except rs.DockerError as e:
@@ -117,19 +134,21 @@ async def remove(remove_models: bool = False) -> dict[str, Any]:
 
 @router.post("/transcribe")
 async def transcribe(file: UploadFile = File(...)) -> dict[str, str]:
-    """A recording as text. The recording isn't kept."""
-    _ready()
+    """A recording as text. The recording isn't kept. `stand_in`: why the built-in server listened in
+    place of the one you chose."""
+    if not servers.can_listen():
+        _ready()
     data = await file.read(sp.MAX_AUDIO + 1)
     if len(data) > sp.MAX_AUDIO:
         raise HTTPException(413, f"the recording is larger than {sp.MAX_AUDIO // 1024 // 1024} MB")
     if not data:
         raise HTTPException(422, "the recording is empty")
     try:
-        text = await sp.transcribe(data, file.filename or "speech.webm",
+        text, why = await servers.hear(data, file.filename or "speech.webm",
                                    file.content_type or "application/octet-stream", sp.names_hint())
     except sp.SpeechError as e:
         raise HTTPException(502, str(e)) from None
-    return {"text": text}
+    return {"text": text, **({"stand_in": why} if why else {})}
 
 
 @router.post("/say")
@@ -181,6 +200,8 @@ async def _save_server(srv: SpeechServer, body: ServerIn) -> dict[str, Any]:
     srv.name, srv.enabled = " ".join(body.name.split()), body.enabled
     if body.api_key is not None:
         srv.api_key = body.api_key.strip() or None
+    if body.listen_model is not None:
+        srv.listen_model = body.listen_model.strip()
     with session() as s:
         other = s.exec(select(SpeechServer).where(SpeechServer.name == srv.name)).first()
         if other and other.id != srv.id:
@@ -225,6 +246,8 @@ def remove_server(server_id: str) -> dict[str, Any]:
         s.flush()
         s.delete(s.get(SpeechServer, server_id))
         s.commit()
+    if sp.get_config()["listen_on"] == server_id:
+        sp.save_config(listen_on="", listen_with="")
     return _view()
 
 

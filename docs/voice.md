@@ -1,12 +1,12 @@
 # Voice
 
-Talk to agents with the microphone, and have their replies read aloud. It runs on your server's CPU, with voices from [a speech server of your own](#speech-servers) if you have one. Nothing goes to a cloud service, and what you say isn't kept.
+Talk to agents with the microphone, and have their replies read aloud. The built-in speech server does both on your server's CPU, and [speech servers of your own](#speech-servers) can add voices and models. Nothing goes to a cloud service, and what you say isn't kept.
 
 ## Turn it on
 
-On **Settings → Voice**, choose a listening model and press **Turn on voice**. Agent HQ then:
+**Settings → Voice** lists your speech servers, the built-in one first. Choose its listening model and press **Turn on voice**. Agent HQ then:
 
-1. pulls the speech server's image ([Speaches](https://github.com/speaches-ai/speaches), MIT; x86 and ARM, about 1 GB to download)
+1. pulls its image ([Speaches](https://github.com/speaches-ai/speaches), MIT; x86 and ARM, about 1 GB to download)
 2. creates the container `ahq-speech` on the network hq shares, as `speech`
 3. downloads two models into the volume `ahq-speech-models`: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) to listen and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) to speak
 4. checks that it works, by speaking a sentence, transcribing it and comparing the words
@@ -27,7 +27,7 @@ The microphone is next to the paperclip in the message box.
 
 Approvals are never given by voice: a request to run a tool waits for your click, as before.
 
-## Listen
+## Hear replies
 
 - The **speaker** under a reply reads it from the start. Click again to stop.
 - The speaker at the top of a chat (**Read aloud**, per browser) reads new replies as they arrive in the chat you have open, one after another. With **Only the start of long ones** (Settings → Voice, per browser), a long reply is cut at about 600 characters, followed by "The rest is in the chat"; its own speaker button still reads all of it.
@@ -38,18 +38,29 @@ Approvals are never given by voice: a request to run a tool waits for your click
 
 ## Voices
 
-The **default voice** is on Settings → Voice. Give an agent its own under **Settings → Agents → Voice**. First pick the **speech model**, then one of the voices it has; **Hear it** plays a sample. **Kokoro (built in)** is the speech service's own model, and the others are your speech servers'. In a huddle, each agent is read in its own voice. A voice the server no longer has falls back to the default. A voice can also come from [a speech server of your own](#speech-servers). Kokoro has voices for American and British English and several other languages; each reads its own language best.
+**Speak with** on Settings → Voice is the default voice. Give an agent its own under **Settings → Agents → Voice**. First pick the **speech model**, then one of the voices it has; **Hear it** plays a sample. **Kokoro (built in)** is the built-in server's model, and the others are your speech servers'. In a huddle, each agent is read in its own voice. A voice the server no longer has falls back to the default. A voice can also come from [a speech server of your own](#speech-servers). Kokoro has voices for American and British English and several other languages; each reads its own language best.
 
 ## Speech servers
 
-A speech server of your own adds its voices to the stock ones, and can make a voice from a recording. Agent HQ is tested with [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp)'s `tts-server`, which runs Qwen3-TTS (Apache 2.0) on a GPU or a fast CPU. For voices from recordings it needs a **Base** model. Other servers with the same endpoints can work for their built-in voices (`GET /v1/audio/voices`, and `POST /v1/audio/speech` with `response_format: pcm` at 24 kHz).
+The built-in server is a container that Agent HQ deploys and looks after. It listens with Whisper and speaks with Kokoro; its card on Settings → Voice has its voices to hear, and **Settings** for the listening model, CPUs and memory.
+
+A speech server of your own runs wherever you like, and Agent HQ only knows its address. It adds its voices to the stock ones, and can make a voice from a recording. Agent HQ is tested with [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp)'s `tts-server`, which runs Qwen3-TTS (Apache 2.0) on a GPU or a fast CPU. For voices from recordings it needs a **Base** model. Other servers with the same endpoints can work for their built-in voices (`GET /v1/audio/voices`, and `POST /v1/audio/speech` with `response_format: pcm` at 24 kHz).
 
 **Settings → Voice → Add speech server** takes a name and an address, like `http://speech.example.com:8880`, and a key if it needs one. It's tried before it's saved. Its models then appear wherever a voice is chosen, each with the voices it speaks and the server's name after it.
 
 - **Sound starts early:** it's passed on to the browser while the server makes it.
-- **When it's away,** a stock voice reads instead, and the chat says so. That needs the speech service above to be on. hq looks at each server every minute, and goes back to it once it answers.
+- **When it's away,** a stock voice reads instead, and the chat says so. That needs the built-in server to be on. hq looks at each server every minute, and goes back to it once it answers.
 - **When only one of its models has trouble,** the others keep speaking. The chat says what the server's reason was.
 - **It isn't a model provider.** A speech model can't think for an agent, so it isn't listed with the others.
+
+### Listening on another server
+
+**Listen with** on Settings → Voice chooses what turns your speech into text, in chats and for the transcript of a recording. It's the built-in server unless you choose another. One of yours shows up there when it has a model that listens:
+
+- the server says so in `GET /v1/models`, with `"can_transcribe": true` on that model (or Speaches' `"task": "automatic-speech-recognition"`), or
+- you type the model's name in under **Edit → Listening model**. It's tried before it's saved. A server like that needs no voices.
+
+It's asked through OpenAI's `POST /v1/audio/transcriptions`, with your agents' names as `prompt`. What the browser records is WebM or MP4; a server that turns that down gets WAV from then on. When the server is away or fails, the built-in one listens instead and the page says why. While the built-in server is on, it also checks first whether anyone spoke.
 
 ### Several speech models
 
@@ -96,13 +107,13 @@ More CPUs help. In a virtual machine, so does a CPU type that passes AVX2 throug
 
 ## Looked after
 
-hq looks at the service every minute (`AHQ_SPEECH_CHECK_INTERVAL`), and every few seconds while it starts. A missing container is made again, a stopped one is started, one on old settings is recreated, and one that fails three looks in a row is restarted. These looks don't speak, so they cost next to nothing. The full check runs after each start and on **Check now**. The [deploy script](auto-deploy.md) runs it too, and only warns if it fails, since typing still works.
+hq looks at the built-in server every minute (`AHQ_SPEECH_CHECK_INTERVAL`), and every few seconds while it starts. A missing container is made again, a stopped one is started, one on old settings is recreated, and one that fails three looks in a row is restarted. These looks don't speak, so they cost next to nothing. The full check runs after each start and on **Check now**. The [deploy script](auto-deploy.md) runs it too, and only warns if it fails, since typing still works.
 
 **Remove** deletes the container and asks whether to delete the models too.
 
 | Setting in `.env` | |
 |---|---|
-| `AHQ_SPEECH_IMAGE` | another image of the speech server (empty: the one tested with this version) |
+| `AHQ_SPEECH_IMAGE` | another image of the built-in speech server (empty: the one tested with this version) |
 | `AHQ_SPEECH_CHECK_INTERVAL` | seconds between looks (60) |
 | `AHQ_SPEECH_PROXY` | an HTTP proxy to download the models through |
 
@@ -112,6 +123,6 @@ All of these need a sign-in or an API token, like the rest of the API.
 
 | | |
 |---|---|
-| `POST /api/speech/transcribe` | a recording (form field `file`, up to 25 MB) → `{"text"}` |
+| `POST /api/speech/transcribe` | a recording (form field `file`, up to 25 MB) → `{"text"}`, and `stand_in` with the reason when the built-in server listened in place of the one you chose |
 | `POST /api/speech/say` | `{"text", "voice", "model"}` → sound as it's made: raw PCM, 24 kHz, 16-bit, mono. `X-Voice` says which voice speaks, and `X-Stand-In` why a stock one does (percent-encoded) |
 | `GET /api/speech/messages/{id}` | a reply as the parts to speak, and its agent's voice and speech model (`?brief=true` cuts a long one) |
