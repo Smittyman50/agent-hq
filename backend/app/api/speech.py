@@ -281,6 +281,19 @@ async def add_voice(request: Request, server_id: str, file: UploadFile = File(..
     return _view()
 
 
+@router.delete("/servers/{server_id}/voices/{name}")
+async def delete_server_voice(server_id: str, name: str) -> dict[str, Any]:
+    """Delete one of a server's voices there, also one that wasn't made in Agent HQ. The name is the
+    server's own. Its agents go back to the default voice."""
+    try:
+        await servers.delete_server_voice(server_id, name)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except sp.SpeechError as e:
+        raise HTTPException(502, str(e)) from None
+    return _view()
+
+
 @router.delete("/voices/{voice_id}")
 async def delete_voice(voice_id: str) -> dict[str, Any]:
     """Delete a voice you added, its recording included. Its agents go back to the default voice."""

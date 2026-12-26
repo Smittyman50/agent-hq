@@ -516,6 +516,26 @@ async def test_deleting_a_voice_deletes_it_on_the_server_first(hq, tts, recordin
     assert (await hq.http.delete(f"/api/speech/voices/{v['library']['id']}")).status_code == 404
 
 
+async def test_a_voice_that_wasnt_made_here_can_be_deleted(hq, tts, recording):
+    srv = await add_server(hq, tts)
+    tts.voices["old one"] = {}
+    await speech_servers.refresh(srv["id"])
+    a = await hq.agent(name="Ann", model="fake:x", voice=f"{srv['id']}:old one")
+    url = f"/api/speech/servers/{srv['id']}/voices/"
+    tts.mode = "broken"
+    r = await hq.http.delete(url + "old%20one")
+    assert r.status_code == 502 and "disk error" in r.json()["detail"] and "old one" in tts.voices
+    tts.mode = "ok"
+    r = await hq.http.delete(url + "old%20one")
+    assert r.status_code == 200 and [v["name"] for v in r.json()["servers"][0]["voices"]] == ["duke"] == list(tts.voices)
+    assert speech_servers._usable(a["voice"]) is None  # its agent has the default voice now
+    assert (await hq.http.delete(url + "old%20one")).status_code == 404
+    assert (await hq.http.delete("/api/speech/servers/nope/voices/duke")).status_code == 404
+    await add_voice(hq, srv["id"], recording)  # one that was: Agent HQ's record of it goes too
+    assert (await hq.http.delete(url + "mary%20ann")).status_code == 200
+    assert kept() == [] and list(tts.voices) == ["duke"]
+
+
 async def test_removing_a_server_drops_its_recordings(hq, tts, recording):
     srv = await add_server(hq, tts)
     await add_voice(hq, srv["id"], recording)

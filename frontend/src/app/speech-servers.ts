@@ -53,7 +53,7 @@ interface NewVoice {
                 <hq-icon [name]="voice.reading() === v.id + '/' + m ? 'square' : 'speaker'" [size]="14" />
                 {{ voice.reading() === v.id + '/' + m ? 'Stop' : m ? 'Hear ' + m : 'Hear it' }}</button>
             }
-            @if (v.library) { <button type="button" class="danger" (click)="deleteVoice(v)" [disabled]="busy()">Delete</button> }
+            @if (v.library || (s.clones && s.enabled)) { <button type="button" class="danger" (click)="deleteVoice(s, v)" [disabled]="busy()">Delete</button> }
           </div>
         } @empty { <p class="hint inline-hint">No voices on it yet.</p> }
         @if (s.clones && s.enabled && !s.error) {
@@ -187,9 +187,11 @@ export class SpeechServers implements OnDestroy {
       + (copies ? ` The recordings Agent HQ keeps for it (${copies}) are deleted.` : ''))) this.run(this.api.removeSpeechServer(s.id));
   }
   hear(v: ServerVoice, model: string) { this.voice.sample(v.id + '/' + model, 'Hello. This is how I sound when I read a reply to you.', v.id, model); }
-  deleteVoice(v: ServerVoice) {
+  deleteVoice(s: SpeechServer, v: ServerVoice) {
     const used = v.agents.length ? ` ${v.agents.join(', ')} will use the default voice.` : '';
-    if (confirm(`Delete the voice ${v.name} and its recording? This can't be undone.${used}`)) this.run(this.api.deleteVoice(v.library!.id));
+    const elsewhere = v.library ? '' : ` It wasn't made in this Agent HQ, so something else may use it too.`;
+    if (!confirm(`Delete the voice ${v.name} and its recording from ${s.name}? This can't be undone.${used}${elsewhere}`)) return;
+    this.run(v.library ? this.api.deleteVoice(v.library.id) : this.api.deleteServerVoice(s.id, v.id.slice(s.id.length + 1)));
   }
 
   open(s: SpeechServer) {

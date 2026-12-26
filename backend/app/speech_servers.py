@@ -525,11 +525,33 @@ async def delete_voice(voice_id: str) -> None:
             await _refresh(srv.id)
 
 
+async def delete_server_voice(server_id: str, name: str) -> None:
+    """Delete a voice of a server's by its name: also one that wasn't made in Agent HQ."""
+    with db.session() as s:
+        srv = s.get(SpeechServer, server_id)
+        v = s.exec(select(SpeechVoice).where(SpeechVoice.server_id == server_id, SpeechVoice.name == name)).first()
+    if srv is None:
+        raise LookupError("no such speech server")
+    if v is not None:
+        return await delete_voice(v.id)
+    if name not in (srv.voices or []):
+        raise LookupError(f"{srv.name} has no voice called {name}")
+    async with _locks[server_id]:
+        await _delete_there(srv, name)
+        await _refresh(server_id)
+
+
+async def _delete_there(srv: SpeechServer, name: str) -> None:
+    r = await _call(srv, "DELETE", f"/v1/audio/voices/{quote(name, safe='')}")
+    if r.status_code in (401, 403):
+        raise SpeechError(f"{srv.name} doesn't let this API key delete voices")
+    if r.status_code >= 400 and r.status_code != 404:
+        raise SpeechError(f"{srv.name} couldn't delete it: {_why(r)}")
+
+
 async def _drop(srv: SpeechServer | None, v: SpeechVoice) -> None:
     if srv is not None:
-        r = await _call(srv, "DELETE", f"/v1/audio/voices/{quote(v.name, safe='')}")
-        if r.status_code >= 400 and r.status_code != 404:
-            raise SpeechError(f"{srv.name} couldn't delete it: {_why(r)}")
+        await _delete_there(srv, v.name)
     with db.session() as s:
         row = s.get(SpeechVoice, v.id)
         if row is not None:

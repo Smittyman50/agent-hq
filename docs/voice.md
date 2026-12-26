@@ -79,7 +79,7 @@ It gets `model` in a request to speak only when one was chosen. A `400` or `404`
 
 **Where recordings are kept.** On the speech server alone, if it saves its voices (its list of voices says `"saved": true`). Then back up its folder of voices. If it only has them in memory, Agent HQ keeps the recordings in its database and adds the voices again after the server restarts. Once such a server starts saving them, Agent HQ hands its copies over and deletes them. The API never gives out a recording.
 
-**Deleting a voice** deletes it and its recording on the server first. If that fails, it says so and the voice stays listed. Agents that used it go back to the default voice. **Removing a server** leaves its voices on it.
+**Deleting a voice** deletes it and its recording on the server first. If that fails, it says so and the voice stays listed. Agents that used it go back to the default voice. That goes for every voice on a server that can make them, also one that was added there without Agent HQ. **Removing a server** leaves its voices on it.
 
 ## How fast it is
 

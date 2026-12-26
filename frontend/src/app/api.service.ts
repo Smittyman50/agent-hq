@@ -1031,6 +1031,10 @@ export class Api {
     return this.http.post<SpeechInfo>(`/api/speech/servers/${serverId}/voices`, body);
   }
   deleteVoice(id: string) { return this.http.delete<SpeechInfo>(`/api/speech/voices/${id}`); }
+  /** One that wasn't made in Agent HQ, by the server's name for it. */
+  deleteServerVoice(serverId: string, name: string) {
+    return this.http.delete<SpeechInfo>(`/api/speech/servers/${serverId}/voices/${encodeURIComponent(name)}`);
+  }
   spokenMessage(id: string, brief: boolean) {
     return this.http.get<{ voice: string; model: string; parts: string[] }>(`/api/speech/messages/${id}`, { params: { brief } });
   }
