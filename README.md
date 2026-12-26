@@ -80,7 +80,7 @@ flowchart LR
 - **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption. Every point you asked for has a step, and the reply says which weren't met or checked. Message an agent while it works and it adjusts at its next action, or right away with Send now. You can steer the agents it delegated to as well.
 - **Checked replies:** before a reply goes out, its claims are compared with the agent's notes and what it read, and what doesn't match goes back once with the quote.
 - **Standing goals:** a Kanban board per agent (Backlog, Ready, In progress, Done) with WIP limits. You approve proposed goals and confirm done claims. With a team, an agent works a goal's actions in parallel with other agents or sub-agents.
-- **Scheduled tasks:** plain-language or cron schedules, each run in its own conversation.
+- **Scheduled tasks:** plain-language or cron schedules. Each run gets a chat of its own, with older ones tidied away, or they all share one.
 - **Sub-agents:** off, ask or allowed per agent, with limits and a usage ledger. Agents that may not spawn can request it, and duplicates of an existing agent are refused.
 
 **Models** ([Models](docs/models.md))

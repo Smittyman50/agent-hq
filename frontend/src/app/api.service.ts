@@ -493,6 +493,10 @@ export interface ScheduleIn {
   name: string; agent_id: string; task: string; frequency: Frequency;
   interval_hours: number; minute: number; hour: number; weekdays: number[]; day_of_month: number;
   cron: string; timezone: string; enabled: boolean; skip_if_running: boolean;
+  /** Where runs go: a chat for each one, or one chat for all of them. */
+  conversation: 'new' | 'same';
+  /** With a chat for each run: how many stay in the sidebar (0 = all), and whether a run gets the last one's reply. */
+  keep_chats: number; include_last: boolean;
 }
 
 /** Plain language turned into schedule fields, with what it means and when it would run. */
@@ -502,7 +506,9 @@ export interface ScheduleParse {
 }
 
 export interface ScheduleRun {
-  at: string; trigger: 'schedule' | 'manual'; status: string; job_id?: string; thread_id?: string;
+  at: string; trigger: 'schedule' | 'manual'; status: string; job_id?: string;
+  /** Its chat (null: none, or it's gone from the sidebar). */
+  thread_id?: string | null;
   skipped?: boolean; reason?: string; late?: boolean;
 }
 

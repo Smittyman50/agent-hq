@@ -16,10 +16,10 @@ function browserZone() {
 function blank(agentId = ''): ScheduleIn & { id?: string } {
   return { name: '', agent_id: agentId, task: '', frequency: 'daily', interval_hours: 1, minute: 0, hour: 8,
            weekdays: [1], day_of_month: 1, cron: '0 8 * * *', timezone: browserZone(), enabled: true,
-           skip_if_running: true };
+           skip_if_running: true, conversation: 'new', keep_chats: 14, include_last: false };
 }
 
-/** Agent tasks that run on a schedule: each run is a turn in the schedule's own conversation. */
+/** Agent tasks that run on a schedule: each run is a turn in a chat of its own, or in one the schedule keeps. */
 @Component({
   selector: 'hq-schedules',
   imports: [FormsModule, DatePipe, Avatar, Icon],
@@ -32,6 +32,11 @@ function blank(agentId = ''): ScheduleIn & { id?: string } {
     .nl-error { margin: 0 0 12px; }
     .next-runs { margin: 4px 0 0; padding-left: 20px; display: flex; flex-wrap: wrap; gap: 2px 22px; }
     .next-runs li { white-space: nowrap; }
+    .seg + .inline-hint, .chats-row + .inline-hint { margin: 0 0 8px; }
+    .chats-row + .inline-hint { margin-top: 8px; }
+    .chats-row { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: flex-end; }
+    .chats-row label:not(.check) { margin: 0; width: 170px; }
+    .run .open-chat { margin-left: auto; font-size: 12px; }
   `],
   template: `
   <div class="page-wrap">
@@ -138,6 +143,28 @@ function blank(agentId = ''): ScheduleIn & { id?: string } {
             } @else if (previewError()) { <p class="error">{{ previewError() }}</p> }
           </fieldset>
 
+          <fieldset>
+            <legend>Conversation</legend>
+            <div class="seg">
+              <button type="button" [class.on]="d.conversation === 'new'" (click)="setConversation('new')">New chat for each run</button>
+              <button type="button" [class.on]="d.conversation === 'same'" (click)="setConversation('same')">Same chat every time</button>
+            </div>
+            @if (d.conversation === 'new') {
+              <p class="hint inline-hint">The agent starts each run without the earlier ones in its context. Best for reports and checks.</p>
+              <div class="chats-row">
+                <label>Chats to keep <small>0 = all</small>
+                  <input name="keep" type="number" min="0" max="1000" [(ngModel)]="d.keep_chats"></label>
+                <label class="check"><input type="checkbox" name="last" [(ngModel)]="d.include_last">
+                  Include the last run's reply</label>
+              </div>
+              <p class="hint inline-hint">Older run chats leave the sidebar after the next run. Ones you wrote in stay.
+                With the last reply included, the agent can say what's new since then.</p>
+            } @else {
+              <p class="hint inline-hint">Every run adds to one chat, and the agent sees the earlier ones until they're summarised.
+                For tasks that build on each other. The chat keeps growing.</p>
+            }
+          </fieldset>
+
           <div class="checks">
             <label class="check"><input type="checkbox" name="en" [(ngModel)]="d.enabled"> Enabled</label>
             <label class="check"><input type="checkbox" name="skip" [(ngModel)]="d.skip_if_running">
@@ -149,7 +176,7 @@ function blank(agentId = ''): ScheduleIn & { id?: string } {
             <button type="submit">Save</button>
             @if (d.id) {
               <button type="button" class="ghost" (click)="runNow()">Run now</button>
-              @if (current()?.thread_id) { <button type="button" class="ghost" (click)="openChat()">Open conversation</button> }
+              @if (current()?.thread_id) { <button type="button" class="ghost" (click)="openChat()">{{ current()?.conversation === 'new' ? 'Open latest chat' : 'Open conversation' }}</button> }
               <span class="spacer"></span>
               <button type="button" class="danger" (click)="remove()">Delete</button>
             }
@@ -163,8 +190,13 @@ function blank(agentId = ''): ScheduleIn & { id?: string } {
                 <span>{{ r.at | date:'EEE MMM d, h:mm a' }}</span>
                 <span class="muted">{{ r.trigger === 'manual' ? 'run now' : 'scheduled' }}{{ r.late ? ' · ran late (Agent HQ was offline)' : '' }}</span>
                 @if (r.reason) { <span class="muted">· {{ r.reason }}</span> }
+                @if (r.thread_id && c.conversation === 'new') {
+                  <button type="button" class="link open-chat" (click)="openChat(r.thread_id)">Open chat</button>
+                }
               </div>
-            } @empty { <p class="hint">Hasn't run yet. Results appear in its own conversation, “Scheduled: {{ c.name }}”.</p> }
+            } @empty { <p class="hint">Hasn't run yet. {{ c.conversation === 'new'
+                ? 'Each run gets a chat of its own in the sidebar, under its agent.'
+                : 'Results appear in its own conversation, “Scheduled: ' + c.name + '”.' }}</p> }
           }
         </form>
       } @else {
@@ -291,14 +323,16 @@ export class SchedulesPage implements OnInit, OnDestroy {
     });
   }
 
-  openChat() {
-    const t = this.current()?.thread_id;
+  setConversation(c: ScheduleIn['conversation']) { this.draft.update(d => d && { ...d, conversation: c }); }
+
+  openChat(id?: string) {
+    const t = id ?? this.current()?.thread_id;
     if (t) this.router.navigate(['/chat', t]);
   }
 
   remove() {
     const d = this.draft();
-    if (!d?.id || !confirm(`Delete the schedule "${d.name}"? Its conversation and past results stay.`)) return;
+    if (!d?.id || !confirm(`Delete the schedule "${d.name}"? Its chats and past results stay.`)) return;
     this.api.deleteSchedule(d.id).subscribe(() => { this.draft.set(null); this.load(); });
   }
 

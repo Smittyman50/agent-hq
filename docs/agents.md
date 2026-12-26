@@ -190,9 +190,13 @@ The **Scheduler** (above Settings in the sidebar) gives agents tasks to run on a
 - **How it works:** a small rule-based parser (`backend/app/schedule_text.py`), not a model. It's instant, needs no GPU or provider, and gives the same answer every time.
 
 - **Time zone:** each schedule has its own (your browser's by default), and daylight-saving changes are handled: "every day at 7:00 AM" stays at 7:00 AM local time.
-- **Where results go:** each schedule has its own conversation, `Scheduled: <name>`, which appears in the sidebar like any chat.
+- **Where results go:** under **Conversation**, choose for each schedule:
+  - **New chat for each run** (the default for a new schedule): every run gets a chat of its own, named for its day and the schedule (`Dec 26 · Morning research`, with the time when it can run several times a day). The agent starts without the earlier runs in its context, so runs stay quick and old findings don't end up in new reports. **Recent runs** links to each run's chat.
+    - **Chats to keep:** the latest 14 stay in the sidebar, or as many as you set (0 = all). Older ones leave it after the next run, as if you had deleted them there: their jobs and usage are kept, and it frees no database space. Chats you wrote in stay, on top of that number, and so do ones with work still going.
+    - **Include the last run's reply:** gives the agent the reply from the last run, up to about 3,000 tokens and marked as reference data, so it can say what's new since then. Nothing else from that run comes along.
+  - **Same chat every time:** every run adds to one chat, `Scheduled: <name>`, and the agent has the earlier runs in its context until they're [summarised](models.md#long-conversations). It suits tasks that build on each other. The chat keeps growing. Schedules made before this setting existed work this way until you change them. Their old chat stays until you delete it.
 - **What a run is:** it posts a short "Scheduled run" note, then gives the agent the task as a turn, exactly as if you'd typed it. Delegation, tools and memory all work as usual, and so do the delegation threads.
-- **Editor:** shows the cadence in plain English and the next five run times as you change it. It also lists recent runs with their status (queued, running, done, failed, skipped), and has **Run now** (doesn't move the schedule) and **Open conversation**.
+- **Editor:** shows the cadence in plain English and the next five run times as you change it. It also lists recent runs with their status (queued, running, done, failed, skipped), and has **Run now** (doesn't move the schedule) and a button that opens the latest chat.
 
 **Reliability:**
 - **Which process runs it:** the API process checks for due schedules every 20 seconds. Each run is claimed with a Valkey lock, so it fires exactly once even if you run several API processes.

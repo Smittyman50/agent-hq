@@ -639,21 +639,28 @@ def step_prompt(plan: dict, step: dict, request: str) -> str:
 EARLIER_PADS_MARK = "\n\n[Your notes from earlier tasks in this conversation"
 
 
+# Where the last run's reply starts in a scheduled run's prompt (scheduler._last_reply). Recall
+# never matches on it: it would bring back what that report was about, not what's asked now.
+LAST_RUN_MARK = "\n\n<last-run-reply>\n"
+
+
 def recall_text(prompt: str) -> str:
     """What memory, the library and skills are matched against: the request itself, not the
     plan and the step results wrapped around it. For a step, the request and that step's own
     task; for the final reply, the user's message. Anything else is returned as it is, less
-    any pointer to earlier scratch pads (EARLIER_PADS_MARK)."""
+    any pointer to earlier scratch pads (EARLIER_PADS_MARK) and a schedule's last reply
+    (LAST_RUN_MARK)."""
     prompt = prompt.split(EARLIER_PADS_MARK, 1)[0]
     if prompt.startswith(STEP_HEAD):
         req = prompt.split("\nRequest: ", 1)[-1].split("\n\nThe user's message:", 1)[0]
         task = prompt.rsplit("\nYour step now: ", 1)[-1]
         for added in ("\n\n[What the user asked for", "\n\n[This step was started"):
             task = task.split(added, 1)[0]
+        req = req.split(LAST_RUN_MARK, 1)[0]
         return f"{req.strip()}\n{task.strip()}".strip() or prompt
     if FINAL_MARK in prompt:
-        return prompt.split(FINAL_MARK, 1)[0].strip() or prompt
-    return prompt
+        prompt = prompt.split(FINAL_MARK, 1)[0].strip() or prompt
+    return prompt.split(LAST_RUN_MARK, 1)[0]
 
 
 def _remaining(plan: dict) -> str:

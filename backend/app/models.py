@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import JSON, Column, LargeBinary, Text, UniqueConstraint
+from sqlalchemy import JSON, Column, LargeBinary, Text, UniqueConstraint, false
 from sqlmodel import Field, SQLModel
 
 from .sealing import SealedJSON, SealedStr
@@ -735,14 +735,17 @@ class Thread(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now)
     # When you or the agent last said something in it (None: nothing since it was made).
     updated_at: datetime | None = Field(default=None, index=True)
+    # The schedule that made this chat for one of its runs (Schedule.conversation "new"), so
+    # its older chats can be tidied away. Not a foreign key: the chat outlives the schedule.
+    schedule_id: str | None = Field(default=None, index=True)
     # Set when you delete the chat: it leaves the sidebar and takes no new messages, but its
     # jobs, usage, traces and anything learned from it are kept (they reference it).
     deleted_at: datetime | None = Field(default=None, index=True)
 
 
 class Schedule(SQLModel, table=True):
-    """A task an agent runs on a schedule. Each run is a turn in the schedule's own
-    conversation, so results show up in the sidebar like any chat."""
+    """A task an agent runs on a schedule. Each run is a turn in a chat of its own, or in one
+    chat the schedule keeps, so results show up in the sidebar like any chat."""
 
     id: str = Field(default_factory=_id, primary_key=True)
     name: str
@@ -760,7 +763,13 @@ class Schedule(SQLModel, table=True):
     timezone: str = "UTC"            # IANA name, e.g. America/New_York
     enabled: bool = True
     skip_if_running: bool = True     # don't start a run while the previous one is still going
-    thread_id: str | None = None     # the conversation runs are posted to (created on first run)
+    # Where runs go: "new" (a chat for each run) or "same" (one chat for all of them).
+    conversation: str = Field(default="same", sa_column_kwargs={"server_default": "same"})
+    # With "new": how many run chats stay in the sidebar (0 = all), not counting ones you
+    # wrote in, and whether a run is given the last one's reply.
+    keep_chats: int = Field(default=14, sa_column_kwargs={"server_default": "14"})
+    include_last: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    thread_id: str | None = None     # the chat of the latest run (created when it runs)
     next_run_at: datetime | None = Field(default=None, index=True)  # UTC
     last_run_at: datetime | None = None
     # Recent runs, newest first: [{at, job_id, trigger, skipped?}] (status comes from the job).
