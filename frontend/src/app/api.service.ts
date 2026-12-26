@@ -1414,9 +1414,9 @@ export class Api {
   }
   messages(threadId: string) { return this.http.get<Message[]>(`/api/threads/${threadId}/messages`); }
   /** `now`: if the agent is working, interrupt it instead of waiting for its next action. */
-  send(threadId: string, content: string, attachmentIds: string[] = [], now = false, replyTo: string | null = null) {
+  send(threadId: string, content: string, attachmentIds: string[] = [], now = false, replyTo: string | null = null, voice = false) {
     return this.http.post<{ accepted: boolean; job_id: string; agent_id: string; thread: Thread }>(
-      `/api/threads/${threadId}/messages`, { content, attachment_ids: attachmentIds, now, reply_to: replyTo });
+      `/api/threads/${threadId}/messages`, { content, attachment_ids: attachmentIds, now, reply_to: replyTo, ...(voice ? { voice } : {}) });
   }
   /** Send now for a message that's waiting for the agent's next action. */
   sendNow(threadId: string, messageId: string) {

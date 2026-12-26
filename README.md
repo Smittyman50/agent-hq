@@ -104,6 +104,7 @@ flowchart LR
 **Voice** ([Voice](docs/voice.md))
 
 - Talk to agents with the microphone and hear their replies, each agent in its own voice. Set up from **Settings → Voice**; it runs on your server's CPU, and what you say isn't kept.
+- **Voice mode:** a hands-free conversation in a chat. It notices when you've finished, answers from its first sentence, and stops when you talk over it.
 - Add a speech server of your own, such as Qwen3-TTS, for more voices, including ones made from a recording of someone who agreed. If it has several speech models, each agent can have its own. It can also do the listening.
 
 **Memory and knowledge** ([Memory and knowledge](docs/memory-and-knowledge.md))

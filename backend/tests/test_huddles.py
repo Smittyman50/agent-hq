@@ -370,7 +370,7 @@ async def test_delegating_outside_a_huddle_stays_in_the_background(hq):
 # --------------------------------------------------------------------------- @huddle
 
 
-def slow(tag: str, seconds: float = 0.6):
+def slow(tag: str, seconds: float = 1.5):
     import time
 
     async def fn(messages, info):

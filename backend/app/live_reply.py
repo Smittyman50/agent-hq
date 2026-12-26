@@ -50,8 +50,10 @@ class LiveReply:
     """Sends the text of one turn's reply to its conversation. Never fails the run: if it
     can't send, the reply still arrives as a message."""
 
-    def __init__(self, broker: Any, *, thread_id: str, agent_id: str, job_id: str) -> None:
+    def __init__(self, broker: Any, *, thread_id: str, agent_id: str, job_id: str,
+                 speaker: Any = None) -> None:
         self.broker, self.thread_id = broker, thread_id
+        self.speaker = speaker  # voice mode (app/spoken.py)
         self.who = {"agent_id": agent_id, "job_id": job_id}
         self.at = 0        # characters sent of this draft
         self.waiting = ""  # written, not sent yet
@@ -59,17 +61,23 @@ class LiveReply:
 
     def begin(self) -> None:
         self.at, self.waiting, self.sent_at = 0, "", 0.0
+        if self.speaker:
+            self.speaker.begin()
 
     async def write(self, text: str) -> None:
+        if not self.at and not self.waiting:  # a draft of blank lines (some models start with them) isn't one
+            text = text.lstrip()
         self.waiting += text
-        if not self.at:  # a draft of blank lines (some models start with them) isn't one
-            self.waiting = self.waiting.lstrip()
+        if self.speaker and text:
+            await self.speaker.write(text)
         if self.waiting and time.monotonic() - self.sent_at >= EVERY:
             await self._send("writing")
 
     async def end(self, *, tools: bool) -> None:
         if self.at or self.waiting:
             await self._send("tools" if tools else "written")
+        if self.speaker:
+            await self.speaker.end(tools=tools)
 
     async def _send(self, state: str) -> None:
         at, text = self.at, self.waiting
@@ -144,6 +152,8 @@ def newest(events: list[dict]) -> list[dict]:
     comes back part way."""
     drafts: dict[str, dict] = {}
     for e in events:
+        if e.get("type", "reply_draft") != "reply_draft":  # what was said (app/spoken.py) isn't said again
+            continue
         job, was = e["job_id"], drafts.get(e["job_id"])
         if e["state"] == "over":
             drafts.pop(job, None)

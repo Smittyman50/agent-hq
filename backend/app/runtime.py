@@ -65,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
-from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, live_reply, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, live_reply, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speech_servers, speed, spoken, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -230,6 +230,8 @@ class RunDeps:
     took_over: bool = False
     # Out of model requests, with a few more to hand over what there is: nothing is sent back.
     wrapping_up: bool = False
+    # Voice mode: the user hears the reply, sentence by sentence (app/spoken.py).
+    voice: bool = False
 
 
 def _first_sentence(text: str, n: int) -> str:
@@ -1594,6 +1596,7 @@ class Runtime:
         # time per conversation, so a quick second one can't overtake one being routed.
         self._handing_out: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._stopped_at: dict[str, float] = {}  # Stop pressed while one was being routed
+        self._speakers: dict[str, spoken.Speaker] = {}  # of the turns in voice mode running here
         self.graph = None
         if checkpointer is not None:
             g = StateGraph(TurnState)
@@ -2264,6 +2267,7 @@ class Runtime:
         deps = RunDeps(thread_id=thread_id, agent_id=agent.id, depth=0, chain=[agent.id],
                        job_id=state.get("job_id"), attachment_ids=list(state.get("attachments") or []),
                        cautious=bool(job and (job.meta or {}).get("cautious")),
+                       voice=bool(job and (job.meta or {}).get("voice")),
                        watcher=interrupt.Watcher(self.broker, job.id) if job else None)
         prompt = state["prompt"]
         with db.session() as s:
@@ -2346,8 +2350,12 @@ class Runtime:
                 await self._stopped(load_job(job.id))
                 return
             pages = opened.for_answer(job.id, reply)
+            speaker = self._speakers.get(job.id)
             msg = await self.save_message(thread_id, Role.agent, reply, agent_id=job.assignee_agent_id,
-                                          job_id=job.id, **({"pages": pages} if pages else {}))
+                                          job_id=job.id, **({"pages": pages} if pages else {}),
+                                          **({"voice": True} if speaker else {}))
+            if speaker:
+                await speaker.finish(reply)
             await att.link_outputs(self, job.id, msg.id)  # files the agent made this turn
             await notifications.reply_back(self, thread_id, job, reply, _agent_name(job.assignee_agent_id),
                                            message_id=msg.id)
@@ -2375,6 +2383,7 @@ class Runtime:
             await self._turn_failed(job, thread_id, str(e))
         finally:
             keeper.cancel()
+            self._speakers.pop(job.id, None)
             with contextlib.suppress(LockError):  # a lost lock isn't ours to release any more
                 await lock.release()
             if not taken_over:
@@ -2965,9 +2974,13 @@ class Runtime:
         in_flight: list[int | None] = [None]  # tokens the failed request had written, if known
 
         # What the agent you're chatting with writes shows in the chat as it's written.
-        live = (live_reply.LiveReply(self.broker, thread_id=deps.thread_id, agent_id=agent.id,
-                                     job_id=deps.job_id)
-                if deps.job_id and not (deps.depth or as_worker or step or deps.replay) else None)
+        live = None
+        if deps.job_id and not (deps.depth or as_worker or step or deps.replay):
+            who = {"thread_id": deps.thread_id, "agent_id": agent.id, "job_id": deps.job_id}
+            if deps.voice and deps.job_id not in self._speakers:
+                voice, voice_model = speech_servers.choose(agent.voice, agent.voice_model)
+                self._speakers[deps.job_id] = spoken.Speaker(self.broker, **who, voice=voice, model=voice_model)
+            live = live_reply.LiveReply(self.broker, **who, speaker=self._speakers.get(deps.job_id))
 
         run_think = think
         # Taking stock and starting fresh (app/takestock.py) on the main model: for going round
@@ -3037,7 +3050,8 @@ class Runtime:
                                             record=record if starts_left and not on_fallback else None,
                                             live=live)
                 if text is not None:  # a transcript carried on from has its own already
-                    text = context.turn_context(recalled, excerpts, skills_block, clock.instructions()) + text
+                    text = context.turn_context(recalled, excerpts, skills_block, clock.instructions(),
+                                                spoken.NOTE if deps.voice else "") + text
                 start = resume if resume is not None else history
                 start = await self._fit_history(agent, pa_agent, start, window, text or "", deps)
                 if resume is None:
@@ -3365,7 +3379,8 @@ class Runtime:
             one_run = nested and getattr(agent, "from_plan", "decide") == "one_run"
             if one_run or not nextactions.wants_plan(agent, job, prompt, replay=deps.replay):
                 deps.heard.extend(taken)
-                return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker)
+                return await self.run_agent(agent, prompt, deps, history=history, as_worker=as_worker,
+                                            think=spoken.think_less(agent.thinking) if deps.voice else None)
             try:
                 asked = f"{prompt}\n\n{steering.note(taken)}" if taken else prompt
                 draft = await self._draft_plan(agent, asked, history, deps, nested=nested)

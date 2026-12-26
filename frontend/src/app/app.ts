@@ -311,6 +311,7 @@ export class App {
   }
 
   private loadCollapsed() {
-    try { return localStorage.getItem('ahq.sidebarCollapsed') === '1'; } catch { return false; }
+    const narrow = window.innerWidth < 700;  // a phone: folded until you open it there
+    try { const was = localStorage.getItem('ahq.sidebarCollapsed'); return was === null ? narrow : was === '1'; } catch { return narrow; }
   }
 }

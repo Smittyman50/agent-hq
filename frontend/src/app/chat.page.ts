@@ -4,6 +4,8 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
+import { Conversation } from './conversation';
+import { VoiceBar } from './voice-bar';
 import { AgentDef, Api, Attachment, DesktopState, HqEvent, HuddleRouting, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, ReplyDraft, ReplyRef, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
 import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
@@ -51,7 +53,7 @@ function sourcesMd(list: unknown): string {
 
 @Component({
   selector: 'hq-chat',
-  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, SteerBox, Markdown, Files, FileView, LaunchMark, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, RouterLink],
+  imports: [FormsModule, DatePipe, NgTemplateOutlet, Avatar, Icon, SteerBox, Markdown, Files, FileView, LaunchMark, RequestCard, ApprovalCard, SkillProposalCard, ProfileProposalCard, KnowledgeProposalCard, GoalCard, VoiceBar, RouterLink],
   template: `
   <div class="chat-layout" [class.with-desktop]="desktopAgent()" [class.with-outputs]="threadId() && (showOutputs() || showPlans())"
        [class.viewing]="threadId() && showOutputs() && viewing().size > 0">
@@ -404,6 +406,11 @@ function sourcesMd(list: unknown): string {
               <hq-icon name="x" [size]="14" /></button>
           </div>
         }
+        @if (talk.on()) { <hq-voice-bar [name]="workingAgents().size || !thread()?.huddle ? agentName([...workingAgents()][0] ?? thread()?.agent_id) : ''" [busy]="busy()" /> }
+        @else if (talk.error()) {
+          <div class="composer-files" role="status"><span class="upload-note err">{{ talk.error() }}</span>
+            <button type="button" class="linklike" (click)="talk.error.set('')">Dismiss</button></div>
+        }
         @if (voice.recording() || voice.transcribing() || voice.error() || voice.standIn()) {
           <div class="composer-files" role="status">
             @if (voice.recording()) {
@@ -432,12 +439,17 @@ function sourcesMd(list: unknown): string {
             <hq-icon name="paperclip" [size]="17" />
             <input type="file" multiple hidden (change)="pick($event)">
           </label>
-          @if (voice.usable()) {
+          @if (voice.usable() && !talk.on()) {
             <button type="button" class="mic" [class.on]="voice.recording()" [disabled]="voice.transcribing()"
                     (pointerdown)="micDown($event)" (pointerup)="micUp()" (click)="micKey($event)" (contextmenu)="$event.preventDefault()"
                     [attr.aria-pressed]="voice.recording()" aria-label="Talk"
                     [title]="voice.micProblem() || (voice.recording() ? 'Finish' : 'Talk: tap to start and again to finish, or hold')">
               <hq-icon [name]="voice.recording() ? 'square' : 'mic'" [size]="17" /></button>
+            @if (voice.canSpeak()) {
+              <button type="button" class="mic" [disabled]="talk.starting() || voice.recording() || voice.transcribing()" (click)="converse()"
+                      aria-label="Voice mode" [title]="voice.micProblem() || 'Voice mode: talk hands-free and hear the answers'">
+                <hq-icon name="waves" [size]="17" /></button>
+            }
           }
           @if (mentionOptions().length) {
             <div class="mention-menu" role="listbox">
@@ -663,6 +675,7 @@ export class ChatPage implements OnInit, OnDestroy {
   private api = inject(Api);
   ws = inject(Workspace);
   voice = inject(Voice);
+  talk = inject(Conversation);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private sanitizer = inject(DomSanitizer);
@@ -906,8 +919,25 @@ export class ChatPage implements OnInit, OnDestroy {
   ngOnDestroy() {
     this.sub?.unsubscribe();
     clearInterval(this.deskTimer);
+    this.talk.stop();
     this.voice.drop();
     this.voice.quiet();
+  }
+
+  // ---- voice mode: hands-free (conversation.ts)
+  converse() {
+    const id = this.threadId();
+    if (!id) return;
+    void this.talk.start({
+      busy: () => this.busy(),
+      send: (text, now) => {
+        this.busy.set(true);
+        this.api.send(id, text, [], now, null, true).subscribe({
+          next: r => this.applyThread(r?.thread),
+          error: e => { this.busy.set(false); this.talk.error.set(e.error?.detail ?? 'Could not send what you said'); },
+        });
+      },
+    });
   }
 
   // ---- talking: tap the microphone to start and to finish, or hold it while you talk (voice.ts)
@@ -966,6 +996,7 @@ export class ChatPage implements OnInit, OnDestroy {
 
   select(id: string | null) {
     this.sub?.unsubscribe();
+    this.talk.stop();
     this.voice.drop();
     this.voice.quiet();
     this.threadId.set(id);
@@ -1035,6 +1066,7 @@ export class ChatPage implements OnInit, OnDestroy {
     // Replayed events (sent when the conversation opens) only fill in the activity log
     // and the delegation cards' steps; they don't re-run side effects.
     const replay = !!ev['replay'];
+    this.talk.event(ev);
     if (ev.type !== 'message' && !replay) this.markActive(ev);
     switch (ev.type) {
       case 'message':

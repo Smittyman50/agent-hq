@@ -5,6 +5,7 @@ import { Api, SpeechInfo } from './api.service';
 
 const RATE = 24_000;     // of the sound that comes: 16-bit little-endian mono (backend app/speech_servers.py)
 const LEAD = 0.25;       // seconds held back before sound starts, so a slow moment isn't heard
+const LEAD_TALKING = 0.1;  // in voice mode, where every moment counts
 const AHEAD = 20;        // seconds of sound made ahead of what's playing
 const PAUSED = 'Reading stopped: the browser or device paused the sound. Click the speaker to start again';
 const nap = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -25,7 +26,28 @@ async function reason(e: unknown, fallback: string): Promise<string> {
   return typeof body?.detail === 'string' ? body.detail : fallback;
 }
 
-interface Reading { id: string; get: () => Promise<{ voice: string; model: string; parts: string[] }>; }
+interface Reading {
+  id: string;
+  get: () => Promise<{ voice: string; model: string; parts: Iterable<string> | AsyncIterable<string> }>;
+  /** Told when its first sound is heard (performance.now()). */
+  began?: (at: number) => void;
+}
+
+/** What to say, while it's still being written: more can be added until it's closed. */
+export class Feed implements AsyncIterable<string> {
+  private texts: string[] = [];
+  private closed = false;
+  private wake?: () => void;
+  add(text: string) { if (!this.closed) this.texts.push(text); this.wake?.(); }
+  close() { this.closed = true; this.wake?.(); }
+  async *[Symbol.asyncIterator]() {
+    for (;;) {
+      if (this.texts.length) { yield this.texts.shift()!; continue; }
+      if (this.closed) return;
+      await new Promise<void>(r => this.wake = r);
+    }
+  }
+}
 
 /** The microphone and the speaker: recording you, and reading replies aloud (backend app/speech.py). */
 @Injectable({ providedIn: 'root' })
@@ -145,6 +167,7 @@ export class Voice {
   private at = 0;    // when the sound lined up so far ends, on ctx's clock
   private lined = new Set<AudioBufferSourceNode>();
   private request?: AbortController;
+  private began?: (at: number) => void;
 
   /** Browsers play sound only after a click: this is called from one. */
   private unlock() {
@@ -152,11 +175,35 @@ export class Voice {
       // The rate of the sound that comes, so pieces join without a click between them.
       this.ctx = new AudioContext({ sampleRate: RATE });
       // An iPhone's mute switch silences web sound unless the page says it plays media.
-      const session = (navigator as { audioSession?: { type: string } }).audioSession;
-      if (session) session.type = 'playback';
+      this.session('playback');
     }
     if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
   }
+
+  // ---- voice mode (conversation.ts)
+  /** Paused where it is, because you may be talking over it. */
+  held = signal(false);
+  private talking = false;
+
+  /** Voice mode is on, from your click: it decides what's read, and the microphone stays open. */
+  talk(on: boolean) {
+    if (on) { this.drop(); this.quiet(); this.unlock(); }
+    this.talking = on;
+    this.session(on ? 'play-and-record' : 'playback');
+  }
+  private session(type: string) {
+    const s = (navigator as { audioSession?: { type: string } }).audioSession;
+    if (s) s.type = type;
+  }
+  hold() { if (this.reading() && !this.held()) { this.held.set(true); this.ctx?.suspend().catch(() => {}); } }
+  release() { if (this.held()) { this.held.set(false); this.ctx?.resume().catch(() => {}); } }
+  /** Say what comes into `feed`, after whatever is being said now. */
+  follow(id: string, voice: string, model: string, feed: Feed, began: (at: number) => void) {
+    this.lineUp({ id, get: async () => ({ voice, model, parts: feed }), began });
+  }
+  /** Read this message after whatever is being said now. */
+  next(id: string) { this.lineUp(this.message(id, true)); }
+  private lineUp(r: Reading) { if (this.reading()) this.queue.push(r); else void this.start(r, false); }
 
   private message(id: string, brief: boolean): Reading {
     return { id, get: () => firstValueFrom(this.api.spokenMessage(id, brief)) };
@@ -175,9 +222,8 @@ export class Voice {
   }
   /** A new reply came in: read it after whatever is being read now. Not while you're talking. */
   arrived(id: string) {
-    if (!this.readAloud() || !this.canSpeak() || this.recording() || this.transcribing()) return;
-    const next = this.message(id, this.brief());
-    if (this.reading()) this.queue.push(next); else this.start(next, false);
+    if (this.talking || !this.readAloud() || !this.canSpeak() || this.recording() || this.transcribing()) return;
+    this.lineUp(this.message(id, this.brief()));
   }
   /** Stop reading, and forget what was waiting. */
   quiet() {
@@ -188,6 +234,7 @@ export class Voice {
     for (const n of this.lined) { n.onended = null; n.stop(); }
     this.lined.clear();
     this.at = 0;
+    this.release();
   }
 
   private async start(first: Reading, clicked = true) {
@@ -197,10 +244,11 @@ export class Voice {
     const turn = ++this.turn;
     for (let next: Reading | undefined = first; next && turn === this.turn; next = this.queue.shift()) {
       this.reading.set(next.id);
+      this.began = next.began;
       try {
         const { voice, model, parts } = await next.get();
         await this.running(turn);
-        for (const text of parts) {
+        for await (const text of parts) {
           if (turn !== this.turn) return;
           await this.part(text, voice, model, turn);
           await this.until(turn, () => this.at - this.ctx!.currentTime < AHEAD);
@@ -220,6 +268,7 @@ export class Voice {
   private async running(turn: number) {
     for (let i = 0; this.ctx!.state !== 'running'; i++) {
       if (turn !== this.turn) return;
+      if (this.held()) i = 0;
       if (i > 10) throw new Error('The browser won\'t play sound until you click on the page. Click the speaker to hear this');
       await nap(50);
     }
@@ -229,7 +278,7 @@ export class Voice {
   private async until(turn: number, there: () => boolean) {
     let at = -1, since = Date.now();
     while (turn === this.turn && !there()) {
-      if (this.ctx!.currentTime !== at) { at = this.ctx!.currentTime; since = Date.now(); }
+      if (this.held() || this.ctx!.currentTime !== at) { at = this.ctx!.currentTime; since = Date.now(); }
       else if (Date.now() - since > 8000) throw new Error(PAUSED);
       await nap(100);
     }
@@ -274,7 +323,9 @@ export class Voice {
     const ctx = this.ctx!, view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const buf = ctx.createBuffer(1, bytes.length / 2, RATE), out = buf.getChannelData(0);
     for (let i = 0; i < out.length; i++) out[i] = view.getInt16(i * 2, true) / 32768;
-    if (this.at < ctx.currentTime + 0.01) this.at = ctx.currentTime + LEAD;
+    if (this.at < ctx.currentTime + 0.01) this.at = ctx.currentTime + (this.talking ? LEAD_TALKING : LEAD);
+    this.began?.(performance.now() + (this.at - ctx.currentTime) * 1000);
+    this.began = undefined;
     const node = ctx.createBufferSource();
     node.buffer = buf;
     node.connect(ctx.destination);

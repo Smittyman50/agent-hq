@@ -885,6 +885,22 @@ a.file { text-decoration: none; }
 .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); animation: rec 1.2s ease-in-out infinite; }
 @keyframes rec { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+.voice-bar { display: flex; align-items: center; gap: 12px; margin: 8px 12px 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 12px; background: var(--panel2); }
+.voice-bar .voice-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.voice-bar .voice-words .muted, .voice-bar .voice-words .upload-note { font-size: 12px; }
+.voice-bar .orb { flex: none; width: 48px; height: 48px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; color: #fff; background: var(--accent); opacity: 1; box-shadow: 0 0 0 calc(var(--level, 0) * 12px) color-mix(in srgb, var(--accent) 30%, transparent); transition: box-shadow .08s; }
+.voice-bar[data-state=muted] .orb { background: var(--muted); }
+.voice-bar[data-state=speaking] .orb { background: var(--ok); --accent: var(--ok); }
+.voice-bar[data-state=thinking] .orb, .voice-bar[data-state=writing] .orb { animation: rec 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .voice-bar .orb { animation: none !important; } }
+@media (max-width: 700px) {
+  .voice-bar { flex-wrap: wrap; margin-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .voice-bar .orb { width: 64px; height: 64px; }
+  .voice-bar .voice-words { flex-basis: calc(100% - 80px); }
+  .voice-bar > button:not(.orb) { flex: 1; padding: 12px; justify-content: center; text-align: center; }
+  .conversation:has(.voice-bar) .composer, .conversation:has(.voice-bar) .activity { display: none; }
+}
 .voice-page { max-width: 720px; padding: 16px 24px 32px; }
 .voice-page > .hint { padding-left: 0; padding-right: 0; }
 .voice-page .actions button { gap: 6px; }

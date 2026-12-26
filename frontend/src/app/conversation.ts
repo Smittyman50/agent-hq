@@ -1,0 +1,267 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { Subscription } from 'rxjs';
+import { Api, HqEvent, Message } from './api.service';
+import { Turns, echo, unfinished, wav } from './turns';
+import { Feed, Voice } from './voice';
+
+const FORGOTTEN = 10 * 60;   // seconds without a word, after which the microphone is closed
+
+/** What the chat page does for a conversation. */
+export interface Host {
+  /** Send what you said. now: interrupt the agent for it. */
+  send(text: string, now: boolean): void;
+  busy(): boolean;
+}
+
+/** How long each part of the last answer took, in seconds. */
+export interface Times { listen: number; think: number; speak: number; total: number; }
+
+/**
+ * Voice mode: talk with an agent hands-free (backend app/spoken.py).
+ *
+ * The microphone stays open while it's on. turns.ts hears when you start and stop. What you said
+ * is written down and sent, and the reply is spoken sentence by sentence as the agent writes it.
+ * When you talk over it, the speech is held at once. If there were words in it, it stops for good
+ * and yours are sent; if it was only a cough, it goes on where it was.
+ */
+@Injectable({ providedIn: 'root' })
+export class Conversation {
+  private api = inject(Api);
+  private voice = inject(Voice);
+
+  on = signal(false);
+  starting = signal(false);
+  muted = signal(false);
+  /** You're talking. */
+  hearing = signal(false);
+  /** What you said is being written down. */
+  writing = signal(false);
+  level = signal(0);
+  error = signal('');
+  times = signal<Times | null>(null);
+  state = computed<'muted' | 'hearing' | 'writing' | 'speaking' | 'listening'>(() =>
+    this.muted() ? 'muted' : this.hearing() ? 'hearing' : this.writing() ? 'writing'
+      : this.voice.reading() && !this.voice.held() ? 'speaking' : 'listening');
+
+  private host?: Host;
+  private stream?: MediaStream;
+  private ctx?: AudioContext;
+  private turns?: Turns;
+  private session = 0;
+  private lock?: { release(): Promise<void> };
+  private lastWord = 0;
+  private guess?: { sub: Subscription; answer: Promise<Heard> };
+  private overAgent = false;     // you began while an agent was speaking
+  private feeds = new Map<string, { feed: Feed; n: number }>();
+  private skip = new Map<string, number>();  // job → the model request whose words you cut off
+  private said: { text: string; at: number }[] = [];
+  private marks = { quiet: 0, sent: 0, said: 0 };
+
+  /** From your click. */
+  async start(host: Host) {
+    if (this.on() || this.starting()) return;
+    const problem = this.voice.micProblem() || (typeof AudioWorkletNode === 'undefined' ? 'This browser is too old for voice mode' : '');
+    this.error.set(problem);
+    if (problem) return;
+    const session = ++this.session;
+    this.starting.set(true);
+    this.host = host;
+    this.voice.talk(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(
+        { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      if (session !== this.session) { stream.getTracks().forEach(t => t.stop()); return; }
+      this.stream = stream;
+      stream.getAudioTracks()[0].onended = () => this.lost('The microphone was taken away or unplugged');
+      const ctx = this.ctx = new AudioContext();
+      await ctx.audioWorklet.addModule('/mic.js');
+      if (session !== this.session) return;
+      await ctx.resume();
+      this.turns = new Turns(ctx.sampleRate);
+      const mic = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 1 });
+      mic.port.onmessage = e => { if (session === this.session) this.piece(e.data as Float32Array); };
+      ctx.createMediaStreamSource(stream).connect(mic).connect(ctx.destination);  // it puts out silence
+      this.lastWord = performance.now();
+      this.on.set(true);
+      this.stayAwake();
+    } catch (e) {
+      if (session !== this.session) return;
+      this.stop();
+      this.error.set((e as DOMException)?.name === 'NotAllowedError'
+        ? 'The microphone is blocked for this site: allow it in the browser\'s site settings'
+        : 'No microphone could be opened');
+    } finally { if (session === this.session) this.starting.set(false); }
+  }
+
+  stop() {
+    this.session++;
+    this.dropGuess();
+    this.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); });
+    this.ctx?.close().catch(() => {});
+    this.lock?.release().catch(() => {});
+    this.stream = this.ctx = this.turns = this.lock = this.host = undefined;
+    for (const f of this.feeds.values()) f.feed.close();
+    this.feeds.clear();
+    this.skip.clear();
+    this.said = [];
+    const was = this.on() || this.starting();
+    for (const s of [this.on, this.starting, this.muted, this.hearing, this.writing]) s.set(false);
+    this.times.set(null);
+    if (was) { this.voice.quiet(); this.voice.talk(false); }
+  }
+  private lost(why: string) { this.stop(); this.error.set(why); }
+
+  mute(on: boolean) {
+    this.muted.set(on);
+    this.stream?.getAudioTracks().forEach(t => t.enabled = !on);
+    this.turns?.reset();
+    this.dropGuess();
+    this.hearing.set(false);
+    this.level.set(0);
+    this.voice.release();
+    this.lastWord = performance.now();
+  }
+
+  /** Stop what the agent is saying: you talked over it, or tapped. */
+  hush() {
+    for (const [job, f] of this.feeds) { this.skip.set(job, f.n); f.feed.close(); }
+    this.feeds.clear();
+    this.voice.quiet();
+  }
+
+  // ---- hearing you
+
+  private piece(sound: Float32Array) {
+    const turns = this.turns;
+    if (!turns || this.muted()) return;
+    turns.talkedOver = !!this.voice.reading() && !this.voice.held();
+    const event = turns.push(sound);
+    this.level.set(turns.level);
+    const now = performance.now();
+    switch (event) {
+      case 'start':
+        this.overAgent = !!this.voice.reading();
+        if (this.overAgent) this.voice.hold();
+        this.hearing.set(true);
+        break;
+      case 'pause': this.write(turns); break;     // it's ready by the time the pause is long enough
+      case 'on': this.dropGuess(); turns.patience = 0.8; break;
+      case 'drop': this.nothing(); break;
+      case 'end':
+        this.marks.quiet = now - turns.quietFor * 1000;
+        this.lastWord = now;
+        this.hearing.set(false);
+        void this.ended(turns, this.overAgent);
+        break;
+    }
+    if (!turns.active && !this.voice.reading() && !this.host?.busy() && now - this.lastWord > FORGOTTEN * 1000)
+      this.lost('Voice mode went off after ten minutes without a word');
+  }
+
+  private write(turns: Turns) {
+    this.dropGuess();
+    let sub!: Subscription;
+    const sound = wav(turns.said, this.ctx!.sampleRate);
+    const answer = new Promise<Heard>(done => {
+      sub = this.api.transcribe(sound, 'speech.wav').subscribe({
+        next: r => done({ text: r.text, standIn: r.stand_in ?? '' }),
+        error: (e: HttpErrorResponse) => done({ text: '', error: typeof e.error?.detail === 'string' ? e.error.detail : 'Could not write down what you said' }),
+      });
+    });
+    const guess = this.guess = { sub, answer };
+    void answer.then(h => { if (this.guess === guess) turns.patience = h.text && unfinished(h.text) ? 1.6 : 0.7; });
+  }
+  private dropGuess() { this.guess?.sub.unsubscribe(); this.guess = undefined; }
+
+  private async ended(turns: Turns, over: boolean) {
+    if (!this.guess) this.write(turns);
+    const { answer } = this.guess!, session = this.session;
+    this.guess = undefined;       // a new sentence has its own
+    turns.reset();
+    turns.patience = 0.8;
+    this.writing.set(true);
+    const heard = await answer;
+    if (session !== this.session) return;
+    this.writing.set(false);
+    if (heard.error) { this.error.set(heard.error); this.voice.release(); return; }
+    this.voice.standIn.set(heard.standIn ? `The built-in server listened: ${heard.standIn} (Settings → Voice)` : '');
+    const recent = this.said.filter(s => performance.now() - s.at < 30_000).map(s => s.text).join(' ');
+    if (!heard.text || (over && echo(heard.text, recent))) { this.nothing(); return; }
+    this.error.set('');
+    const now = over && !!this.host?.busy();   // it was still at it: have it read this now
+    if (over) this.hush();
+    this.marks.sent = performance.now();
+    this.marks.said = 0;
+    this.host?.send(heard.text, now);
+  }
+
+  /** It wasn't anything said: go on. */
+  private nothing() {
+    this.dropGuess();
+    this.hearing.set(false);
+    if (this.turns && !this.turns.active) { this.turns.reset(); this.voice.release(); }
+  }
+
+  // ---- the agent's side
+
+  /** Everything that happens in the chat while voice mode is on. */
+  event(ev: HqEvent) {
+    if (!this.on() || ev['replay']) return;
+    const job = String(ev['job_id'] ?? '');
+    if (ev.type === 'reply_say') this.says(job, ev);
+    else if (ev.type === 'reply_draft' && ev['state'] === 'over') this.close(job);
+    else if (ev.type === 'message') {
+      const m = ev['message'] as Message;
+      // Not made in voice mode, such as a report from work done in the background: read it too.
+      if (m.role === 'agent' && !m.meta?.['voice']) this.voice.next(m.id);
+    }
+  }
+
+  private says(job: string, ev: HqEvent) {
+    const n = Number(ev['n']), cut = this.skip.get(job);
+    if (cut !== undefined && n <= cut) return;
+    let f = this.feeds.get(job);
+    if (ev['done']) { this.close(job); return; }
+    if (!f) {
+      const mark = this.marks;
+      if (mark.sent && !mark.said) mark.said = performance.now();
+      f = { feed: new Feed(), n };
+      this.feeds.set(job, f);
+      this.voice.follow(`talk:${job}`, String(ev['voice']), String(ev['model']), f.feed, at => this.sounds(at));
+      if (this.hearing()) { this.overAgent = true; this.voice.hold(); }  // you're talking: it waits
+    }
+    f.n = n;
+    f.feed.add(String(ev['text']));
+    this.said = [...this.said.slice(-40), { text: String(ev['text']), at: performance.now() }];
+  }
+  private close(job: string) { this.feeds.get(job)?.feed.close(); this.feeds.delete(job); }
+
+  /** The first sound of an answer. */
+  private sounds(at: number) {
+    const m = this.marks;
+    if (!m.sent || !m.said) return;
+    const s = (ms: number) => Math.max(0, ms) / 1000;
+    this.times.set({ listen: s(m.sent - m.quiet), think: s(m.said - m.sent), speak: s(at - m.said), total: s(at - m.quiet) });
+    m.sent = 0;
+  }
+
+  // ---- a phone's screen going dark would close the microphone
+
+  private async stayAwake() {
+    const session = this.session;
+    try {
+      const lock = await (navigator as unknown as { wakeLock?: { request(t: string): Promise<{ release(): Promise<void> }> } }).wakeLock?.request('screen');
+      if (session === this.session) this.lock = lock; else await lock?.release();
+    } catch { /* not allowed, or low on battery */ }
+  }
+  constructor() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !this.on()) return;
+      void this.stayAwake();
+      void this.ctx?.resume();
+    });
+  }
+}
+
+interface Heard { text: string; standIn?: string; error?: string; }

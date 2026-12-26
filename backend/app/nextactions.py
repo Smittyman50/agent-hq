@@ -326,6 +326,8 @@ def wants_plan(agent, job, prompt: str, *, replay: Any = None) -> bool:
         return False
     meta = job.meta or {}
     kind = getattr(job.kind, "value", job.kind)
+    if meta.get("voice"):  # voice mode: you're waiting for it to say something
+        return False
     if meta.get("goal_id"):
         # Anything in a goal's conversation, or delegated from it: the goal's board is the
         # plan, and work planned here as next actions would be invisible to it (seen

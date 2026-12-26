@@ -45,6 +45,8 @@ class MessageIn(BaseModel):
     # In a huddle, the agent's message this one replies to: it goes to that agent, unless it
     # mentions someone.
     reply_to: str | None = None
+    # Said in voice mode: the reply is spoken as it's written (app/spoken.py).
+    voice: bool = False
 
 
 @router.get("/api/threads", response_model=list[Thread])
@@ -112,7 +114,8 @@ async def post_message(thread_id: str, body: MessageIn, request: Request,
             raise HTTPException(422, "you can only reply to an agent's message in this conversation")
     jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True, now=body.now,
                                                          reply_to=body.reply_to,
-                                                         attachments=[a.id for a in files])
+                                                         attachments=[a.id for a in files],
+                                                         **({"voice": True} if body.voice else {}))
     job = jobs[0]
     return {"accepted": True, "job_id": job.id, "pool": job.pool,
             "agent_id": job.assignee_agent_id, "thread": _fresh(thread_id)}

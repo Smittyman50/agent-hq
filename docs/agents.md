@@ -94,7 +94,7 @@ A reply shows in the chat as the agent writes it, marked *is writing…*, and th
 
 - **It can start over.** An agent may say something, use a tool, and then write its answer. What it said first is dimmed while it works and is replaced by what it writes next. A reply that's [sent back to be fixed](#checking-a-reply-against-what-was-read) is written again too.
 - **Only the reply shows,** from the agent you're talking to. Planning, next actions and delegated work stay in the activity log and on their cards. In a huddle, each member has its own draft.
-- **Nothing acts on a draft.** It isn't saved, sent to Telegram or Discord, or read aloud.
+- **Nothing acts on a draft.** It isn't saved or sent to Telegram or Discord. Only [voice mode](voice.md#voice-mode-a-conversation-without-your-hands) reads it aloud before it's finished.
 - **Opening a chat part way** shows what's been written so far. Scroll up and the page stays where you are.
 
 It works with every provider that streams. OpenAI doesn't stream some models to accounts it hasn't verified; their replies appear in one piece, as before.
