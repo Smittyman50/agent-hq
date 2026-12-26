@@ -4,7 +4,7 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
-import { AgentDef, Api, Attachment, DesktopState, HqEvent, HuddleRouting, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, ReplyRef, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
+import { AgentDef, Api, Attachment, DesktopState, HqEvent, HuddleRouting, JobNotes, Message, MessageFeedback, OpenedPage, PadNote, Plan, PlanStep, ReplyDraft, ReplyRef, Steer, Thread, attachmentUrl, threadLead, threadMembers } from './api.service';
 import { FileView, Files, LaunchMark, fileSize, isArchive, isViewable } from './files';
 import { Avatar } from './avatar';
 import { Icon } from './icon';
@@ -377,6 +377,13 @@ function sourcesMd(list: unknown): string {
             </div>
             }
           }
+          @for (d of drafts(); track d.job_id) {
+            <div class="msg agent draft" [class.paused]="d.state === 'tools'">
+              <div class="who"><hq-avatar [agent]="agentById(d.agent_id)" [size]="24" [active]="isActive(d.agent_id)" /> {{ agentName(d.agent_id) }}
+                <span class="muted">{{ d.state === 'writing' ? 'is writing…' : 'is working…' }}</span></div>
+              <div class="body rich"><hq-md [text]="d.text" /></div>
+            </div>
+          }
           <ng-template #steerNote let-m>
             @if (steerText(m); as note) {
               <div class="steer-note" role="status" [class.waiting]="steerOf(m)?.status === 'waiting'">{{ note }}
@@ -666,6 +673,8 @@ export class ChatPage implements OnInit, OnDestroy {
   threads = this.ws.threads;
   threadId = signal<string | null>(null);
   messages = signal<Message[]>([]);
+  /** Replies being written, one per turn, until their message arrives (backend app/live_reply.py). */
+  drafts = signal<ReplyDraft[]>([]);
   activity = signal<Activity[]>([]);
   /** The live activity log for display: newest step at the top. */
   activityNewestFirst = computed(() => [...this.activity()].reverse());
@@ -966,6 +975,7 @@ export class ChatPage implements OnInit, OnDestroy {
     this.plans.set({});
     this.jobParents.clear();
     this.messages.set([]);
+    this.drafts.set([]);
     this.activity.set([]);
     this.busy.set(false);
     this.stopping.set(false);
@@ -1029,13 +1039,18 @@ export class ChatPage implements OnInit, OnDestroy {
     switch (ev.type) {
       case 'message':
         if (replay) break;
+        // A reply you watched being written doesn't pull you down when it's done, if you've scrolled up.
+        const written = ev['message'].role === 'agent' && this.drafts().some(d => d.job_id === ev['message'].meta?.['job_id']);
+        const stay = written && !this.atEnd();
+        if (written) this.dropDrafts(d => d.job_id === ev['message'].meta?.['job_id']);
         if (!this.messages().some(m => m.id === ev['message'].id)) {
           this.messages.update(ms => [...ms, ev['message']]);
           if (ev['message'].role !== 'event') this.ws.touchThread(ev['message'].thread_id, ev['message'].created_at);
           if (ev['message'].role === 'agent') this.voice.arrived(ev['message'].id);
-          this.scroll();
+          if (!stay) this.scroll();
         }
         break;
+      case 'reply_draft': this.gotDraft(ev as unknown as ReplyDraft & { at: number }); break;
       case 'thread_updated':  // the chat got its title
         if (!replay) this.ws.upsertThread(ev['thread']);
         break;
@@ -1046,6 +1061,7 @@ export class ChatPage implements OnInit, OnDestroy {
         if (!replay) {
           // Several huddle members can work at once: busy until the last one is done.
           const who = ev['agent_id'] as string | undefined;
+          if (ev['state'] === 'idle') this.dropDrafts(d => !who || d.agent_id === who);
           this.workingAgents.update(set => {
             const next = new Set(set);
             if (ev['state'] === 'thinking') { if (who) next.add(who); }
@@ -1125,6 +1141,24 @@ export class ChatPage implements OnInit, OnDestroy {
         break;
       }
     }
+  }
+
+  /** A piece of a reply being written: at 0 it starts over, else it goes on the end. */
+  private gotDraft(p: ReplyDraft & { at: number }) {
+    if (p.state === 'over') { this.dropDrafts(d => d.job_id === p.job_id); return; }
+    const was = this.drafts().find(d => d.job_id === p.job_id);
+    const next: ReplyDraft = { agent_id: p.agent_id, job_id: p.job_id, state: p.state,
+                               text: p.at && was ? was.text + p.text : p.text };
+    const follow = this.atEnd();  // not when you've scrolled up to read something
+    this.drafts.update(ds => was ? ds.map(d => d === was ? next : d) : [...ds, next]);
+    if (follow) this.scroll();
+  }
+  private dropDrafts(which: (d: ReplyDraft) => boolean) {
+    if (this.drafts().some(which)) this.drafts.update(ds => ds.filter(d => !which(d)));
+  }
+  private atEnd() {
+    const el = this.scroller()?.nativeElement;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   }
 
   private log(ev: HqEvent, text: string, kind: string) {

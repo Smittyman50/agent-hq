@@ -11,6 +11,7 @@ import time
 import pytest
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from app.llm import build_provider_model
 from app.models import ModelProvider, ProviderKind
@@ -33,6 +34,15 @@ def fake_provider_app() -> FastAPI:
     async def chat(request: Request):
         body = await request.json()
         CHAT_REQUESTS.append(body)
+        if body.get("stream"):
+            def pieces():
+                for delta, finish in ({"role": "assistant", "content": "answered "}, None), (
+                        {"content": f"by {body['model']}"}, None), ({}, "stop"):
+                    yield "data: " + json.dumps({
+                        "id": "c1", "object": "chat.completion.chunk", "created": 0, "model": body["model"],
+                        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(pieces(), media_type="text/event-stream")
         return {"id": "c1", "object": "chat.completion", "created": 0, "model": body["model"],
                 "choices": [{"index": 0, "finish_reason": "stop",
                              "message": {"role": "assistant", "content": f"answered by {body['model']}"}}],

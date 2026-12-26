@@ -247,6 +247,11 @@ class SlotLimitedModel(WrapperModel):
         self.model = model
         self.per_model = per_model
 
+    def around(self, wrapped: Any) -> SlotLimitedModel:
+        """The same slots around another model."""
+        return SlotLimitedModel(wrapped, self.provider_id, self.limit, model=self.model,
+                                per_model=self.per_model)
+
     async def request(self, *args: Any, **kwargs: Any):
         async with slot(self.provider_id, self.limit, model=self.model, per_model=self.per_model):
             return await self.wrapped.request(*args, **kwargs)

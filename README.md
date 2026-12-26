@@ -76,6 +76,7 @@ flowchart LR
 **Agents and how they work together** ([Working with agents](docs/agents.md))
 - **Tools on demand:** each model request is offered the tools the agent actually uses, with the rest a `load_tools` call away, so small local models don't re-read dozens of unused tool definitions.
 - **Delegation:** supervisors hand tasks to other agents, in the foreground or the background, and get structured results back, including the sources the work rests on (URL, title, displayed date), so claims can be checked without redoing the research.
+- **Live replies:** the chat shows a reply while the agent writes it.
 - **Huddles:** several agents in one chat, addressed with @mentions (or @huddle for everyone).
 - **Next actions:** big requests are broken into steps and worked one at a time, resuming after an interruption. Every point you asked for has a step, and the reply says which weren't met or checked. Message an agent while it works and it adjusts at its next action, or right away with Send now. You can steer the agents it delegated to as well.
 - **Checked replies:** before a reply goes out, its claims are compared with the agent's notes and what it read, and what doesn't match goes back once with the quote.

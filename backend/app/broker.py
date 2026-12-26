@@ -6,6 +6,7 @@ Key layout (all prefixed "ahq:"):
   ahq:events:<thread_id> stream of a conversation's live activity for the UI: the last
                          EVENTLOG_MAX events, kept EVENTLOG_TTL seconds after the latest, so
                          a page that comes back mid-run can show what it missed
+  ahq:drafts:<thread_id> stream of the replies being written there, in pieces (app/live_reply.py)
   ahq:lock:thread:<key>  lock so turns on one checkpoint never overlap, across machines (a
                          conversation's ID; "<ID>:<agent>" for a huddle member's own turns)
   ahq:huddle:turns:<id>  turns agents started by mentioning each other after one message
@@ -34,11 +35,15 @@ from typing import Any
 import redis.asyncio as aioredis
 from redis.exceptions import ResponseError
 
+from . import live_reply
+
 GROUP = "workers"
 
 # The live-activity log of each conversation (see Broker.events).
 EVENTLOG_MAX = 500        # events kept per conversation (approximate trim)
 EVENTLOG_TTL = 6 * 3600   # seconds an idle conversation's log is kept
+DRAFTLOG_MAX = 5000       # pieces of replies being written, kept per conversation
+DRAFTLOG_TTL = 600        # seconds they're kept after the latest
 EVENT_REPLAY = 200        # events sent to a page that opens the conversation
 # Replayed on open these would be stale: messages come from the database and whether the
 # turn is running from /jobs, so a page only replays the activity around them.
@@ -159,6 +164,20 @@ class Broker:
             p.expire(key, EVENTLOG_TTL)
             await p.execute()
 
+    @staticmethod
+    def draftlog(thread_id: str) -> str:
+        return f"ahq:drafts:{thread_id}"
+
+    async def draft(self, thread_id: str, **data: Any) -> None:
+        """A piece of a reply being written (app/live_reply.py). In a log of its own: there are
+        many, and in the conversation's they would push out the activity a page replays."""
+        event = {"type": "reply_draft", "thread_id": thread_id, **data}
+        key = self.draftlog(thread_id)
+        async with self.r.pipeline(transaction=False) as p:
+            p.xadd(key, {"e": json.dumps(event)}, maxlen=DRAFTLOG_MAX, approximate=True)
+            p.expire(key, DRAFTLOG_TTL)
+            await p.execute()
+
     async def events(self, thread_id: str, after: str | None = None,
                      replay: int = EVENT_REPLAY) -> AsyncIterator[dict]:
         """A conversation's live events, each with its log position as "eid".
@@ -169,6 +188,9 @@ class Broker:
         its connection passes the last eid it saw and gets everything since, unmarked,
         so nothing is missed or repeated. Reading one stream for both means no event
         can slip between the backlog and the live part. Yields a ping when idle.
+
+        Replies being written come along as "reply_draft" events without an eid: first each
+        one so far, whole, whether the page is new or back, then piece by piece.
         """
         key = self.eventlog(thread_id)
         last = after or "0-0"
@@ -180,14 +202,26 @@ class Broker:
                 event = json.loads(fields["e"])
                 if event.get("type") not in NOT_REPLAYED:
                     yield {**event, "eid": eid, "replay": True}
+        drafts, last_draft = self.draftlog(thread_id), "0-0"
+        pieces = await self.r.xrange(drafts)
+        if pieces:
+            last_draft = pieces[-1][0]
+            for event in live_reply.newest([json.loads(f["e"]) for _, f in pieces]):
+                yield event
         while True:
-            got = await self.r.xread({key: last}, count=100, block=25_000)
+            # Drafts first: what was written comes before the message that replaces it.
+            got = await self.r.xread({drafts: last_draft, key: last}, count=100, block=25_000)
             if not got:
                 yield {"type": "ping"}
                 continue
-            for eid, fields in got[0][1]:
-                last = eid
-                yield {**json.loads(fields["e"]), "eid": eid}
+            for log, entries in got:
+                for eid, fields in entries:
+                    if log == drafts:
+                        last_draft = eid
+                        yield json.loads(fields["e"])
+                    else:
+                        last = eid
+                        yield {**json.loads(fields["e"]), "eid": eid}
 
     # ------------------------------------------------------------------ stopping jobs
 

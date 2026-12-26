@@ -65,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
-from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, live_reply, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speed, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -2378,6 +2378,9 @@ class Runtime:
             with contextlib.suppress(LockError):  # a lost lock isn't ours to release any more
                 await lock.release()
             if not taken_over:
+                with contextlib.suppress(Exception):  # the page drops it with the status too
+                    await self.broker.draft(thread_id, agent_id=job.assignee_agent_id, job_id=job.id,
+                                            at=0, text="", state="over")
                 await self.broker.publish(thread_id, "status", state="idle",
                                           agent_id=job.assignee_agent_id)
 
@@ -2664,10 +2667,11 @@ class Runtime:
                     request_budget: int | None = None, budget_note: str = BUDGET_NOTE,
                     step: bool = False, remind_after: int = 0,
                     fresh_after: int = 0, record: takestock.Record | None = None,
-                    can_watch: bool = False) -> Agent:
+                    can_watch: bool = False, live: live_reply.LiveReply | None = None) -> Agent:
         """`step`: one next action of a planned request (app/nextactions.py): it hands in a
         WorkResult like a delegate, without the chat-only tools (goal board, huddle note).
-        `can_watch`: one of its models takes video (video.watcher).
+        `can_watch`: one of its models takes video (video.watcher). `live`: sends what it
+        writes to the chat as it comes (app/live_reply.py).
 
         The instructions hold only what is the same from one run to the next, so the model
         server can reuse them; what was recalled for this message, and the time, go with the
@@ -2782,6 +2786,7 @@ class Runtime:
         model = (build_model_for(agent.fallback_provider_id, agent.fallback_model,
                                  f"{agent.name} (fallback)")
                  if on_fallback else build_agent_model(agent))
+        model = live_reply.watch(model, live)
         if not on_fallback:
             # Time the main model's requests: its speed is measured either way (and shows
             # on each request's trace span); with the Automatic time limit, each request
@@ -2959,6 +2964,11 @@ class Runtime:
         progress: list = []  # what the main model did before it failed, for the fallback
         in_flight: list[int | None] = [None]  # tokens the failed request had written, if known
 
+        # What the agent you're chatting with writes shows in the chat as it's written.
+        live = (live_reply.LiveReply(self.broker, thread_id=deps.thread_id, agent_id=agent.id,
+                                     job_id=deps.job_id)
+                if deps.job_id and not (deps.depth or as_worker or step or deps.replay) else None)
+
         run_think = think
         # Taking stock and starting fresh (app/takestock.py) on the main model: for going round
         # in circles while there are starts left, and once for running out of requests. Not for
@@ -3024,7 +3034,8 @@ class Runtime:
                                             remind_after=0 if on_fallback else takestock.after(agent),
                                             fresh_after=(takestock.after(agent)
                                                          if starts_left and not on_fallback else 0),
-                                            record=record if starts_left and not on_fallback else None)
+                                            record=record if starts_left and not on_fallback else None,
+                                            live=live)
                 if text is not None:  # a transcript carried on from has its own already
                     text = context.turn_context(recalled, excerpts, skills_block, clock.instructions()) + text
                 start = resume if resume is not None else history

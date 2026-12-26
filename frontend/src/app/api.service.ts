@@ -693,6 +693,10 @@ export interface Job {
 }
 
 export interface HqEvent { type: string; [k: string]: any; }
+/** A reply while it's being written. tools: it stopped to use one, so this may not be the reply. */
+export interface ReplyDraft {
+  agent_id: string; job_id: string; text: string; state: 'writing' | 'tools' | 'written' | 'over';
+}
 
 export function blankAgent(): AgentDef {
   return { name: '', description: '', pronouns: '', instructions: '', provider_id: null, model: '',

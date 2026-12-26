@@ -88,6 +88,19 @@ A local model given a big request in one run ("build me a Zork-style text advent
 
 **API:** `GET /api/threads/{id}/plans` returns the conversation's plans, oldest first: live ones from Valkey, and finished ones from the database (the newest 50). Live updates come as `plan` events (the whole plan) on the conversation's WebSocket, along with `planning` and `plan_revised`.
 
+## Replies while they're written
+
+A reply shows in the chat as the agent writes it, marked *is writing…*, and the finished message takes its place. It's a draft until then:
+
+- **It can start over.** An agent may say something, use a tool, and then write its answer. What it said first is dimmed while it works and is replaced by what it writes next. A reply that's [sent back to be fixed](#checking-a-reply-against-what-was-read) is written again too.
+- **Only the reply shows,** from the agent you're talking to. Planning, next actions and delegated work stay in the activity log and on their cards. In a huddle, each member has its own draft.
+- **Nothing acts on a draft.** It isn't saved, sent to Telegram or Discord, or read aloud.
+- **Opening a chat part way** shows what's been written so far. Scroll up and the page stays where you are.
+
+It works with every provider that streams. OpenAI doesn't stream some models to accounts it hasn't verified; their replies appear in one piece, as before.
+
+**API:** `reply_draft` events on the conversation's WebSocket, with `agent_id`, `job_id`, `text`, `at` (where in the draft the text goes; 0 starts it over) and `state`: `writing`, `tools`, `written` or `over`. They have no `eid`; a page that connects gets each draft whole first.
+
 ## Pages opened: what an answer was based on
 
 Agents are told to link their sources, but a model can forget. So Agent HQ keeps its own record of the web pages each agent opens, and any answer that involved some has a **Pages opened** list under it. It works for every agent, whatever its model: one that does all its work by itself, a lead with a team, or a sub-agent. Nothing depends on the agent remembering.
