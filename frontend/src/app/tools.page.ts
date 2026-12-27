@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { SlicePipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { Api, ApprovalMode, CatalogPackage, CatalogRemote, CatalogServer, ProbedTool, ToolServer, blankServer } from './api.service';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 
 interface Install { entry: CatalogServer; index: number; pkg: CatalogPackage; name: string;
   env: Record<string, string>; argsText: string; egressText: string; }
@@ -12,16 +13,16 @@ const KEPT = '(saved, encrypted)';
 
 @Component({
   selector: 'hq-tools',
-  imports: [FormsModule, SlicePipe, RouterLink],
+  imports: [FormsModule, SlicePipe, RouterLink, FormSave],
   template: `
   <div class="split">
     <aside class="list">
       <div class="list-head"><h2>Tool servers</h2>
         <span class="inline"><button class="ghost" [class.active]="browsing()" (click)="browse()"
           title="Browse the MCP server catalog: servers others have published, ready to add">Catalog</button>
-        <button (click)="edit(null)">+ New</button></span></div>
+        <button (click)="pick(null)">+ New</button></span></div>
       @for (t of servers(); track t.id) {
-        <button class="row" [class.active]="draft()?.id === t.id" [class.muted]="!t.enabled" (click)="edit(t)">
+        <button class="row" [class.active]="draft()?.id === t.id" [class.muted]="!t.enabled" (click)="pick(t)">
           <span class="name">{{ t.name }} <span class="pill">{{ t.transport }}</span>
             @if (t.all_agents) { <span class="pill">all agents</span> }
             @if (t.resource_id) { <span class="pill">resource</span> }
@@ -176,14 +177,6 @@ const KEPT = '(saved, encrypted)';
           <p class="hint inline-hint">Its tools start on <b>Ask me</b>, except ones the server marks read-only or
             suggests a setting for. You can change that per tool once it's saved.</p>
         }
-        @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions">
-          <button type="submit">Save</button>
-          @if (d.id) {
-            <button type="button" class="ghost" (click)="probe(d)">Test connection</button>
-            @if (!d.resource_id) { <button type="button" class="danger" (click)="remove(d)">Delete</button> }
-          }
-        </div>
         @if (d.id) {
           <h3>Approvals</h3>
           <p class="hint inline-hint"><b>Allow</b> runs the call. <b>Ask me</b> makes the agent wait for your
@@ -224,8 +217,14 @@ const KEPT = '(saved, encrypted)';
           @if (!tools().length) {
             <p class="hint inline-hint">Use <b>Test connection</b> to list this server's tools and set a rule per tool.</p>
           }
-          <div class="actions"><button type="submit">Save approvals</button></div>
         }
+        @if (error()) { <p class="error">{{ error() }}</p> }
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" (cancel)="cancel()">
+          @if (d.id) {
+            <button type="button" class="ghost" (click)="probe(d)">Test connection</button>
+            @if (!d.resource_id) { <button type="button" class="danger" (click)="remove(d)">Delete</button> }
+          }
+        </hq-form-save>
       </form>
     } @else { <div class="empty">Select a tool server or register a new one.</div> }
   </div>`,
@@ -234,6 +233,10 @@ export class ToolsPage implements OnInit {
   private api = inject(Api);
   servers = signal<ToolServer[]>([]);
   draft = signal<ToolServer | null>(null);
+  saving = new Saving<ToolServer>(() => this.draft());
+  leave() { return leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new tool server'); }
+  pick(t: ToolServer | null) { if (this.leave()) this.edit(t); }
+  cancel() { this.draft.set(this.draft()?.id ? this.saving.original() : null); this.picked.set(null); }
   tools = signal<ProbedTool[]>([]);
   modes: { value: ApprovalMode; label: string }[] = [
     { value: 'allow', label: 'Allow' }, { value: 'ask', label: 'Ask me' }, { value: 'block', label: 'Block' }];
@@ -256,6 +259,7 @@ export class ToolsPage implements OnInit {
   ngOnInit() { this.load(); }
 
   browse() {
+    if (!this.leave()) return;
     this.browsing.set(true); this.draft.set(null); this.installing.set(null);
     if (!this.searched()) this.search();
   }
@@ -296,6 +300,7 @@ export class ToolsPage implements OnInit {
         this.browsing.set(false); this.error.set(''); this.tools.set([]); this.sealed = {};
         this.picked.set({ entry, remote: entry.remotes[i] });
         this.draft.set({ ...blankServer(), ...d });
+        this.saving.start(true);
       },
       error: e => this.catalogError.set(e.error?.detail ?? 'Could not add it'),
     });
@@ -324,6 +329,7 @@ export class ToolsPage implements OnInit {
     d.approval_rules ??= {};
     d.eval_live ??= {};
     this.draft.set(d);
+    this.saving.start(!t);
     if (d.id) this.probe(d, true);
   }
 
@@ -379,10 +385,8 @@ export class ToolsPage implements OnInit {
   }
 
   save() {
-    this.api.saveServer(this.draft()!).subscribe({
-      next: s => { this.load(); this.picked.set(null); this.edit(s); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.error.set('');
+    this.saving.run(this.api.saveServer(this.draft()!), s => { this.load(); this.edit(s); });
   }
 
   probe(d: ToolServer, quiet = false) {

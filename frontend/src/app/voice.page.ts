@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -6,6 +6,7 @@ import { RouterLink } from '@angular/router';
 import { Api, SpeechInfo } from './api.service';
 import { Icon } from './icon';
 import { SettingSave } from './setting-rows';
+import { leaveUnsaved, savedAt } from './saving';
 import { Voice } from './voice';
 import { VoicePicker, builtInVoices } from './voice-picker';
 import { SpeechServers } from './speech-servers';
@@ -200,9 +201,10 @@ export class VoicePage implements OnInit, OnDestroy {
     this.edits.set(left);
     this.saving.set(false);
     if (wrong.length) this.failed.set(wrong.join('. ') + '.');
-    else this.saved.set(`Saved at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`);
+    else this.saved.set(savedAt());
   }
-  leave() { return !this.count() || confirm('Leave without saving your changes to Voice?'); }
+  private servers = viewChild(SpeechServers);
+  leave() { return leaveUnsaved(this.count() > 0, 'Voice') && (this.servers()?.leave() ?? true); }
 
   form = { listen_model: '', cpus: 4, memory_gb: 3 };
   private timer?: ReturnType<typeof setTimeout>;

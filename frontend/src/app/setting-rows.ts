@@ -122,31 +122,59 @@ export class SettingRows {
   }
 }
 
-/** The bar with Save, under rows. Stays in view while the page scrolls. */
+/** The bar with Save, the same on every settings page: greyed out until something changed, then
+ *  what happened. Stays in view while the page scrolls. More buttons go inside it, on the right. */
 @Component({
   selector: 'hq-setting-save',
+  host: { '[class.flat]': 'flat()' },
   template: `
     <div class="actions">
-      <button type="button" (click)="save.emit()" [disabled]="!count() || busy()">Save</button>
-      @if (count()) { <button type="button" class="ghost" (click)="cancel.emit()">Cancel</button> }
-      @if (error()) { <span class="error" role="alert">{{ error() }}</span> }
-      @else { <span class="muted" role="status" [class.saved]="!count() && note()">{{ !count() && note() ? '✓ ' : '' }}{{ says() }}</span> }
+      <button [type]="submit() ? 'submit' : 'button'" (click)="submit() || save.emit()"
+        [disabled]="!(open() || isNew()) || busy() || blocked()">{{ label() }}</button>
+      @if (open() || isNew() || closable()) {
+        <button type="button" class="ghost" (click)="cancel.emit()" [disabled]="busy()">{{ open() || isNew() ? 'Cancel' : 'Close' }}</button>
+      }
+      @if (error()) { <span class="says error" role="alert">{{ error() }}</span> }
+      @else { <span class="says muted" role="status" [class.saved]="done()">{{ done() ? '✓ ' : '' }}{{ says() }}</span> }
+      <span class="more"><ng-content /></span>
     </div>`,
   styles: [`
     :host { display: block; position: sticky; bottom: 0; z-index: 1; background: var(--bg); border-top: 1px solid var(--line); }
+    :host(.flat) { position: static; background: none; border: 0; }
     .actions { flex-wrap: wrap; align-items: center; gap: 12px; margin: 0; padding: 12px 0 16px; }
-    span { font-size: 12.5px; }
+    :host(.flat) .actions { padding: 4px 0; }
+    .says { font-size: 12.5px; }
     .saved { color: var(--ok); font-size: 14px; }
+    .more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+    .more:empty { display: none; }
   `],
 })
 export class SettingSave {
+  /** How many changes, where the page counts them; otherwise `changed`. */
   count = input(0);
+  changed = input(false);
+  /** Not saved for the first time yet, so it can be saved without a change. */
+  isNew = input(false);
   busy = input(false);
+  /** Something else is going on, or something needed is missing. */
+  blocked = input(false);
   note = input('');
   error = input('');
+  label = input('Save');
+  /** Its form saves (ngSubmit), so Enter in a field does too. */
+  submit = input(false);
+  /** Offer Close when there's nothing to cancel. */
+  closable = input(false);
+  /** Inside a card: part of it, instead of a bar at the bottom of the page. */
+  flat = input(false);
+  idle = input('Changes reach every agent within a few seconds, without a restart.');
   save = output();
   cancel = output();
-  says = computed(() => this.count()
-    ? `${this.count()} unsaved change${this.count() === 1 ? '' : 's'}.`
-    : this.note() || 'Changes reach every agent within a few seconds, without a restart.');
+  open = computed(() => this.count() > 0 || this.changed());
+  done = computed(() => !this.busy() && !this.open() && !this.isNew() && !!this.note());
+  says = computed(() => this.busy() ? 'Saving…'
+    : this.count() ? `${this.count()} unsaved change${this.count() === 1 ? '' : 's'}.`
+    : this.changed() ? 'Unsaved changes.'
+    : this.isNew() ? 'Not saved yet.'
+    : this.note() || this.idle());
 }

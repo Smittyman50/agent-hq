@@ -3,6 +3,7 @@ import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, KnowledgeCollection, KnowledgeDoc, KnowledgeHit, KnowledgeSettings, KnowledgeSource } from './api.service';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 import { Workspace } from './workspace';
 
 type SourceKind = 'upload' | 'url' | 'git' | 'obsidian' | 'share';
@@ -12,7 +13,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
 /** Settings → Knowledge: your documents and notes, searchable by agents. */
 @Component({
   selector: 'hq-knowledge',
-  imports: [FormsModule, DatePipe, RouterLink],
+  imports: [FormsModule, DatePipe, RouterLink, FormSave],
   template: `
   <div class="memory-layout">
     <section class="mem-main">
@@ -20,7 +21,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
         <div class="mem-toolbar">
           <h2 class="grow">{{ c.name }}</h2>
           <span class="muted small">{{ c.docs ?? 0 }} documents · {{ c.chunks ?? 0 }} sections</span>
-          <button class="ghost" (click)="editing.set(!editing())">{{ editing() ? 'Close' : 'Edit' }}</button>
+          <button class="ghost" (click)="editing() ? closeEdit(true) : startEditing()">{{ editing() ? 'Close' : 'Edit' }}</button>
         </div>
         @if (c.description && !editing()) { <p class="hint inline-hint">{{ c.description }}</p> }
         @if (!editing()) {
@@ -76,11 +77,9 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
               [disabled]="c.own === false">
               Excerpts come up by themselves (like memories); otherwise agents search when they need to</label>
             <label class="check"><input type="checkbox" name="cenabled" [(ngModel)]="c.enabled"> Switched on</label>
-            <div class="actions">
-              <button type="submit">Save</button>
-              <span class="grow"></span>
+            <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" [flat]="true" [closable]="true" (cancel)="closeEdit()">
               <button type="button" class="danger" (click)="removeCollection(c)">Delete collection</button>
-            </div>
+            </hq-form-save>
           </form>
         }
 
@@ -148,8 +147,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
                     <label>Check for changes every <small>minutes; 0 = only when you ask</small>
                       <input name="erefresh" type="number" min="0" [(ngModel)]="e.refresh_minutes"></label>
                   }
-                  <div class="actions"><button type="submit">Save</button>
-                    <button type="button" class="ghost" (click)="editSource.set(null)">Cancel</button></div>
+                  <hq-form-save [of]="savingSource" [changed]="savingSource.changed()" [submit]="true" [flat]="true" [closable]="true" (cancel)="editSource.set(null)" />
                 }
               </form>
             } @else {
@@ -295,7 +293,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
     <aside class="mem-side">
       <h2>Collections</h2>
       @for (c of collections(); track c.id) {
-        <button type="button" class="kn-col" [class.on]="current()?.id === c.id" (click)="select(c)">
+        <button type="button" class="kn-col" [class.on]="current()?.id === c.id" (click)="leaveCollection() && select(c)">
           <strong>{{ c.name }}</strong>
           <span class="muted small">{{ c.docs }} docs · {{ c.agent_ids.length ? names(c.agent_ids) : 'everyone' }}
             @if (!c.enabled) { · off }</span>
@@ -346,7 +344,7 @@ function lines(x: string): string[] { return x.split('\n').map(s => s.trim()).fi
         <p class="hint inline-hint">Agents whose learning isn't off suggest documents for Agent Findings (and collections
           that allow it). You approve each one in Requests → Knowledge.</p>
         <p class="hint inline-hint">A new section size applies as documents change; use Re-index all to redo a source now.</p>
-        <div class="actions"><button (click)="saveCfg()">Save settings</button> @if (cfgNote()) { <span class="hint">{{ cfgNote() }}</span> }</div>
+        <hq-form-save [of]="savingCfg" [changed]="savingCfg.changed()" (save)="saveCfg()" (cancel)="cfg.set(savingCfg.original())" />
       }
     </aside>
   </div>`,
@@ -370,12 +368,28 @@ export class KnowledgePage implements OnInit, OnDestroy {
   searched = signal(false);
   cfg = signal<KnowledgeSettings | null>(null);
   embedModel = signal<string>('');  // the library embeds with memory's model (Settings → Memory)
-  cfgNote = signal('');
   proposing = signal(false);
   proposeNote = signal('');
   busy = computed(() => this.sources().some(s => s.status === 'indexing' || s.status === 'queued'));
 
   draft: Partial<KnowledgeSource> = {};
+  saving = new Saving<KnowledgeCollection>(() => this.editing() ? this.current() : null, ['docs', 'chunks', 'sources']);
+  savingSource = new Saving<{ source: KnowledgeSource; include: string; exclude: string }>(() => {
+    const source = this.editSource();
+    return source && { source, include: this.incText, exclude: this.excText };
+  });
+  savingCfg = new Saving<KnowledgeSettings>(() => this.cfg());
+  leaveCollection() {
+    return leaveUnsaved(this.saving.changed(), this.current()?.name || 'this collection') && this.leaveSource();
+  }
+  private leaveSource() { return leaveUnsaved(this.savingSource.changed(), this.editSource()?.name || 'this source'); }
+  leave() { return this.leaveCollection() && leaveUnsaved(this.savingCfg.changed(), 'the library settings'); }
+  startEditing() { this.editing.set(true); this.saving.start(); }
+  closeEdit(ask = false) {
+    if (ask && !leaveUnsaved(this.saving.changed(), this.current()?.name || 'this collection')) return;
+    this.current.set(this.saving.original());
+    this.editing.set(false);
+  }
   incText = '';
   excText = '';
   docFilter = '';
@@ -387,7 +401,7 @@ export class KnowledgePage implements OnInit, OnDestroy {
 
   ngOnInit() {
     this.loadCollections();
-    this.api.knowledgeSettings().subscribe(c => this.cfg.set(c));
+    this.api.knowledgeSettings().subscribe(c => { this.cfg.set(c); this.savingCfg.start(); });
     this.api.memorySettings().subscribe(m => this.embedModel.set(m.embedding_provider_id ? m.embedding_model : ''));
     // While something is indexing, keep the counts and statuses fresh.
     this.timer = setInterval(() => { if (this.busy()) this.refreshCurrent(); }, 3000);
@@ -401,14 +415,15 @@ export class KnowledgePage implements OnInit, OnDestroy {
   addTitle(k: SourceKind) { return { obsidian: 'Obsidian vault (Git)', git: 'Git repository', share: 'Network share (SMB / NFS)', url: 'Web page', upload: 'Uploaded files' }[k]; }
   sourceKind(d: KnowledgeDoc) { return this.sources().find(s => s.id === d.source_id)?.kind; }
 
-  loadCollections(selectId?: string) {
+  loadCollections(selectId?: string, then?: () => void) {
     this.api.collections().subscribe(list => {
       this.collections.set(list);
       const id = selectId ?? this.current()?.id;
       const pick = list.find(c => c.id === id) ?? list[0] ?? null;
       if (pick && pick.id !== this.current()?.id) this.select(pick);
-      else if (pick) this.current.set({ ...pick });
+      else if (pick) { if (!this.editing()) this.current.set({ ...pick }); }
       else this.current.set(null);
+      then?.();
     });
   }
 
@@ -449,10 +464,10 @@ export class KnowledgePage implements OnInit, OnDestroy {
   }
 
   newCollection() {
+    if (!this.leaveCollection()) return;
     this.api.createCollection({ name: this.newName.trim() }).subscribe(c => {
       this.newName = '';
-      this.loadCollections(c.id);
-      this.editing.set(true);
+      this.loadCollections(c.id, () => this.startEditing());
     });
   }
 
@@ -466,7 +481,7 @@ export class KnowledgePage implements OnInit, OnDestroy {
   }
 
   saveCollection(c: KnowledgeCollection) {
-    this.api.updateCollection(c).subscribe(() => { this.editing.set(false); this.loadCollections(c.id); });
+    this.saving.run(this.api.updateCollection(c), x => { this.current.set({ ...c, ...x }); this.loadCollections(c.id); });
   }
 
   removeCollection(c: KnowledgeCollection) {
@@ -475,6 +490,8 @@ export class KnowledgePage implements OnInit, OnDestroy {
   }
 
   startAdd(kind: SourceKind) {
+    if (!this.leaveSource()) return;
+    this.editSource.set(null);  // both use the exclude box
     this.error.set('');
     this.excText = '';
     this.draft = { kind: kind === 'obsidian' ? 'git' : kind, obsidian: kind === 'obsidian', name: '',
@@ -501,6 +518,12 @@ export class KnowledgePage implements OnInit, OnDestroy {
     '**/~$*', '**/._*'];
 
   startEdit(x: KnowledgeSource) {
+    if (!this.leaveSource()) return;
+    this.adding.set(null);
+    this.showSource(x);
+    this.savingSource.start();
+  }
+  private showSource(x: KnowledgeSource) {
     this.incText = x.include.join('\n');
     this.excText = x.exclude.join('\n');
     this.editSource.set({ ...x, token: '' });
@@ -509,10 +532,7 @@ export class KnowledgePage implements OnInit, OnDestroy {
   saveSource() {
     const e = this.editSource()!;
     const body = { ...e, include: lines(this.incText), exclude: lines(this.excText), token: e.token ? e.token : null };
-    this.api.updateSource(body).subscribe({
-      next: () => { this.editSource.set(null); this.loadSources(); },
-      error: err => alert(err.error?.detail ?? 'Could not save'),
-    });
+    this.savingSource.run(this.api.updateSource(body), x => { this.showSource({ ...e, ...x }); this.loadSources(); });
   }
 
   removeSource(x: KnowledgeSource) {
@@ -577,9 +597,6 @@ export class KnowledgePage implements OnInit, OnDestroy {
   }
 
   saveCfg() {
-    this.api.saveKnowledgeSettings(this.cfg()!).subscribe({
-      next: c => { this.cfg.set(c); this.cfgNote.set('Saved.'); },
-      error: e => this.cfgNote.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.savingCfg.run(this.api.saveKnowledgeSettings(this.cfg()!), c => this.cfg.set(c));
   }
 }

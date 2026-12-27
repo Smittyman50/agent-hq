@@ -3,12 +3,13 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, LearningSettings, ProviderInfo, Reflection } from './api.service';
 import { ModelPicker } from './model-picker';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 import { Workspace } from './workspace';
 
 /** The learning loop: when agents look back at their work, and what came of it. */
 @Component({
   selector: 'hq-learning',
-  imports: [FormsModule, RouterLink, ModelPicker],
+  imports: [FormsModule, RouterLink, ModelPicker, FormSave],
   template: `
   <div class="memory-layout">
     <section class="mem-main">
@@ -101,8 +102,7 @@ import { Workspace } from './workspace';
           <h3>Lessons</h3>
           <label class="check"><input type="checkbox" [(ngModel)]="c.lessons_to_memory"> Save lessons to memory (agents with memory on)</label>
         }
-        <div class="actions"><button (click)="save()">Save settings</button></div>
-        @if (notice()) { <p class="hint">{{ notice() }}</p> }
+        <hq-form-save [of]="saving" [changed]="saving.changed()" (save)="save()" (cancel)="cfg.set(saving.original())" />
       }
     </aside>
   </div>`,
@@ -115,12 +115,13 @@ export class LearningPage implements OnInit, OnDestroy {
   maxPerDay = signal(0);
   cfg = signal<LearningSettings | null>(null);
   providers = signal<ProviderInfo[]>([]);
-  notice = signal('');
+  saving = new Saving<LearningSettings>(() => this.cfg());
+  leave() { return leaveUnsaved(this.saving.changed(), 'the learning settings'); }
   private timer?: ReturnType<typeof setInterval>;
 
   ngOnInit() {
     this.load();
-    this.api.learningSettings().subscribe(c => this.cfg.set(c));
+    this.api.learningSettings().subscribe(c => { this.cfg.set(c); this.saving.start(); });
     this.api.providers().subscribe(p => this.providers.set(p));
     this.timer = setInterval(() => this.load(), 15000);
   }
@@ -133,16 +134,12 @@ export class LearningPage implements OnInit, OnDestroy {
   }
 
   save() {
-    this.notice.set('');
-    this.api.saveLearningSettings(this.cfg()!).subscribe({
-      next: c => { this.cfg.set(c); this.notice.set('Saved.'); this.load(); },
-      error: e => this.notice.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.saving.run(this.api.saveLearningSettings(this.cfg()!), c => { this.cfg.set(c); this.load(); });
   }
 
   run(r: Reflection) {
     this.api.runReflection(r.id).subscribe({
-      next: () => { this.notice.set(''); this.patch(r.id, { status: 'running' }); setTimeout(() => this.load(), 3000); },
+      next: () => { this.patch(r.id, { status: 'running' }); setTimeout(() => this.load(), 3000); },
       error: e => alert(e.error?.detail ?? 'Could not start it'),
     });
   }

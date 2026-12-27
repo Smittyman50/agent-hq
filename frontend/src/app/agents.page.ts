@@ -7,20 +7,21 @@ import { Avatar } from './avatar';
 import { Voice } from './voice';
 import { VoicePicker } from './voice-picker';
 import { VOICE_OPTIONS } from './chat-voice';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 
 @Component({
   selector: 'hq-agents',
-  imports: [FormsModule, ModelPicker, Avatar, RouterLink, VoicePicker],
+  imports: [FormsModule, ModelPicker, Avatar, RouterLink, VoicePicker, FormSave],
   template: `
   <div class="split">
     <aside class="list">
       <div class="list-head">
         <h2>Agents</h2>
-        <button (click)="edit(null)">+ New</button>
+        <button (click)="pick(null)">+ New</button>
       </div>
       @for (a of agents(); track a.id) {
         <button class="row" [class.active]="draft()?.id === a.id" [class.muted]="!a.enabled"
-                (click)="edit(a)">
+                (click)="pick(a)">
           <span class="row-with-avatar"><hq-avatar [agent]="a" [size]="34" />
             <span class="row-text">
               <span class="name">{{ a.name }} @if (a.is_default) {<span class="pill">default</span>}</span>
@@ -400,8 +401,7 @@ import { VOICE_OPTIONS } from './chat-voice';
         </div>
 
         @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions">
-          <button type="submit">Save</button>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" (cancel)="cancel()">
           @if (d.id) {
             <button type="button" class="ghost" (click)="chat(d)">Chat</button>
             @if (savedEnabled(d)) {
@@ -411,7 +411,7 @@ import { VOICE_OPTIONS } from './chat-voice';
                       title="Deletes the agent and its conversations, schedules, memories and skills for good">Delete permanently</button>
             }
           }
-        </div>
+        </hq-form-save>
       </form>
     } @else {
       <div class="empty">Select an agent or create a new one.</div>
@@ -425,6 +425,13 @@ export class AgentsPage implements OnInit {
   agents = signal<AgentDef[]>([]);
   servers = signal<ToolServer[]>([]);
   draft = signal<AgentDef | null>(null);
+  saving = new Saving<AgentDef>(() => this.draft(), ['avatar_version', 'avatar_animated']);  // avatars are stored at once
+  leave() { return leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new agent'); }
+  pick(a: AgentDef | null) { if (this.leave()) this.edit(a); }
+  cancel() {
+    if (!this.draft()?.id) { this.draft.set(null); return; }
+    this.show(this.saving.original());
+  }
   ctx = signal<AgentContextInfo | null>(null);
   private loadCtx(id?: string | null) {
     this.ctx.set(null);
@@ -691,6 +698,7 @@ export class AgentsPage implements OnInit {
         this.resBusy.set(false);
         this.servers.update(list => [...list, ...r.servers.map(t => ({ ...t, resource_id: r.id }) as unknown as ToolServer)]);
         this.toggleRes(d, r);
+        this.saving.absorb(a => { if (!this.hasRes(a, r)) this.toggleRes(a, r); });  // the server gave it to the agent already
         this.resources.update(list => [...list, r]);
         this.api.servers().subscribe(s => this.servers.set(s));
         if (r.error) this.error.set(`${r.name} was created, but: ${r.error}`);
@@ -717,7 +725,21 @@ export class AgentsPage implements OnInit {
 
   edit(a: AgentDef | null) {
     this.error.set('');
-    const d = a ? structuredClone(a) : blankAgent();
+    const d = this.filled(a ? structuredClone(a) : blankAgent());
+    if (!a) d.provider_id = this.providers().find(p => p.enabled)?.id ?? null;
+    this.show(d);
+    this.saving.start(!a);
+    this.loadCtx(a?.id);
+  }
+
+  private show(d: AgentDef) {
+    this.lastLevel = this.reasoningLevel(d);
+    this.draft.set(d);
+    this.checkThinking();
+  }
+
+  /** With the defaults for settings an older agent doesn't have. */
+  private filled(d: AgentDef): AgentDef {
     d.subagent_mode ??= 'off';
     d.learning_mode ??= 'propose';
     d.use_profile ??= true;
@@ -729,13 +751,9 @@ export class AgentsPage implements OnInit {
     d.sees_images ??= false;
     d.goal_team_size ??= 1;
     d.thinking ??= '';
-    this.lastLevel = this.reasoningLevel(d);
     d.subagent_limits = { ...defaultSubagentLimits(), ...(d.subagent_limits ?? {}) };
     d.subagent_limits.models ??= [];
-    if (!a) d.provider_id = this.providers().find(p => p.enabled)?.id ?? null;
-    this.draft.set(d);
-    this.loadCtx(a?.id);
-    this.checkThinking();
+    return d;
   }
 
   uploadAvatar(d: AgentDef, ev: Event) {
@@ -772,10 +790,11 @@ export class AgentsPage implements OnInit {
   }
 
   save() {
-    const d = this.draft()!;
-    this.api.saveAgent(d).subscribe({
-      next: saved => { this.load(); this.draft.set(structuredClone(saved)); this.error.set(''); this.loadCtx(saved.id); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
+    this.error.set('');
+    this.saving.run(this.api.saveAgent(this.draft()!), saved => {
+      this.load();
+      this.draft.set(this.filled(structuredClone(saved)));
+      this.loadCtx(saved.id);
     });
   }
 

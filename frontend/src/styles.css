@@ -48,6 +48,10 @@ legend { color: var(--muted); padding: 0 4px; }
 .empty { display: grid; place-items: center; }
 .editor { padding: 20px 24px; overflow-y: auto; min-width: 0; }
 .editor h2 { margin-bottom: 16px; }
+/* The Save bar sticks to the bottom of what scrolls, so the space below comes after it instead of as padding. */
+.split > .editor, .split > * > .editor, .mem-side, .profile-main { padding-bottom: 0; }
+.split > .editor::after, .split > * > .editor::after, .mem-side::after, .profile-main::after { content: ''; display: block; height: 16px; flex: none; }
+.mem-side hq-setting-save { background: var(--panel); }
 .inline { display: flex; gap: 24px; } .actions { display: flex; gap: 8px; margin-top: 8px; }
 .error { color: var(--bad); }
 .tools { padding-left: 18px; color: var(--muted); } .tools code { color: var(--text); }

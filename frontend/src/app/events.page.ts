@@ -2,6 +2,7 @@ import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { AgentDef, Api, DeliveryDetail, DeliveryReply, DeliveryStatus, DeliverySummary, EventOutcome, Subscription, Thread, Webhook, WebhookSettings, blankSubscription, blankWebhook } from './api.service';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 
 const STATUS_LABEL: Record<DeliveryStatus, string> = {
   accepted: 'accepted', no_match: 'no match', cooldown: 'cooldown', duplicate: 'duplicate',
@@ -10,21 +11,21 @@ const STATUS_LABEL: Record<DeliveryStatus, string> = {
 
 @Component({
   selector: 'hq-events',
-  imports: [FormsModule],
+  imports: [FormsModule, FormSave],
   template: `
   <div class="split">
     <aside class="list">
-      <div class="list-head"><h2>Subscriptions</h2><button (click)="edit(null)">+ New</button></div>
+      <div class="list-head"><h2>Subscriptions</h2><button (click)="pick(null)">+ New</button></div>
       @for (x of subs(); track x.id) {
-        <button class="row" [class.active]="draft()?.id === x.id" [class.muted]="!x.enabled" (click)="edit(x)">
+        <button class="row" [class.active]="draft()?.id === x.id" [class.muted]="!x.enabled" (click)="pick(x)">
           <span class="name">{{ x.name }}</span>
           <span class="sub"><code>{{ x.topic_filter }}</code> → {{ agentName(x.agent_id) }}</span>
         </button>
       } @empty { <p class="hint">Subscribe an agent to MQTT topics or webhook events so they wake it up.</p> }
 
-      <div class="list-head"><h2>Webhooks</h2><button (click)="editHook(null)">+ New</button></div>
+      <div class="list-head"><h2>Webhooks</h2><button (click)="pickHook(null)">+ New</button></div>
       @for (h of hooks(); track h.id) {
-        <button class="row" [class.active]="hookDraft()?.id === h.id" [class.muted]="!h.enabled" (click)="editHook(h)">
+        <button class="row" [class.active]="hookDraft()?.id === h.id" [class.muted]="!h.enabled" (click)="pickHook(h)">
           <span class="name">{{ h.name }}</span>
           <span class="sub"><code>{{ h.topic_prefix }}…</code> · {{ h.auth_mode === 'gitea' ? 'Gitea signature' : 'token' }}</span>
         </button>
@@ -60,13 +61,12 @@ const STATUS_LABEL: Record<DeliveryStatus, string> = {
         }
         <label class="check"><input type="checkbox" name="enabled" [(ngModel)]="d.enabled"> Enabled</label>
         @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions">
-          <button type="submit">Save</button>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" (cancel)="cancel()">
           @if (d.id) {
             @if (d.thread_id) { <button type="button" class="ghost" (click)="open(d.thread_id)">Open conversation</button> }
             <button type="button" class="danger" (click)="remove(d)">Delete</button>
           }
-        </div>
+        </hq-form-save>
 
         <h3>Try it</h3>
         @if (pickable().length) {
@@ -118,14 +118,13 @@ const STATUS_LABEL: Record<DeliveryStatus, string> = {
           <span>Ask before tools that change things <small>turns this hook starts, and work they delegate, ask before any tool not marked read-only, even where your rules say allow</small></span></label>
         <label class="check"><input type="checkbox" name="henabled" [(ngModel)]="h.enabled"> Enabled</label>
         @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions">
-          <button type="submit">{{ h.id ? 'Save' : 'Create' }}</button>
+        <hq-form-save [of]="savingHook" [changed]="savingHook.changed()" [label]="h.id ? 'Save' : 'Create'" [submit]="true" (cancel)="cancelHook()">
           @if (h.id) {
             <button type="button" class="ghost" (click)="routeHook(h)">New subscription for it</button>
             <button type="button" class="ghost" (click)="rotate(h)">Rotate secret</button>
             <button type="button" class="danger" (click)="removeHook(h)">Delete</button>
           }
-        </div>
+        </hq-form-save>
 
         @if (cfg() && !cfg()!.encryption) {
           <p class="hint" style="padding: 10px 0 0"><span class="pill cooldown" style="margin-left: 0">not encrypted</span> Webhook secrets are stored as they are.
@@ -226,6 +225,16 @@ export class EventsPage implements OnInit {
   threads = signal<Thread[]>([]);
   draft = signal<Subscription | null>(null);
   hookDraft = signal<Webhook | null>(null);
+  saving = new Saving<Subscription>(() => this.draft());
+  savingHook = new Saving<Webhook>(() => this.hookDraft(), ['created_at', 'last_delivery_at', 'url', 'topic_prefix', 'has_secret', 'encrypted', 'secret']);
+  leave() {
+    return leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new subscription')
+      && leaveUnsaved(this.savingHook.changed(), this.hookDraft()?.name || 'the new webhook');
+  }
+  pick(x: Subscription | null) { if (this.leave()) this.edit(x); }
+  pickHook(h: Webhook | null) { if (this.leave()) this.editHook(h); }
+  cancel() { this.draft.set(this.draft()?.id ? this.saving.original() : null); }
+  cancelHook() { this.hookDraft.set(this.hookDraft()?.id ? this.savingHook.original() : null); }
   secret = signal('');
   error = signal('');
   testResult = signal('');
@@ -280,6 +289,7 @@ export class EventsPage implements OnInit {
     this.error.set(''); this.testResult.set(''); this.hookDraft.set(null); this.secret.set('');
     const first = this.enabledAgents().find(a => a.is_default) ?? this.enabledAgents()[0];
     this.draft.set(x ? structuredClone(x) : blankSubscription(first?.id ?? ''));
+    this.saving.start(!x);
     if (x) this.testTopic = x.topic_filter.replace('#', 'test').replace(/\+/g, 'x');
     this.previewText.set(null);
     this.loadPickable(x?.topic_filter ?? '');
@@ -310,10 +320,7 @@ export class EventsPage implements OnInit {
   }
 
   save() {
-    this.api.saveSubscription(this.draft()!).subscribe({
-      next: x => { this.load(); this.draft.set(structuredClone(x)); this.error.set(''); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.saving.run(this.api.saveSubscription(this.draft()!), x => { this.load(); this.draft.set(structuredClone(x)); });
   }
 
   remove(d: Subscription) {
@@ -328,7 +335,7 @@ export class EventsPage implements OnInit {
         this.load();
         this.api.subscriptions().subscribe(s => {
           const cur = s.find(x => x.id === this.draft()?.id);
-          if (cur) this.draft.set(structuredClone(cur));
+          if (cur && !this.saving.changed()) { this.draft.set(structuredClone(cur)); this.saving.rebase(); }
         });
       },
       error: e => this.testResult.set(e.error?.detail ?? 'Failed'),
@@ -340,6 +347,7 @@ export class EventsPage implements OnInit {
   editHook(h: Webhook | null) {
     this.error.set(''); this.draft.set(null); this.secret.set('');
     this.hookDraft.set(h ? structuredClone(h) : blankWebhook());
+    this.savingHook.start(!h);
     this.detail.set(null); this.hookResult.set(''); this.deliveries.set([]);
     if (h?.id) this.loadDeliveries(h);
   }
@@ -384,20 +392,22 @@ export class EventsPage implements OnInit {
   private shown(h: Webhook) {
     if (h.secret) this.secret.set(h.secret);
     this.hookDraft.set(structuredClone({ ...h, secret: null }));
+    this.savingHook.rebase();
     this.error.set('');
     this.load();
   }
 
   saveHook() {
-    this.api.saveWebhook(this.hookDraft()!).subscribe({
-      next: h => this.shown(h),
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.savingHook.run(this.api.saveWebhook(this.hookDraft()!), h => this.shown(h));
   }
 
   rotate(h: Webhook) {
     if (!confirm(`Make a new secret for ${h.name}? The current one stops working at once.`)) return;
-    this.api.rotateWebhook(h.id!).subscribe({ next: x => this.shown(x) });
+    this.api.rotateWebhook(h.id!).subscribe({ next: x => {
+      if (!this.savingHook.changed()) { this.shown(x); return; }
+      if (x.secret) this.secret.set(x.secret);  // keep what you're editing
+      this.load();
+    } });
   }
 
   removeHook(h: Webhook) {
@@ -406,11 +416,13 @@ export class EventsPage implements OnInit {
   }
 
   routeHook(h: Webhook) {
+    if (!this.leave()) return;
     this.edit(null);
     const d = this.draft()!;
     d.name = `${h.name} events`;
     d.topic_filter = `${h.topic_prefix}#`;
     this.draft.set({ ...d });
+    this.saving.start(true);
     this.testTopic = `${h.topic_prefix}test`;
     this.loadPickable(d.topic_filter);
   }

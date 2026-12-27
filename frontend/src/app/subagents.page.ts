@@ -3,12 +3,13 @@ import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, LiveSubagents, SubagentCaps } from './api.service';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 import { Workspace } from './workspace';
 
 /** Team-wide sub-agent caps (each agent's own limits are on its page), and what's running now. */
 @Component({
   selector: 'hq-subagents',
-  imports: [FormsModule, DatePipe, RouterLink],
+  imports: [FormsModule, DatePipe, RouterLink, FormSave],
   template: `
   <div class="editor wide">
     <h2>Sub-agents</h2>
@@ -28,9 +29,8 @@ import { Workspace } from './workspace';
           after an existing agent is always refused.</p>
         <p class="hint inline-hint">Where requests reach you besides the inbox (MQTT, Telegram) is set under
           <a routerLink="/settings/notifications">Notifications</a>.</p>
-        @if (msg()) { <p class="hint">{{ msg() }}</p> }
-        <div class="actions"><button type="submit">Save</button>
-          <a class="ghost-link" routerLink="/requests/subagents">Requests inbox ({{ ws.pendingRequests() }} pending)</a></div>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" (cancel)="caps.set(saving.original())">
+          <a class="ghost-link" routerLink="/requests/subagents">Requests inbox ({{ ws.pendingRequests() }} pending)</a></hq-form-save>
       </form>
     }
 
@@ -51,11 +51,12 @@ export class SubagentsPage implements OnInit, OnDestroy {
   ws = inject(Workspace);
   caps = signal<SubagentCaps | null>(null);
   live = signal<LiveSubagents | null>(null);
-  msg = signal('');
+  saving = new Saving<SubagentCaps>(() => this.caps());
+  leave() { return leaveUnsaved(this.saving.changed(), 'the sub-agent limits'); }
   private timer?: ReturnType<typeof setInterval>;
 
   ngOnInit() {
-    this.api.subagentCaps().subscribe(c => this.caps.set(c));
+    this.api.subagentCaps().subscribe(c => { this.caps.set(c); this.saving.start(); });
     this.poll();
     this.timer = setInterval(() => this.poll(), 5000);
   }
@@ -63,9 +64,6 @@ export class SubagentsPage implements OnInit, OnDestroy {
   poll() { this.api.liveSubagents().subscribe(l => this.live.set(l)); }
 
   save() {
-    this.api.saveSubagentCaps(this.caps()!).subscribe({
-      next: c => { this.caps.set(c); this.msg.set('Saved.'); },
-      error: e => this.msg.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.saving.run(this.api.saveSubagentCaps(this.caps()!), c => this.caps.set(c));
   }
 }

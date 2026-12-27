@@ -6,6 +6,7 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { Api, SettingGroup } from './api.service';
 import { Session } from './session';
 import { SettingEdits, SettingRows, SettingSave } from './setting-rows';
+import { leaveUnsaved, notSaved, savedAt } from './saving';
 
 interface SessionRow { id: string; ip: string; user_agent: string; created_at: string; last_seen_at: string; expires_at: string; current: boolean; }
 interface TokenRow { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; expires_at: string | null; }
@@ -74,9 +75,8 @@ interface EventRow { id: string; at: string; kind: string; username: string; ip:
     @if (stay().length) {
       <div class="stay">
         <hq-setting-rows [groups]="stay()" [(edits)]="stayEdits" />
-        @if (stayCount() || msg['stay']) {
-          <hq-setting-save [count]="stayCount()" [error]="msg['stay'] ?? ''" (save)="saveStay()" (cancel)="stayEdits.set({}); msg['stay'] = ''" />
-        }
+        <hq-setting-save [count]="stayCount()" [busy]="stayBusy()" [note]="stayNote()" [error]="msg['stay'] ?? ''" idle=""
+          (save)="saveStay()" (cancel)="stayEdits.set({}); msg['stay'] = ''" />
       </div>
     }
 
@@ -143,10 +143,15 @@ export class SecurityPage implements OnInit {
   stay = signal<SettingGroup[]>([]);
   stayEdits = signal<SettingEdits>({});
   stayCount = computed(() => Object.keys(this.stayEdits()).length);
+  stayBusy = signal(false);
+  stayNote = signal('');
+  leave() { return leaveUnsaved(this.stayCount() > 0, 'how long browsers stay signed in'); }
   saveStay() {
+    this.stayBusy.set(true); this.stayNote.set(''); this.msg['stay'] = '';
     this.api.saveSystemSettings(this.stayEdits()).subscribe({
-      next: t => { this.stay.set(t.find(x => x.id === 'security')?.groups ?? []); this.stayEdits.set({}); this.msg['stay'] = ''; this.load(); },
-      error: e => this.msg['stay'] = this.err(e),
+      next: t => { this.stay.set(t.find(x => x.id === 'security')?.groups ?? []); this.stayEdits.set({});
+        this.stayBusy.set(false); this.stayNote.set(savedAt()); this.load(); },
+      error: e => { this.stayBusy.set(false); this.msg['stay'] = notSaved(e); },
     });
   }
 

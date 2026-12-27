@@ -7,6 +7,7 @@ import { map } from 'rxjs';
 import { AnimateMode, AvatarSettings } from './avatar';
 import { Api, ProviderInfo, QueueInfo, SettingGroup, SettingTab, SystemStatus, WorkerInfo } from './api.service';
 import { SettingEdits, SettingRows, SettingSave } from './setting-rows';
+import { leaveUnsaved, notSaved, savedAt } from './saving';
 
 /** This browser's own setting, shown among the others (it isn't stored on the server). */
 const AVATARS = 'avatars';
@@ -129,6 +130,7 @@ export class SystemPage implements OnInit, OnDestroy {
       : { ...t, groups: [t.groups[0], mine, ...t.groups.slice(1)] }));
   }
 
+  leave() { return leaveUnsaved(this.count() > 0, 'System'); }
   cancel() { this.edits.set({}); this.note.set(''); this.error.set(''); }
   save() {
     const { [AVATARS]: avatars, ...rest } = this.edits();
@@ -136,9 +138,9 @@ export class SystemPage implements OnInit, OnDestroy {
     this.api.saveSystemSettings(rest).subscribe({
       next: t => {
         if (avatars !== undefined) this.avatars.set((avatars ?? this.avatars.start) as AnimateMode);
-        this.show(t); this.edits.set({}); this.busy.set(false); this.note.set('Saved.');
+        this.show(t); this.edits.set({}); this.busy.set(false); this.note.set(savedAt());
       },
-      error: e => { this.busy.set(false); this.error.set(e.error?.detail ?? 'Save failed'); },
+      error: e => { this.busy.set(false); this.error.set(notSaved(e)); },
     });
   }
 

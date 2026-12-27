@@ -1,6 +1,7 @@
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, GrokSignIn, ModelInfo, ProviderIn, ProviderInfo, ProviderKind } from './api.service';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 
 const KINDS: { kind: ProviderKind; label: string; url: string; urlHint: string; keyHint: string }[] = [
   { kind: 'ollama', label: 'Ollama', url: 'http://ollama-host:11434',
@@ -19,13 +20,13 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
 
 @Component({
   selector: 'hq-models',
-  imports: [FormsModule],
+  imports: [FormsModule, FormSave],
   template: `
   <div class="split">
     <aside class="list">
-      <div class="list-head"><h2>Model providers</h2><button (click)="edit(null)">+ New</button></div>
+      <div class="list-head"><h2>Model providers</h2><button (click)="pick(null)">+ New</button></div>
       @for (p of providers(); track p.id) {
-        <button class="row" [class.active]="draft()?.id === p.id" [class.muted]="!p.enabled" (click)="edit(p)">
+        <button class="row" [class.active]="draft()?.id === p.id" [class.muted]="!p.enabled" (click)="pick(p)">
           <span class="name">{{ p.name }} <span class="pill">{{ kindLabel(p.kind) }}</span></span>
           <span class="sub">@if (p.max_concurrent) { {{ p.max_concurrent }} slot{{ p.max_concurrent === 1 ? '' : 's' }} · }@if (p.one_model_at_a_time) { one model at a time · }@if (limitCount(p)) { {{ limitCount(p) }} per-model limit{{ limitCount(p) === 1 ? '' : 's' }} · }{{ signedInKind(p.kind)
             ? (signIn(p)?.connected ? signIn(p)?.account || 'signed in' : 'not signed in')
@@ -176,13 +177,12 @@ const SIGN_IN_KINDS: ProviderKind[] = ['chatgpt', 'grok'];
         }
         <label class="check"><input type="checkbox" name="enabled" [(ngModel)]="d.enabled"> Enabled</label>
         @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions">
-          <button type="submit">Save</button>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" (cancel)="cancel()">
           @if (d.id) {
             <button type="button" class="ghost" (click)="test()">List models</button>
             <button type="button" class="danger" (click)="remove()">Delete</button>
           }
-        </div>
+        </hq-form-save>
         @if (testing()) { <p class="hint">{{ testing() }}</p> }
         @if (models().length) {
           <h3>Available models ({{ models().length }})</h3>
@@ -210,6 +210,18 @@ export class ModelsPage implements OnInit, OnDestroy {
   checkingGrok = signal(false);
   modelLimits: { model: string; n: number }[] = [];
   modelWindows: { model: string; n: number }[] = [];
+  saving = new Saving<{ draft: ProviderIn; limits: { model: string; n: number }[]; windows: { model: string; n: number }[] }>(() => {
+    const draft = this.draft();
+    return draft && { draft, limits: this.modelLimits, windows: this.modelWindows };
+  });
+  leave() { return leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new provider'); }
+  pick(p: ProviderInfo | null) { if (this.leave()) this.edit(p); }
+  cancel() {
+    if (!this.draft()?.id) { this.draft.set(null); return; }
+    const was = this.saving.original();
+    this.modelLimits = was.limits; this.modelWindows = was.windows;
+    this.draft.set(was.draft);
+  }
   private grokTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit() { this.load(); }
@@ -232,6 +244,7 @@ export class ModelsPage implements OnInit, OnDestroy {
                          max_concurrent: p.max_concurrent ?? 0, one_model_at_a_time: !!p.one_model_at_a_time }
                      : { name: '', kind: 'ollama', base_url: '', enabled: true, api_key: '', max_concurrent: 0,
                          one_model_at_a_time: false });
+    this.saving.start(!p);
   }
 
   save() {
@@ -243,9 +256,10 @@ export class ModelsPage implements OnInit, OnDestroy {
     for (const r of this.modelWindows) {
       if (r.model?.trim() && r.n >= 1024) model_context_windows[r.model.trim()] = Math.floor(r.n);
     }
-    this.api.saveProvider({ ...this.draft()!, model_max_concurrent, model_context_windows }).subscribe({
-      next: p => { this.load(); this.edit(p); if (!this.signedInKind(p.kind) || this.signIn(p)?.connected) this.test(); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
+    this.error.set('');
+    this.saving.run(this.api.saveProvider({ ...this.draft()!, model_max_concurrent, model_context_windows }), p => {
+      this.load(); this.edit(p);
+      if (!this.signedInKind(p.kind) || this.signIn(p)?.connected) this.test();
     });
   }
 

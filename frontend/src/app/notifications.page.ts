@@ -3,6 +3,7 @@ import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { AgentDef, Api, ChannelLogRow, NoticeRoute, NoticeSettings, NoticeTypes, NotifyChannel, PairingCode } from './api.service';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 
 const KIND_LABEL: Record<string, string> = { telegram: 'Telegram', discord: 'Discord', mqtt: 'MQTT' };
 
@@ -13,7 +14,7 @@ function blankRoute(types: string[] = []): NoticeRoute {
 /** Where requests and alerts reach you (MQTT, Telegram, Discord), which ones, and who may answer. */
 @Component({
   selector: 'hq-notifications',
-  imports: [FormsModule, DatePipe, RouterLink],
+  imports: [FormsModule, DatePipe, RouterLink, FormSave],
   template: `
   <div class="split">
     <aside class="list">
@@ -26,7 +27,7 @@ function blankRoute(types: string[] = []): NoticeRoute {
         </select>
       </div>
       @for (c of channels(); track c.id) {
-        <button class="row" [class.active]="draft()?.id === c.id" [class.muted]="!c.enabled" (click)="edit(c)">
+        <button class="row" [class.active]="draft()?.id === c.id" [class.muted]="!c.enabled" (click)="pick(c)">
           <span class="name">{{ c.name }} <span class="pill">{{ kind(c.kind) }}</span>
             @if (c.last_error) { <span class="pill missing">error</span> }</span>
           <span class="sub">
@@ -43,8 +44,7 @@ function blankRoute(types: string[] = []): NoticeRoute {
             <input type="number" min="0" name="aph" [(ngModel)]="s.alerts_per_hour"></label>
           <label>Follow-ups for (minutes) <small>after you answer from a chat, the conversation's background reports go there too</small>
             <input type="number" min="0" name="ling" [(ngModel)]="s.linger_minutes"></label>
-          <div class="actions"><button type="submit" class="ghost">Save</button></div>
-          @if (cfgMsg()) { <p class="hint">{{ cfgMsg() }}</p> }
+          <hq-form-save [of]="savingCfg" [changed]="savingCfg.changed()" [submit]="true" [flat]="true" (cancel)="cfg.set(savingCfg.original())" />
         </form>
       }
     </aside>
@@ -126,13 +126,12 @@ function blankRoute(types: string[] = []): NoticeRoute {
         <div class="actions"><button type="button" class="ghost" (click)="d.routes.push(newRoute(d))">+ Rule</button></div>
 
         @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions">
-          <button type="submit">{{ d.id ? 'Save' : 'Create' }}</button>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [label]="d.id ? 'Save' : 'Create'" [submit]="true" (cancel)="cancel()">
           @if (d.id) {
             <button type="button" class="ghost" (click)="test(d)">Send a test</button>
             <button type="button" class="danger" (click)="remove(d)">Delete</button>
           }
-        </div>
+        </hq-form-save>
         @if (msg()) { <p class="hint">{{ msg() }}</p> }
 
         @if (d.id && d.chat) {
@@ -225,11 +224,19 @@ export class NotificationsPage implements OnInit {
   types = signal<NoticeTypes | null>(null);
   cfg = signal<NoticeSettings | null>(null);
   draft = signal<NotifyChannel | null>(null);
+  saving = new Saving<NotifyChannel>(() => this.draft(), ['chat', 'chat_thread_id', 'has_token', 'bot_username', 'invite_link',
+    'paired', 'topics', 'pairing_open', 'last_error', 'last_ok_at']);
+  savingCfg = new Saving<NoticeSettings>(() => this.cfg());
+  leave() {
+    return leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new channel') && leaveUnsaved(this.savingCfg.changed(), 'the notification settings');
+  }
+  /** Another channel. The settings under the list stay as they are. */
+  pick(c: NotifyChannel) { if (leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new channel')) this.edit(c); }
+  cancel() { this.draft.set(this.draft()?.id ? this.saving.original() : null); }
   log = signal<ChannelLogRow[]>([]);
   code = signal<PairingCode | null>(null);
   error = signal('');
   msg = signal('');
-  cfgMsg = signal('');
   groups = [
     { key: 'request', label: 'Requests' }, { key: 'alert', label: 'Alerts' },
     { key: 'info', label: 'For your information' }, { key: 'decision', label: 'Decision echoes' },
@@ -238,7 +245,7 @@ export class NotificationsPage implements OnInit {
 
   ngOnInit() {
     this.api.noticeTypes().subscribe(t => this.types.set(t));
-    this.api.noticeSettings().subscribe(s => this.cfg.set(s));
+    this.api.noticeSettings().subscribe(s => { this.cfg.set(s); this.savingCfg.start(); });
     this.api.agents().subscribe(a => this.agents.set(a.filter(x => x.enabled)));
     this.reload();
   }
@@ -255,17 +262,20 @@ export class NotificationsPage implements OnInit {
   kind(k: string) { return KIND_LABEL[k] ?? k; }
 
   add(kind: string) {
-    if (!kind) { return; }
+    if (!kind || !leaveUnsaved(this.saving.changed(), this.draft()?.name || 'the new channel')) { return; }
     const chat = kind !== 'mqtt';
     this.code.set(null); this.error.set(''); this.msg.set(''); this.log.set([]);
     this.draft.set({ name: KIND_LABEL[kind] ?? kind, message_content: false, kind: kind as NotifyChannel['kind'], enabled: true,
       decisions_allowed: chat, default_agent_id: null, topic: '', token: '',
       routes: [blankRoute(chat ? this.types()?.default_chat_types : [])] });
+    this.saving.start(true);
   }
 
   edit(c: NotifyChannel, reset = true) {
     if (reset) { this.code.set(null); this.error.set(''); this.msg.set(''); }
-    this.draft.set(structuredClone({ ...c, token: '' }));
+    const now = structuredClone({ ...c, token: '' });
+    if (reset) { this.draft.set(now); this.saving.start(!c.id); }
+    else { this.draft.set(this.saving.changed() ? this.saving.merge(now) : now); this.saving.rebase(now); }
     if (c.id) { this.api.channelLog(c.id).subscribe(l => this.log.set(l)); }
   }
 
@@ -279,9 +289,10 @@ export class NotificationsPage implements OnInit {
   save() {
     const d = this.draft()!;
     this.error.set(''); this.msg.set('');
-    this.api.saveChannel(d).subscribe({
-      next: c => { this.msg.set(d.id ? 'Saved.' : (c.chat ? 'Created. Now pair your account.' : 'Created.')); this.reload(c.id); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
+    this.saving.run(this.api.saveChannel(d), c => {
+      this.draft.set(structuredClone({ ...c, token: '' }));
+      this.reload(c.id);
+      return !d.id && c.chat ? 'Now pair your account.' : '';
     });
   }
 
@@ -326,9 +337,6 @@ export class NotificationsPage implements OnInit {
   }
 
   saveCfg() {
-    this.api.saveNoticeSettings(this.cfg()!).subscribe({
-      next: s => { this.cfg.set(s); this.cfgMsg.set('Saved.'); },
-      error: e => this.cfgMsg.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.savingCfg.run(this.api.saveNoticeSettings(this.cfg()!), s => this.cfg.set(s));
   }
 }

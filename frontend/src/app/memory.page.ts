@@ -3,12 +3,13 @@ import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AgentDef, Api, Embedder, MemoryItem, MemoryKind, MemoryScope, MemorySettings, MemoryStats, ProviderInfo } from './api.service';
 import { ModelPicker } from './model-picker';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 
 interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScope; agent_id: string | null; }
 
 @Component({
   selector: 'hq-memory',
-  imports: [FormsModule, DatePipe, DecimalPipe, ModelPicker],
+  imports: [FormsModule, DatePipe, DecimalPipe, ModelPicker, FormSave],
   template: `
   <div class="memory-layout">
     <section class="mem-main">
@@ -38,11 +39,9 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
                 @for (a of agents(); track a.id) { <option [value]="a.id">{{ a.name }}</option> }
               </select>
             }
-            <span class="spacer"></span>
-            <button type="submit">{{ d.id ? 'Save' : 'Add memory' }}</button>
-            <button type="button" class="ghost" (click)="draft.set(null)">Cancel</button>
           </div>
-          @if (error()) { <p class="error">{{ error() }}</p> }
+          <hq-form-save [of]="savingDraft" [changed]="savingDraft.changed()" [label]="d.id ? 'Save' : 'Add memory'" [submit]="true"
+            [flat]="true" [closable]="true" (cancel)="draft.set(null)" />
         </form>
       }
 
@@ -128,7 +127,7 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
                   @if (e.checked_at) { · checked {{ e.checked_at | date:'h:mm:ss a' }} }
                   · {{ e.cpus }} CPUs, {{ e.memory_gb }} GB</p>
                 @if (e.status === 'ready' && !e.in_use) {
-                  <p class="hint inline-hint">Save settings to switch memory to it.</p>
+                  <p class="hint inline-hint">Save to switch memory to it.</p>
                 }
                 <div class="actions">
                   <button class="ghost" (click)="embAct('check')" [disabled]="embBusy()">Check now</button>
@@ -173,13 +172,12 @@ interface Draft { id?: string; text: string; kind: MemoryKind; scope: MemoryScop
             @for (h of hours; track h) { <option [ngValue]="h">{{ h.toString().padStart(2, '0') }}:00</option> }
           </select>
         </div>
-        <div class="actions">
-          <button (click)="saveSettings()">Save settings</button>
+        @if (notice()) { <p class="hint">{{ notice() }}</p> }
+        <hq-form-save [of]="saving" [changed]="saving.changed()" (save)="saveSettings()" (cancel)="cancelSettings()">
           <button class="ghost" (click)="reembed()" [disabled]="!cfg()?.embedding_model"
             title="Embed the memories that don't have an embedding from the current model yet. Ones that already do are left alone.">Embed missing</button>
           <button class="ghost" (click)="tidy()">Tidy up now</button>
-        </div>
-        @if (notice()) { <p class="hint">{{ notice() }}</p> }
+        </hq-form-save>
       }
     </aside>
   </div>`,
@@ -195,7 +193,10 @@ export class MemoryPage implements OnInit, OnDestroy {
   cfg = signal<MemorySettings | null>(null);
   stats = signal<MemoryStats | null>(null);
   draft = signal<Draft | null>(null);
-  error = signal('');
+  savingDraft = new Saving<Draft>(() => this.draft());
+  saving = new Saving<MemorySettings>(() => this.toSave());
+  leave() { return this.leaveDraft() && leaveUnsaved(this.saving.changed(), 'the memory settings'); }
+  private leaveDraft() { return leaveUnsaved(this.savingDraft.changed(), this.draft()?.id ? 'this memory' : 'the new memory'); }
   notice = signal('');
   query = '';
   scope = '';
@@ -226,7 +227,7 @@ export class MemoryPage implements OnInit, OnDestroy {
     this.load();
     this.api.agents().subscribe(a => this.agents.set(a));
     this.api.providers().subscribe(p => this.providers.set(p));
-    this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.savedCfg = { ...c }; this.syncSource(); });
+    this.api.memorySettings().subscribe(c => this.showSettings(c));
     this.loadStats();
   }
 
@@ -239,6 +240,22 @@ export class MemoryPage implements OnInit, OnDestroy {
       next: e => this.showEmbedder(e),
       error: () => this.emb.set(null),
     });
+  }
+  private showSettings(c: MemorySettings) {
+    this.cfg.set(c); this.savedCfg = { ...c };
+    this.saving.start(false, c);
+    this.syncSource();
+  }
+  /** What Save sends: with the local embedder, once it's ready, if that's what's chosen. */
+  private toSave(): MemorySettings | null {
+    const c = this.cfg(), e = this.emb();
+    return c && this.source() === this.LOCAL && e?.enabled && e.status === 'ready' && e.provider_id && !e.in_use
+      ? { ...c, embedding_provider_id: e.provider_id, embedding_model: e.model } : c;
+  }
+  cancelSettings() {
+    const c = this.saving.original(), id = c.embedding_provider_id;
+    this.cfg.set(c);
+    this.source.set(id && id === this.emb()?.provider_id ? this.LOCAL : id);
   }
   /** Show the provider memory actually uses (the local embedder's as "Local embedder"). */
   private syncSource() {
@@ -268,7 +285,7 @@ export class MemoryPage implements OnInit, OnDestroy {
       this.embForm = { model: e.model, cpus: e.cpus, memory_gb: e.memory_gb, use_for_memory: true };
     }
     if (was && was.in_use !== e.in_use) {  // it switched memory over: show the new choice
-      this.api.memorySettings().subscribe(c => { this.cfg.set(c); this.savedCfg = { ...c }; this.syncSource(); });
+      this.api.memorySettings().subscribe(c => this.showSettings(c));
       this.api.providers().subscribe(p => this.providers.set(p));
       this.loadStats();
     }
@@ -331,20 +348,25 @@ export class MemoryPage implements OnInit, OnDestroy {
     }
   }
 
-  newMemory() { this.error.set(''); this.draft.set({ text: '', kind: 'fact', scope: 'team', agent_id: null }); }
+  newMemory() {
+    if (!this.leaveDraft()) return;
+    this.draft.set({ text: '', kind: 'fact', scope: 'team', agent_id: null });
+    this.savingDraft.start(true);
+  }
   edit(m: MemoryItem) {
-    this.error.set('');
-    this.draft.set({ id: m.id, text: m.text, kind: m.kind, scope: m.scope === 'thread' ? 'team' : m.scope, agent_id: m.agent_id });
+    if (this.leaveDraft()) this.showDraft(m);
+  }
+  private showDraft(m: MemoryItem) {
+    const d: Draft = { id: m.id, text: m.text, kind: m.kind, scope: m.scope, agent_id: m.agent_id };
+    this.draft.set({ ...d, scope: d.scope === 'thread' ? 'team' : d.scope });
+    this.savingDraft.start(false, d);  // saving one conversation's memory gives it to the team, which is a change
   }
 
   saveDraft() {
     const d = this.draft()!;
     const body = { text: d.text, kind: d.kind, scope: d.scope, agent_id: d.scope === 'agent' ? d.agent_id : null };
     const req = d.id ? this.api.editMemory(d.id, body) : this.api.addMemory(body);
-    req.subscribe({
-      next: () => { this.draft.set(null); this.load(); this.loadStats(); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.savingDraft.run(req, m => { this.showDraft(m); this.load(); this.loadStats(); });
   }
 
   confirm(m: MemoryItem) { this.api.confirmMemory(m.id).subscribe(() => this.load()); }
@@ -360,21 +382,15 @@ export class MemoryPage implements OnInit, OnDestroy {
   }
 
   saveSettings() {
-    const e = this.emb(), c = this.cfg()!;
-    if (this.source() === this.LOCAL && e?.enabled && e.status === 'ready' && e.provider_id) {
-      c.embedding_provider_id = e.provider_id; c.embedding_model = e.model;
-    }
     const before = this.embeddingKey(this.savedCfg);
-    this.api.saveMemorySettings(this.cfg()!).subscribe({
-      next: c => {
-        const changed = before !== this.embeddingKey(c);
-        this.cfg.set(c); this.savedCfg = { ...c };
-        this.notice.set(changed && c.embedding_model
-          ? `Saved. Memories and knowledge documents are being embedded with ${c.embedding_model} in the background.`
-          : changed ? 'Saved. Search now uses keywords only.' : 'Saved.');
-        this.loadStats();
-      },
-      error: e => this.notice.set(e.error?.detail ?? 'Save failed'),
+    this.notice.set('');
+    this.saving.run(this.api.saveMemorySettings(this.toSave()!), c => {
+      const changed = before !== this.embeddingKey(c);
+      this.cfg.set(c); this.savedCfg = { ...c };
+      this.loadStats();
+      if (!changed) return '';
+      return c.embedding_model ? `Memories and knowledge documents are being embedded with ${c.embedding_model} in the background.`
+        : 'Search now uses keywords only.';
     });
   }
   reembed() {

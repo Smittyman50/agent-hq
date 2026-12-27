@@ -1,12 +1,14 @@
 import { Component, EventEmitter, Input, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, HostKey, LabOverview, LabSetup, LabSetupReply } from './api.service';
+import { SettingSave } from './setting-rows';
+import { leaveUnsaved, notSaved, savedAt } from './saving';
 
 /** Lab setup: what every lab tools instance shares. The inventory, your CA certificate, the
  *  SSH key Agent HQ made for the ssh integration, and the host keys you trust. */
 @Component({
   selector: 'hq-lab-setup',
-  imports: [FormsModule],
+  imports: [FormsModule, SettingSave],
   template: `
   <form class="editor" (ngSubmit)="save()">
     <h2>Lab setup</h2>
@@ -28,10 +30,8 @@ import { Api, HostKey, LabOverview, LabSetup, LabSetupReply } from './api.servic
     @for (w of warnings(); track w) { <p class="hint inline-hint">⚠ {{ w }}</p> }
     @if (note()) { <p class="hint inline-hint">{{ note() }}</p> }
     @if (error()) { <p class="error">{{ error() }}</p> }
-    <div class="actions save-row">
-      <button type="submit" [disabled]="busy() || !dirty()">{{ busy() ? 'Saving…' : 'Save' }}</button>
-      <button type="button" class="ghost" (click)="revert()" [disabled]="busy() || !dirty()">Discard changes</button>
-    </div>
+    <hq-setting-save class="save-row" [submit]="true" [changed]="dirty()" [busy]="saving() === 'setup'" [blocked]="busy()"
+      [note]="saved().setup" [error]="failed().setup" idle="" (cancel)="revert(); failed.set(none)" />
 
     <fieldset><legend>SSH key</legend>
       <p class="hint inline-hint">For the <b>ssh</b> integration of write instances: restarting allow-listed services and
@@ -77,13 +77,12 @@ import { Api, HostKey, LabOverview, LabSetup, LabSetupReply } from './api.servic
       }
       <details><summary class="muted small">known_hosts</summary>
         <textarea name="known" rows="5" spellcheck="false" [(ngModel)]="known"></textarea>
-        <div class="actions">
-          <button type="button" class="ghost" (click)="saveKnown()" [disabled]="busy() || known === setup().known_hosts">Save known_hosts</button>
-        </div>
+        <hq-setting-save [flat]="true" [changed]="known !== setup().known_hosts" [busy]="saving() === 'known'" [blocked]="busy()"
+          [note]="saved().known" [error]="failed().known" idle="" (save)="saveKnown()" (cancel)="known = setup().known_hosts; failed.set(none)" />
       </details>
     </fieldset>
   </form>`,
-  styles: [`.save-row { margin-bottom: 20px; }
+  styles: [`.save-row { margin-bottom: 12px; }
             .small-btn { padding: 2px 8px; font-size: 12px; margin: -4px 0 10px; }
             .hostkey { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 4px 0; }
             .hostkey label.check { margin: 0; }
@@ -102,33 +101,60 @@ export class LabSetupComponent implements OnInit {
   error = signal(''); note = signal(''); warnings = signal<string[]>([]);
   keys = signal<HostKey[]>([]);
   picked = new Set<string>();
+  /** The two Save buttons: which is saving, when each was saved, and why it wasn't. */
+  readonly none = { setup: '', known: '' };
+  saving = signal<'' | 'setup' | 'known'>('');
+  saved = signal(this.none);
+  failed = signal(this.none);
+  leave() { return leaveUnsaved(this.dirty() || this.known !== this.setup().known_hosts, 'Lab setup'); }
 
   ngOnInit() {
     if (this.overview) this.apply(this.overview.setup);
     else this.api.labOverview().subscribe({ next: o => this.apply(o.setup), error: this.fail });
   }
 
-  private apply(s: LabSetup) { this.setup.set(s); this.revert(); }
-  revert() { const s = this.setup(); this.inventory = s.inventory; this.ca = s.ca_pem; this.known = s.known_hosts; }
+  /** What the server has now. What you're still editing stays, except what was just saved. */
+  private apply(s: LabSetup, saved = '') {
+    const editing = this.dirty() && saved !== 'setup', known = this.known !== this.setup().known_hosts && saved !== 'known';
+    this.setup.set(s);
+    if (!editing) this.revert();
+    if (!known) this.known = s.known_hosts;
+  }
+  revert() { const s = this.setup(); this.inventory = s.inventory; this.ca = s.ca_pem; }
   dirty() { const s = this.setup(); return this.inventory !== s.inventory || this.ca.trim() !== s.ca_pem.trim(); }
 
   private fail = (e: any) => { this.busy.set(false); this.scanning.set(false); this.error.set(e.error?.detail ?? 'That didn\'t work'); };
   private done = (r: LabSetupReply) => {
     this.busy.set(false); this.apply(r.setup); this.warnings.set(r.warnings);
     this.note.set(r.recreated.length ? `Saved. Restarted ${r.recreated.join(', ')}.` : 'Saved.');
-    if (r.recreated.length) this.changed.emit(r.recreated);
+    this.restarted(r);
   };
+  private restarted(r: LabSetupReply) {
+    if (r.recreated.length) this.changed.emit(r.recreated);
+  }
   private start() { this.busy.set(true); this.error.set(''); this.note.set(''); }
 
   save() {
     const s = this.setup(), body: { inventory?: string; ca_pem?: string } = {};
     if (this.inventory !== s.inventory) body.inventory = this.inventory;
     if (this.ca.trim() !== s.ca_pem.trim()) body.ca_pem = this.ca;
-    this.start();
-    this.api.saveLabSetup(body).subscribe({ next: this.done, error: this.fail });
+    this.send('setup', body);
   }
 
-  saveKnown() { this.start(); this.api.saveLabSetup({ known_hosts: this.known }).subscribe({ next: this.done, error: this.fail }); }
+  private send(what: 'setup' | 'known', body: { inventory?: string; ca_pem?: string; known_hosts?: string }) {
+    this.start();
+    this.saving.set(what); this.saved.set(this.none); this.failed.set(this.none);
+    this.api.saveLabSetup(body).subscribe({
+      next: r => {
+        this.busy.set(false); this.saving.set(''); this.apply(r.setup, what); this.warnings.set(r.warnings);
+        this.saved.set({ ...this.none, [what]: savedAt(r.recreated.length ? `Restarted ${r.recreated.join(', ')}.` : '') });
+        this.restarted(r);
+      },
+      error: e => { this.busy.set(false); this.saving.set(''); this.failed.set({ ...this.none, [what]: notSaved(e) }); },
+    });
+  }
+
+  saveKnown() { this.send('known', { known_hosts: this.known }); }
 
   makeKey(replace: boolean) {
     if (replace && !confirm('Replace the SSH key? Hosts that trust the old public key must be given the new one.')) return;

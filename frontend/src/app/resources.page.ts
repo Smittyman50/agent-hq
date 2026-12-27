@@ -1,10 +1,12 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { DatePipe } from '@angular/common';
 import { AgentDef, Adoptable, Api, BlockedRequest, LabOverview, Resource, ResourceAction, ResourceKind, ResourceScope } from './api.service';
 import { LabFieldsComponent, LabForm, labDirty, labEnv, newLabForm } from './lab-fields';
 import { LabSetupComponent } from './lab-setup';
+import { SettingSave } from './setting-rows';
+import { leaveUnsaved, notSaved, savedAt } from './saving';
 
 const SEALED = 'enc:v1:';
 const KEPT = '(saved, encrypted)';
@@ -15,7 +17,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
 /** Desktops, workbenches, package servers and lab tools: create them, give them to agents, run their containers. */
 @Component({
   selector: 'hq-resources',
-  imports: [FormsModule, RouterLink, DatePipe, LabFieldsComponent, LabSetupComponent],
+  imports: [FormsModule, RouterLink, DatePipe, LabFieldsComponent, LabSetupComponent, SettingSave],
   template: `
   <div class="split">
     <aside class="list">
@@ -87,10 +89,8 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
           <textarea name="defaults" rows="6" [(ngModel)]="defaultsText"></textarea></label>
         <p class="hint inline-hint">{{ RULES_HELP }}</p>
         @if (error()) { <p class="error">{{ error() }}</p> }
-        <div class="actions save-row">
-          <button type="submit" [disabled]="busy() || defaultsText === savedDefaults">Save</button>
-          <button type="button" class="ghost" (click)="defaultsText = savedDefaults" [disabled]="defaultsText === savedDefaults">Discard changes</button>
-        </div>
+        <hq-setting-save class="save-row" [submit]="true" [changed]="defaultsText !== savedDefaults" [busy]="saving()" [blocked]="busy()"
+          [note]="saved()" [error]="failed()" idle="" (cancel)="defaultsText = savedDefaults; failed.set('')" />
         <fieldset><legend>Blocked lately <button type="button" class="ghost small-btn" (click)="openNetwork()">Refresh</button></legend>
           @for (b of allBlocked(); track b.workbench + b.host + b.port) {
             <div class="blocked">
@@ -235,11 +235,8 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
           </fieldset>
         }
 
-        <div class="actions save-row">
-          <button type="submit" [disabled]="!dirty(r) || busy()">{{ busy() ? 'Saving…' : 'Save' }}</button>
-          <button type="button" class="ghost" (click)="revert(r)" [disabled]="!dirty(r) || busy()">Discard changes</button>
-          @if (dirty(r)) { <span class="muted small">Unsaved changes</span> } @else if (saved()) { <span class="muted small">Saved</span> }
-        </div>
+        <hq-setting-save class="save-row" [submit]="true" [changed]="dirty(r)" [busy]="saving()" [blocked]="busy()"
+          [note]="saved()" [error]="failed()" idle="" (cancel)="revert(r); failed.set('')" />
 
         <fieldset><legend>Container</legend>
           @if (r.managed && r.token_current === false) {
@@ -307,7 +304,7 @@ interface NewResource { kind: ResourceKind; scope: ResourceScope; description: s
             .small-link { font-size: 12px; white-space: nowrap; }
             .starter { margin: 0 18px 8px; }
             .empty-group { border-bottom: 1px solid var(--line); padding-bottom: 4px; }
-            .save-row { margin-bottom: 20px; }
+            .save-row { margin-bottom: 12px; }
             .blocked { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; }
             .blocked .inline { display: flex; gap: 6px; }
             .blocked-head { display: flex; align-items: center; gap: 10px; margin: 12px 0 4px; }
@@ -340,7 +337,19 @@ export class ResourcesPage implements OnInit {
   edit: { description: string; scope: ResourceScope; network_access: boolean; agent_ids: string[]; egress_text: string;
           env_text: string; args_text: string } =
     { description: '', scope: 'dedicated', network_access: false, agent_ids: [], egress_text: '', env_text: '', args_text: '' };
-  saved = signal(false);
+  /** For the Save bar of the open form: being saved, when it was, and why it wasn't. */
+  saving = signal(false);
+  saved = signal('');
+  failed = signal('');
+  private setup = viewChild(LabSetupComponent);
+  /** Ask before unsaved changes are lost: to the open resource, the network rules or Lab setup. */
+  leave() {
+    const r = this.selected();
+    if (!leaveUnsaved(!!r && this.dirty(r), r?.name ?? '') || !leaveUnsaved(this.network() && this.defaultsText !== this.savedDefaults, 'the workbench network')
+      || !(this.setup()?.leave() ?? true)) return false;
+    this.saved.set(''); this.failed.set('');
+    return true;
+  }
   readonly RULES_HELP = 'A host (pypi.org: ports 80 and 443), *.domain (it and its subdomains), host:port '
     + '(or host:* for any port), an address (192.168.10.5) or a network (192.168.10.0/24:443; names that '
     + 'resolve into it count too).';
@@ -379,8 +388,7 @@ export class ResourcesPage implements OnInit {
   }
 
   openLabSetup() {
-    const cur = this.selected();
-    if (cur && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
+    if (!this.leave()) return;
     this.selectedId.set(null); this.creating.set(null); this.network.set(false); this.error.set('');
     this.labOverview.set(null);
     this.api.labOverview().subscribe({ next: o => { this.labOverview.set(o); this.labSetup.set(true); }, error: this.fail });
@@ -400,9 +408,8 @@ export class ResourcesPage implements OnInit {
   }
 
   select(r: Resource) {
-    const cur = this.selected();
-    if (cur && cur.id !== r.id && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
-    this.creating.set(null); this.network.set(false); this.labSetup.set(false); this.error.set(''); this.saved.set(false);
+    if (!this.leave()) return;
+    this.creating.set(null); this.network.set(false); this.labSetup.set(false); this.error.set('');
     this.selectedId.set(r.id);
     this.revert(r);
     this.blocked.set([]);
@@ -454,8 +461,7 @@ export class ResourcesPage implements OnInit {
   }
 
   openNetwork() {
-    const cur = this.selected();
-    if (cur && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
+    if (!this.leave()) return;
     this.selectedId.set(null); this.creating.set(null); this.labSetup.set(false); this.error.set('');
     this.network.set(true);
     this.api.egressNetwork().subscribe({
@@ -469,10 +475,10 @@ export class ResourcesPage implements OnInit {
   }
 
   saveDefaults() {
-    this.busy.set(true); this.error.set('');
+    this.saving.set(true); this.saved.set(''); this.failed.set('');
     this.api.setEgressDefaults(this.lines(this.defaultsText)).subscribe({
-      next: n => { this.busy.set(false); this.applyNetwork(n.defaults); this.allBlocked.set(n.blocked); },
-      error: this.fail,
+      next: n => { this.saving.set(false); this.applyNetwork(n.defaults); this.allBlocked.set(n.blocked); this.saved.set(savedAt()); },
+      error: e => { this.saving.set(false); this.failed.set(notSaved(e)); },
     });
   }
 
@@ -504,8 +510,7 @@ export class ResourcesPage implements OnInit {
   labChanged(r: Resource) { return !!r.lab && labDirty(this.labForm, r, this.labCatalog()); }
 
   startNew(kind: ResourceKind) {
-    const cur = this.selected();
-    if (cur && this.dirty(cur) && !confirm(`Discard your unsaved changes to ${cur.name}?`)) return;
+    if (!this.leave()) return;
     this.error.set(''); this.selectedId.set(null); this.network.set(false); this.labSetup.set(false);
     if (kind === 'lab' && !this.labOverview()) this.loadLab();
     this.creating.set({ kind, scope: kind === 'lab' ? 'shared' : 'dedicated', description: '', network_access: false,
@@ -553,13 +558,13 @@ export class ResourcesPage implements OnInit {
       steps.unshift(() => this.api.updateLab(r.id, { integrations: f.integrations, access: f.access,
                                                       env: labEnv(f, this.labCatalog()) }));
     }
-    this.busy.set(true); this.error.set(''); this.saved.set(false);
+    this.saving.set(true); this.busy.set(true); this.error.set(''); this.saved.set(''); this.failed.set('');
     const run = (i: number, last: Resource) => {
       if (i === steps.length) {
-        this.busy.set(false); this.put(last); this.revert(last); this.saved.set(true);
+        this.saving.set(false); this.busy.set(false); this.put(last); this.revert(last); this.saved.set(savedAt());
         return;
       }
-      steps[i]().subscribe({ next: x => run(i + 1, x), error: err => { this.fail(err); this.load(); } });
+      steps[i]().subscribe({ next: x => run(i + 1, x), error: err => { this.saving.set(false); this.busy.set(false); this.failed.set(notSaved(err)); this.load(); } });
     };
     run(0, r);
   }

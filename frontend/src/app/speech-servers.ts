@@ -3,6 +3,7 @@ import { Component, OnDestroy, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, RecordingCheck, RecordingFor, ServerVoice, SpeechServer, speakingModels } from './api.service';
 import { Icon } from './icon';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 import { Voice } from './voice';
 
 interface NewVoice {
@@ -10,10 +11,12 @@ interface NewVoice {
   sound: Blob | null; file: string; url: string; check: RecordingCheck | null;
 }
 
+interface ServerForm { id: string | null; name: string; url: string; key: string; has_key: boolean; enabled: boolean; listen_model: string; }
+
 /** Settings → Voice: your own speech servers, after the built-in one, and voices made from recordings on them. */
 @Component({
   selector: 'hq-speech-servers',
-  imports: [FormsModule, DatePipe, Icon],
+  imports: [FormsModule, DatePipe, Icon, FormSave],
   template: `
     @for (s of voice.info()?.servers ?? []; track s.id) {
       <section class="speech-server">
@@ -23,7 +26,7 @@ interface NewVoice {
             {{ !s.enabled ? 'off' : s.error ? 'not answering' : 'ready' }}</span>
           <span class="muted speech-url" [title]="s.url">{{ s.url }}</span>
           <span class="speech-acts"><button type="button" class="ghost" (click)="run(api.checkSpeechServer(s.id))" [disabled]="busy()">Check now</button>
-          <button type="button" class="ghost" (click)="edit(s)">Edit</button>
+          <button type="button" class="ghost" (click)="leave() && edit(s)">Edit</button>
           <button type="button" class="danger" (click)="remove(s)" [disabled]="busy()">Remove</button></span>
         </div>
         @if (s.error && s.enabled) { <p class="error">{{ s.error }}. Until it's back, the built-in server stands in, if it's on.</p> }
@@ -133,10 +136,8 @@ interface NewVoice {
         <label>Listening model <small>only for a server that turns speech into text and doesn't say with which model</small>
           <input name="srvlisten" [(ngModel)]="f.listen_model" maxlength="200" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="srvon" [(ngModel)]="f.enabled"> On</label>
-        <div class="actions">
-          <button type="submit" [disabled]="busy() || !f.name.trim() || !f.url.trim()">{{ busy() ? 'Trying it…' : 'Save' }}</button>
-          <button type="button" class="ghost" (click)="form.set(null)">Cancel</button>
-        </div>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [submit]="true" [flat]="true" [closable]="true"
+          [blocked]="busy() || !f.name.trim() || !f.url.trim()" (cancel)="form.set(null)" />
       </form>
     } @else { <div class="actions"><button type="button" class="ghost" (click)="edit(null)">+ Add speech server</button></div> }
     @if (problem()) { <p class="error">{{ problem() }}</p> }`,
@@ -147,8 +148,10 @@ export class SpeechServers implements OnDestroy {
   busy = signal(false);
   problem = signal('');
   checking = signal(false);
-  form = signal<{ id: string | null; name: string; url: string; key: string; has_key: boolean; enabled: boolean; listen_model: string } | null>(null);
+  form = signal<ServerForm | null>(null);
   draft = signal<NewVoice | null>(null);
+  saving = new Saving<ServerForm>(() => this.form());
+  leave() { return leaveUnsaved(this.saving.changed(), this.form()?.name || 'the new speech server'); }
   readonly script = 'Good morning. I had a look at everything before breakfast, and it all seems to be running well. '
     + 'There was one small thing in the kitchen, but I fixed it myself. Shall we go over the rest together this afternoon?';
 
@@ -185,9 +188,15 @@ export class SpeechServers implements OnDestroy {
     this.problem.set('');
     this.form.set(s ? { id: s.id, name: s.name, url: s.url, key: '', has_key: s.has_key, enabled: s.enabled, listen_model: s.listen_model }
       : { id: null, name: '', url: '', key: '', has_key: false, enabled: true, listen_model: '' });
+    this.saving.start(!s);
   }
-  save(f: NonNullable<ReturnType<typeof this.form>>) {
-    this.run(this.api.saveSpeechServer(f.id, { name: f.name, url: f.url, api_key: f.key || null, enabled: f.enabled, listen_model: f.listen_model }), () => this.form.set(null));
+  save(f: ServerForm) {
+    this.problem.set('');
+    this.saving.run(this.api.saveSpeechServer(f.id, { name: f.name, url: f.url, api_key: f.key || null, enabled: f.enabled, listen_model: f.listen_model }), i => {
+      this.voice.info.set(i);
+      const s = i.servers.find(x => f.id ? x.id === f.id : x.name === f.name.trim());
+      if (s) this.edit(s); else this.form.set(null);
+    });
   }
   remove(s: SpeechServer) {
     const copies = s.voices.filter(v => v.library?.copy_here).length;

@@ -5,6 +5,7 @@ import { RouterLink } from '@angular/router';
 import { Api, ProviderInfo, Skill, SkillImport, SkillReview, SkillUpkeep, SkillVersion } from './api.service';
 import { Markdown } from './markdown';
 import { ModelPicker } from './model-picker';
+import { FormSave, Saving, leaveUnsaved } from './saving';
 import { Workspace } from './workspace';
 
 function blankSkill(): Skill {
@@ -19,14 +20,14 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
  *  Agent Skills (SKILL.md) import and export; usage, staleness, the skill review, archiving. */
 @Component({
   selector: 'hq-skills',
-  imports: [FormsModule, DatePipe, Markdown, ModelPicker, RouterLink],
+  imports: [FormsModule, DatePipe, Markdown, ModelPicker, RouterLink, FormSave],
   template: `
   <div class="split">
     <aside class="list">
       <div class="list-head"><h2>Skills</h2>
         <span class="inline">
-          <button class="ghost small" (click)="openImport()" title="Import Agent Skills (SKILL.md)">Import</button>
-          <button (click)="open(null)">+ New</button>
+          <button class="ghost small" (click)="leave() && openImport()" title="Import Agent Skills (SKILL.md)">Import</button>
+          <button (click)="leave() && open(null)">+ New</button>
         </span>
       </div>
       <div class="list-filter">
@@ -35,11 +36,11 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
           <button [class.on]="view() === 'stale'" (click)="setView('stale')">Stale @if (staleCount()) { ({{ staleCount() }}) }</button>
           <button [class.on]="view() === 'archived'" (click)="setView('archived')">Archived</button>
         </div>
-        <div class="small"><a href="" (click)="$event.preventDefault(); openUpkeep()">Upkeep &amp; review</a>
+        <div class="small"><a href="" (click)="$event.preventDefault(); leave() && openUpkeep()">Upkeep &amp; review</a>
           · <a [href]="api.skillsExportUrl(view() === 'archived' ? 'archived' : 'active')" download>Export all</a></div>
       </div>
       @for (k of shown(); track k.id) {
-        <button class="row" [class.active]="pane() === 'skill' && draft()?.id === k.id" [class.muted]="k.status === 'archived'" (click)="open(k)">
+        <button class="row" [class.active]="pane() === 'skill' && draft()?.id === k.id" [class.muted]="k.status === 'archived'" (click)="leave() && open(k)">
           <span class="name">{{ k.title }} @if (k.stale?.length) { <span class="pill live" [title]="k.stale!.join('; ')">stale</span> }</span>
           <span class="sub wrap"><code>{{ k.name }}</code> · v{{ k.version }}
             · {{ k.stats?.uses ? (k.stats!.uses + ' use' + (k.stats!.uses === 1 ? '' : 's')) : 'unused' }}
@@ -167,10 +168,9 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
             @if (u.last_review_at) { Last ran {{ u.last_review_at | date:'MMM d, h:mm a' }}. }</p>
           @if (error()) { <p class="error">{{ error() }}</p> }
           @if (msg()) { <p class="hint">{{ msg() }}</p> }
-          <div class="actions">
-            <button type="button" (click)="saveUpkeep()">Save</button>
+          <hq-form-save [of]="savingUpkeep" [changed]="savingUpkeep.changed()" (save)="saveUpkeep()" (cancel)="cancelUpkeep()">
             <button type="button" class="ghost" (click)="runReview()" [disabled]="reviewRunning()">{{ reviewRunning() ? 'Reviewing…' : 'Run review now' }}</button>
-          </div>
+          </hq-form-save>
 
           @if (reviews().length) {
             <h3>Recent reviews</h3>
@@ -250,14 +250,13 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
         @if (d.id) { <label>What changed <small>kept in the history</small><input name="note" [(ngModel)]="d.note" placeholder="e.g. added the verify-job check"></label> }
         @if (error()) { <p class="error">{{ error() }}</p> }
         @if (msg()) { <p class="hint">{{ msg() }}</p> }
-        <div class="actions">
-          <button type="submit">{{ d.id ? 'Save as v' + ((d.version ?? 0) + 1) : 'Create' }}</button>
+        <hq-form-save [of]="saving" [changed]="saving.changed()" [label]="d.id ? 'Save as v' + ((d.version ?? 0) + 1) : 'Create'" [submit]="true" (cancel)="cancel()">
           @if (d.id) {
             <a class="file ghost" [href]="api.skillExportUrl(d.id!)" download>Export {{ d.files?.length ? '(zip)' : 'SKILL.md' }}</a>
             @if (d.status === 'archived') { <button type="button" class="ghost" (click)="restore(d)">Restore</button> }
             @else { <button type="button" class="danger" (click)="archive(d)">Archive</button> }
           }
-        </div>
+        </hq-form-save>
 
         @if (d.versions?.length) {
           <h3>History</h3>
@@ -285,6 +284,16 @@ export class SkillsPage implements OnInit, OnDestroy {
   view = signal<View>('active');
   pane = signal<Pane>('skill');
   draft = signal<Skill | null>(null);
+  saving = new Saving<Skill>(() => this.draft(), ['agent', 'status', 'version', 'created_by', 'created_at', 'updated_at', 'stats', 'success_rate',
+    'versions', 'stale', 'files', 'frontmatter', 'origin', 'archived_at', 'archived_reason']);
+  savingUpkeep = new Saving<SkillUpkeep['settings']>(() => this.upkeep()?.settings);
+  leave() {
+    return leaveUnsaved(this.saving.changed(), this.draft()?.title || 'the new skill') && leaveUnsaved(this.savingUpkeep.changed(), 'the upkeep settings');
+  }
+  cancel() { this.draft.set(this.draft()?.id ? this.saving.original() : null); }
+  cancelUpkeep() { const settings = this.savingUpkeep.original(); this.upkeep.update(u => u && { ...u, settings }); }
+  /** The skill as the server has it. */
+  private show(k: Skill) { this.draft.set({ ...k, note: '' }); this.saving.start(); }
   preview = signal<SkillVersion | null>(null);
   fileView = signal<{ path: string; content?: string; note?: string } | null>(null);
   error = signal('');
@@ -331,21 +340,22 @@ export class SkillsPage implements OnInit, OnDestroy {
 
   setView(v: View) { this.view.set(v); this.load(); }
 
-  private reset() { this.error.set(''); this.msg.set(''); this.preview.set(null); this.fileView.set(null); }
+  private reset() { this.upkeep.set(null); this.error.set(''); this.msg.set(''); this.preview.set(null); this.fileView.set(null); }
 
   open(k: Skill | null) {
     this.reset();
     this.pane.set('skill');
-    if (!k) { this.draft.set(blankSkill()); return; }
-    this.api.skill(k.id!).subscribe(full => this.draft.set({ ...full, note: '' }));
+    if (!k) { this.draft.set(blankSkill()); this.saving.start(true); return; }
+    this.api.skill(k.id!).subscribe(full => this.show(full));
   }
 
-  openImport() { this.reset(); this.imported.set(null); this.pane.set('import'); }
+  openImport() { this.reset(); this.draft.set(null); this.imported.set(null); this.pane.set('import'); }
 
   openUpkeep() {
     this.reset();
+    this.draft.set(null);
     this.pane.set('upkeep');
-    this.api.skillUpkeep().subscribe(u => this.upkeep.set(u));
+    this.api.skillUpkeep().subscribe(u => { this.upkeep.set(u); this.savingUpkeep.start(); });
     if (!this.providers().length) this.api.providers().subscribe(p => this.providers.set(p));
     this.loadReviews();
   }
@@ -364,21 +374,18 @@ export class SkillsPage implements OnInit, OnDestroy {
   actionLabel(a: string) { return a === 'archive' ? 'archive' : a === 'merge' ? 'merge into' : 'rewrite'; }
 
   save() {
-    this.error.set('');
-    this.api.saveSkill(this.draft()!).subscribe({
-      next: k => { this.draft.set({ ...k, note: '' }); this.msg.set(`Saved as v${k.version}.`); this.load(); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.error.set(''); this.msg.set('');
+    this.saving.run(this.api.saveSkill(this.draft()!), k => { this.draft.set({ ...k, note: '' }); this.load(); return `This is v${k.version}.`; });
   }
 
   archive(d: Skill) {
     const reason = prompt(`Archive ${d.name}? Agents stop seeing it; you can restore it any time.\nReason (optional):`, d.stale?.join('; ') ?? '');
     if (reason === null) return;
-    this.api.archiveSkill(d.id!, reason).subscribe(k => { this.draft.set({ ...k, note: '' }); this.msg.set('Archived.'); this.load(); });
+    this.api.archiveSkill(d.id!, reason).subscribe(k => { this.show(k); this.msg.set('Archived.'); this.load(); });
   }
 
   restore(d: Skill) {
-    this.api.restoreSkill(d.id!).subscribe(k => { this.draft.set({ ...k, note: '' }); this.msg.set('Restored: agents can use it again.'); this.load(); });
+    this.api.restoreSkill(d.id!).subscribe(k => { this.show(k); this.msg.set('Restored: agents can use it again.'); this.load(); });
   }
 
   viewFile(d: Skill, path: string) {
@@ -389,7 +396,7 @@ export class SkillsPage implements OnInit, OnDestroy {
   rollback(d: Skill, version: number) {
     if (!confirm(`Restore v${version}? It becomes a new version; nothing is lost.`)) return;
     this.api.rollbackSkill(d.id!, version).subscribe(k => {
-      this.draft.set({ ...k, note: '' }); this.msg.set(`Restored v${version} as v${k.version}.`); this.load();
+      this.show(k); this.msg.set(`Restored v${version} as v${k.version}.`); this.load();
     });
   }
 
@@ -424,10 +431,7 @@ export class SkillsPage implements OnInit, OnDestroy {
 
   saveUpkeep() {
     this.error.set(''); this.msg.set('');
-    this.api.saveSkillUpkeep(this.upkeep()!.settings).subscribe({
-      next: u => { this.upkeep.set(u); this.msg.set('Saved.'); this.load(); },
-      error: e => this.error.set(e.error?.detail ?? 'Save failed'),
-    });
+    this.savingUpkeep.run(this.api.saveSkillUpkeep(this.upkeep()!.settings), u => { this.upkeep.set(u); this.load(); });
   }
 
   runReview() {
