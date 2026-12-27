@@ -10,6 +10,8 @@ const BEFORE = 0.4;          // kept from before the start, so the first word is
 const ABOVE = 7;             // dB over the room that count as speech…
 const ABOVE_TALKING = 12;    // …and while an agent speaks, of which the microphone hears a little
 const QUIETEST = -55, QUIETEST_TALKING = -45;  // dB; anything softer never counts
+const GUARD_STEP = 6, GUARD_MOST = 30;         // dB more, each time an agent's own voice was taken for yours
+const AGAIN = 15, FORGET = 300;                // seconds: this soon after the last time counts; so long without, and it starts over
 const PAUSE = 0.34;          // of silence, after which writing down can begin
 const LONGEST = 120;         // seconds in one go
 
@@ -21,9 +23,12 @@ export class Turns {
   patience = 0.8;
   /** An agent is speaking: it takes a louder voice to count. */
   talkedOver = false;
+  /** More dB it takes then, because it was fooled before: some of the agent's voice gets back in. */
+  guard = 0;
   /** 0 to 1, for showing that you're heard. */
   level = 0;
 
+  private fooledAt = -Infinity;  // frames
   private room = -50;      // dB at its quietest…
   private usual = -60;     // …and usually, when nobody talks: a restless room varies
   private lately: number[] = [];
@@ -46,6 +51,23 @@ export class Turns {
   /** Seconds since you were last heard. */
   get quietFor() { return this.silent * FRAME; }
 
+  /** It was fooled while an agent spoke: it takes more from now on, so it can't go on like that. */
+  fooled() {
+    // Once may be a cough. Again so soon is most likely the agent itself.
+    if (this.frames - this.fooledAt < AGAIN / FRAME) this.guard = Math.min(GUARD_MOST, this.guard + GUARD_STEP);
+    this.fooledAt = this.frames;
+  }
+  /** You did talk over it: a bit less will do. */
+  meant() { this.guard = Math.max(0, this.guard - GUARD_STEP / 2); }
+
+  /** What it hears has no words in it: that's how loud the room is now. */
+  settle() {
+    const mid = [...this.lately].sort((a, b) => a - b)[this.lately.length >> 1] ?? this.room;
+    this.room = Math.min(-25, Math.max(this.room, mid - 2));
+    this.usual = Math.max(this.usual, mid);
+    this.reset();
+  }
+
   reset() {
     this.talking = this.paused = false;
     this.voiced = this.silent = this.streak = 0;
@@ -55,8 +77,9 @@ export class Turns {
 
   push(piece: Float32Array): TurnEvent | null {
     const db = this.loudness(piece);
-    const above = this.talkedOver ? ABOVE_TALKING : ABOVE;
-    const line = Math.max(this.room + above, this.usual + above - 1.5, this.talkedOver ? QUIETEST_TALKING : QUIETEST);
+    if (this.guard && this.frames - this.fooledAt > FORGET / FRAME) this.guard = 0;
+    const above = this.talkedOver ? ABOVE_TALKING + this.guard : ABOVE;
+    const line = Math.max(this.room + above, this.usual + above - 1.5, this.talkedOver ? QUIETEST_TALKING + this.guard : QUIETEST);
     // A word trails off: once talking, a bit less is enough.
     const loud = db > (this.talking ? line - 3 : line);
     this.level = Math.max(0, Math.min(1, (db - this.room) / 40));
@@ -65,12 +88,13 @@ export class Turns {
 
     this.sound.push(piece);
     if (!this.talking) {
-      const keep = Math.round(BEFORE / FRAME) + 10;
+      const keep = Math.round(BEFORE / FRAME) + 15;
       if (this.sound.length > keep) this.sound.shift();
       this.recent.push(loud);
-      if (this.recent.length > 10) this.recent.shift();
-      const heard = this.recent.filter(Boolean).length;
-      if (heard < 6 || this.frames < 15) return null;  // it gets to know the room first
+      if (this.recent.length > 15) this.recent.shift();
+      // Pausing an agent takes 0.2 s of voice, so a click or a cup put down doesn't.
+      const heard = (this.talkedOver ? this.recent : this.recent.slice(-10)).filter(Boolean).length;
+      if (heard < (this.talkedOver ? 10 : 6) || this.frames < 15) return null;  // it gets to know the room first
       this.talking = true;
       this.paused = false;
       this.voiced = heard;

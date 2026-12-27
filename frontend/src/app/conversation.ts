@@ -6,6 +6,8 @@ import { Turns, echo, unfinished, wav } from './turns';
 import { Feed, Voice } from './voice';
 
 const UPDATE = 'update:';     // starts the id of an update being read (voice.ts)
+const CHECK = 3;             // seconds of what seems to be talk, after which there should be words
+const LATE = 8;              // seconds an update can wait for a quiet moment
 const FORGOTTEN = 10 * 60;   // seconds without a word, after which the microphone is closed
 
 /** What the chat page does for a conversation. */
@@ -28,8 +30,12 @@ export interface Times { listen: number; think: number; speak: number; total: nu
  * When you talk over it, the speech is held at once. If there were words in it, it stops for good
  * and yours are sent; if it was only a cough, it goes on where it was.
  *
- * While the agent works, short updates say where it is (backend app/spoken_updates.py). One is
- * left out while you talk or something is being said. Talking over one doesn't interrupt the work.
+ * The microphone hears a little of the agent too, and the room. When that was taken for you, it
+ * takes a louder voice next time (Turns.guard), so an agent can't keep interrupting itself. What goes
+ * on for some seconds without words is noise, and doesn't hold up the agent.
+ *
+ * While the agent works, short updates say where it is (backend app/spoken_updates.py). One waits
+ * a few seconds while you talk or something is being said, and is then left out. Talking over one doesn't interrupt the work.
  */
 @Injectable({ providedIn: 'root' })
 export class Conversation {
@@ -59,6 +65,9 @@ export class Conversation {
   private lastWord = 0;
   private guess?: { sub: Subscription; answer: Promise<Heard> };
   private overAgent = false;     // you began while an agent was speaking…
+  private check?: Subscription;  // for words in what goes on and on…
+  private checkAt = 0;           // …next at this time (performance.now())
+  private late?: { job: string; ev: HqEvent; at: number };  // an update that waits for a quiet moment
   private overUpdate = false;    // …and it was only saying how the work is going
   private feeds = new Map<string, { feed: Feed; n: number }>();
   private skip = new Map<string, number>();  // job → the model request whose words you cut off
@@ -104,6 +113,8 @@ export class Conversation {
   stop() {
     this.session++;
     this.dropGuess();
+    this.dropCheck();
+    this.late = undefined;
     this.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); });
     this.ctx?.close().catch(() => {});
     this.lock?.release().catch(() => {});
@@ -124,6 +135,7 @@ export class Conversation {
     this.stream?.getAudioTracks().forEach(t => t.enabled = !on);
     this.turns?.reset();
     this.dropGuess();
+    this.dropCheck();
     this.hearing.set(false);
     this.level.set(0);
     this.voice.release();
@@ -151,17 +163,21 @@ export class Conversation {
         this.over();
         if (this.overAgent) this.voice.hold();
         this.hearing.set(true);
+        this.checkAt = now + CHECK * 1000;
         break;
       case 'pause': this.write(turns); break;     // it's ready by the time the pause is long enough
       case 'on': this.dropGuess(); turns.patience = 0.8; break;
-      case 'drop': this.nothing(); break;
+      case 'drop': this.nothing(this.overAgent); break;
       case 'end':
+        this.dropCheck();
         this.marks.quiet = now - turns.quietFor * 1000;
         this.lastWord = now;
         this.hearing.set(false);
         void this.ended(turns, this.overAgent);
         break;
     }
+    if (turns.active && now > this.checkAt) this.anyWords(turns);
+    if (this.late && !turns.active) this.sayLate(now);
     if (!turns.active && !this.voice.reading() && !this.host?.busy() && now - this.lastWord > FORGOTTEN * 1000)
       this.lost('Voice mode went off after ten minutes without a word');
   }
@@ -185,6 +201,20 @@ export class Conversation {
     const guess = this.guess = { sub, answer };
     void answer.then(h => { if (this.guess === guess) turns.patience = h.text && unfinished(h.text) ? 1.6 : 0.7; });
   }
+  /** Someone seems to be talking for a while: if there's no word in it, it's the room. */
+  private anyWords(turns: Turns) {
+    this.checkAt = Infinity;
+    this.check = this.api.transcribe(wav(turns.said, this.ctx!.sampleRate), 'speech.wav').subscribe({
+      next: r => {
+        this.check = undefined;
+        if (r.text || !turns.active) return;
+        turns.settle();
+        this.nothing(this.overAgent);
+      },
+      error: () => { this.check = undefined; },
+    });
+  }
+  private dropCheck() { this.check?.unsubscribe(); this.check = undefined; this.checkAt = Infinity; }
   private dropGuess() { this.guess?.sub.unsubscribe(); this.guess = undefined; }
 
   private async ended(turns: Turns, over: boolean) {
@@ -200,8 +230,9 @@ export class Conversation {
     if (heard.error) { this.error.set(heard.error); this.voice.release(); return; }
     this.voice.standIn.set(heard.standIn ? `The built-in server listened: ${heard.standIn} (Settings → Voice)` : '');
     const recent = this.said.filter(s => performance.now() - s.at < 30_000).map(s => s.text).join(' ');
-    if (!heard.text || (over && echo(heard.text, recent))) { this.nothing(); return; }
+    if (!heard.text || (over && echo(heard.text, recent))) { this.nothing(over); return; }
     this.error.set('');
+    if (over) turns.meant();
     // It was still writing what you heard: have it read this now. Work that goes on in silence isn't cut off.
     const now = over && !this.overUpdate && !!this.host?.busy();
     if (over) this.hush();
@@ -210,9 +241,11 @@ export class Conversation {
     this.host?.send(heard.text, now);
   }
 
-  /** It wasn't anything said: go on. */
-  private nothing() {
+  /** It wasn't anything said: go on. over: it paused an agent. */
+  private nothing(over: boolean) {
     this.dropGuess();
+    this.dropCheck();
+    if (over) this.turns?.fooled();
     this.hearing.set(false);
     if (this.turns && !this.turns.active) { this.turns.reset(); this.voice.release(); }
   }
@@ -239,6 +272,7 @@ export class Conversation {
     if (cut !== undefined && n <= cut) return;
     let f = this.feeds.get(job);
     if (ev['done']) { this.close(job); return; }
+    this.late = undefined;  // the agent itself has something to say
     if (!f) {
       const mark = this.marks;
       if (mark.sent && !mark.said) mark.said = performance.now();
@@ -251,10 +285,20 @@ export class Conversation {
     f.feed.add(String(ev['text']));
     this.said = [...this.said.slice(-40), { text: String(ev['text']), at: performance.now() }];
   }
-  /** Where the work is: now or not at all, unless you asked. */
+  /** An update that came while you talked or something was said, if it's still news. */
+  private sayLate(now: number) {
+    const { job, ev, at } = this.late!;
+    if (now - at > LATE * 1000 || !this.host?.busy()) { this.late = undefined; return; }
+    if (this.hearing() || this.writing() || this.voice.reading()) return;
+    this.late = undefined;
+    this.update(job, ev);
+  }
+  /** Where the work is: soon or not at all, unless you asked. */
   private update(job: string, ev: HqEvent) {
     const asked = !!ev['answer'], text = String(ev['text']);
-    if (!asked && (!this.host?.updates(String(ev['agent_id'])) || this.hearing() || this.writing() || this.voice.reading())) return;
+    if (!asked && !this.host?.updates(String(ev['agent_id']))) return;
+    if (!asked && (this.hearing() || this.writing() || this.voice.reading())) { this.late = { job, ev, at: performance.now() }; return; }
+    this.late = undefined;
     if (asked && this.marks.sent && !this.marks.said) this.marks.said = performance.now();
     const feed = new Feed();
     feed.add(text);

@@ -12,8 +12,8 @@ your eyes on the chat that's silence, so the turn says where it is:
   agent, so nothing it's doing is interrupted or changed.
 
 An event: {"type": "say_update", "agent_id", "job_id", "text", "voice", "model"}, with "answer":
-true when you asked. The page leaves one out while you talk or something is being said: by the
-time it could be heard there'd be a newer one. An answer waits its turn.
+true when you asked. While you talk or something is being said the page keeps one for a few seconds,
+and then leaves it out: it would be old news. An answer waits its turn.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ FIRST = 10.0   # of silence before the first one, and at least between any two i
 NEWS = 15.0    # …before the next, when something changed
 SAME = 40.0    # …when nothing did; twice as long each time after
 MOST = 160.0
-PACE = 15      # characters said in a second, about
+PACE = 11      # characters said in a second, about (seen 2026-12-27: 10 to 12)
 
 LIVE = (JobStatus.queued, JobStatus.running)
 

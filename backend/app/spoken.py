@@ -157,7 +157,7 @@ class Speaker:
                 return
             self.length += len(text)
             self.last = text
-            self.until = max(self.until, time.monotonic()) + len(text) / 15  # characters a second
+            self.until = max(self.until, time.monotonic()) + len(text) / 11  # characters a second
             await self._send(text=text, **self.how)
 
     async def _send(self, **data: Any) -> None:

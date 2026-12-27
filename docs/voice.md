@@ -35,8 +35,8 @@ The button with the sound waves, next to the microphone, starts it. A bar above 
 
 - **Just talk.** When you pause for about 0.7 seconds, what you said is written down and sent. If it sounds unfinished ("turn it on and…"), it waits longer.
 - **The answer starts with its first sentence,** while the agent is still writing the rest, in the agent's own voice.
-- **Talk over it to interrupt.** The speech pauses at once. If you said something, it stops for good and your words are sent. If it was only a cough, it goes on where it was. The round button stops it too.
-- **Short updates** tell you where the work is when it takes a while: "Scarlett is on step 2 of 4: check the backup logs." The first comes after about 10 seconds of silence, others when something changed, and fewer and fewer when nothing does. They're left out while you talk. Turn them off [for an agent or a chat](#how-voice-behaves-per-agent-and-per-chat).
+- **Talk over it to interrupt.** The speech pauses at once. If you said something, it stops for good and your words are sent. If it was only a cough, it goes on where it was. When that happens again within a few seconds, it takes a louder voice to pause the agent for the next five minutes. The round button stops it too.
+- **Short updates** tell you where the work is when it takes a while: "Scarlett is on step 2 of 4: check the backup logs." The first comes after about 10 seconds of silence, others when something changed, and fewer and fewer when nothing does. While you talk they wait, and are left out if that takes more than a few seconds. Turn them off [for an agent or a chat](#how-voice-behaves-per-agent-and-per-chat).
 - **Ask "How's it going?"** at any time ("Any progress?" and "Is Scarlett done yet?" work too). You get an answer at once, from the agent's plan and the tasks it handed out. The work isn't interrupted, and both your question and the answer are in the chat. Ask anything more ("How's it going with the backup?") and it goes to the agent.
 - **While it works,** what you say reaches the agent at its next action, as in [a typed chat](agents.md#messages-while-an-agent-is-working). Talking over an agent that's still writing interrupts it; talking over an update only stops the update.
 - **Mute** keeps voice mode on without listening. **End** closes the microphone. So do leaving the chat and ten minutes without a word.
@@ -50,7 +50,7 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 **Good to know**
 
 - The microphone is open only while the bar is shown. Sound goes to the listening server when someone seems to be talking, and isn't kept.
-- The browser removes the agent's own voice from what the microphone hears. If it still interrupts itself, turn the volume down or use headphones.
+- The browser removes the agent's own voice from what the microphone hears. What still gets through can pause it a few times, until Agent HQ has adjusted. After that you may have to speak up to interrupt it. Turning the volume down or using headphones helps. Noise that goes on, like a fan, is recognized after about three seconds.
 - On a phone, keep the page in front: the browser closes the microphone when you switch away or the screen locks. Voice mode keeps the screen on.
 - Approvals still need your click on the card in the chat.
 
