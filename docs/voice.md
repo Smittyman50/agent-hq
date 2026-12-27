@@ -13,6 +13,8 @@ Talk to agents with the microphone, and have their replies read aloud. The built
 
 The page shows each stage. It needs Agent HQ's Docker access, like [desktops and workbenches](desktops-and-workbenches.md).
 
+The choices below the servers (**Listen with**, **Speak with** and **In this browser**) count once you press **Save**. The page then reads them back from Agent HQ and says **Saved**, or what wasn't saved and why. What you do on a server's card, such as **Remove** or **Restart**, happens at once.
+
 The microphone also needs HTTPS (or `localhost`): browsers don't give it to a page served over plain HTTP. See [Sign-in and HTTPS](deployment.md#sign-in-and-https). Reading aloud works either way.
 
 ## Talk

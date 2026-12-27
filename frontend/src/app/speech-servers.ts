@@ -29,7 +29,10 @@ interface NewVoice {
         @if (s.error && s.enabled) { <p class="error">{{ s.error }}. Until it's back, the built-in server stands in, if it's on.</p> }
         @if (s.listens_with.length) {
           <p class="hint inline-hint speech-models">Listens with
-            @for (m of s.listens_with; track m) { <span class="pill">{{ m }}</span> }</p>
+            @for (m of listening(s); track m.id) {
+              <span class="pill" [class.done]="m.loaded" [title]="m.loaded ? 'Loaded: listens right away' : m.loaded === false ? 'Loaded by the first request for it, which takes several seconds' : ''">
+                {{ m.id }}{{ m.loaded ? ' · loaded' : m.loaded === false ? ' · loads when needed' : '' }}</span>
+            }</p>
         }
         @if (speaking(s).length) {
           <p class="hint inline-hint speech-models">Speaks with
@@ -161,6 +164,8 @@ export class SpeechServers implements OnDestroy {
 
   ngOnDestroy() { this.close(); }
 
+  /** The models it listens with, and whether each is loaded (null: it doesn't say). */
+  listening = (s: SpeechServer) => s.listens_with.map(id => ({ id, loaded: s.models.find(m => m.id === id)?.loaded ?? null }));
   speaking = speakingModels;
   /** The recording a choice of models takes. */
   takes(s: SpeechServer, model: string): RecordingFor { return s.recording_for.find(c => c.model === model) ?? s.recording_for[0]; }

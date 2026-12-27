@@ -1,17 +1,27 @@
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, SpeechInfo } from './api.service';
 import { Icon } from './icon';
-import { Voice } from './voice';
+import { SettingSave } from './setting-rows';
+import { Voice, keeps } from './voice';
 import { VoicePicker, builtInVoices } from './voice-picker';
 import { SpeechServers } from './speech-servers';
+
+/** What was changed and not saved yet. */
+interface Edits { listen?: string; speak?: { voice: string; model: string }; readAloud?: boolean; brief?: boolean; sendAtOnce?: boolean; }
+
+/** The saved choice under Listen with, as the key of its entry: '' is the built-in server. */
+function listenedWith(i: SpeechInfo | null): string {
+  return i?.listening?.server ? `${i.listening.server}:${i.listening.model}` : '';
+}
 
 /** Settings → Voice: the speech servers, which of them listens and speaks, and how voice behaves in this browser. */
 @Component({
   selector: 'hq-voice',
-  imports: [FormsModule, DatePipe, RouterLink, Icon, VoicePicker, SpeechServers],
+  imports: [FormsModule, DatePipe, RouterLink, Icon, VoicePicker, SpeechServers, SettingSave],
   template: `
   <div class="voice-page embedder">
     <h2>Voice</h2>
@@ -92,28 +102,29 @@ import { SpeechServers } from './speech-servers';
 
       @if (listeners().length) {
         <h3>Listen with</h3>
-        <select class="listen-with" name="listenwith" aria-label="Listen with" [ngModel]="listenKey()" (ngModelChange)="setListening($event)">
+        <select class="listen-with" name="listenwith" aria-label="Listen with" [ngModel]="listenKey()" (ngModelChange)="edit({ listen: $event })">
           @for (l of listeners(); track l.key) { <option [value]="l.key">{{ l.label }}</option> }
         </select>
-        <p class="hint inline-hint">Turns what you say into text.{{ i.enabled && i.listening.server ? ' The built-in server listens instead when this one is away.' : '' }}
+        <p class="hint inline-hint">Turns what you say into text.{{ i.enabled && listenKey() ? ' The built-in server listens instead when this one is away.' : '' }}
           {{ listeners().length === 1 && i.enabled ? 'A speech server of yours that can listen shows up here too.' : '' }}</p>
       }
       @if (i.can_speak) {
         <h3>Speak with</h3>
-        <hq-voice-picker label="Default voice" [voice]="i.voice" [voiceModel]="i.voice_model" (picked)="setVoice($event)" />
+        <hq-voice-picker label="Default voice" [voice]="speak().voice" [voiceModel]="speak().model" (picked)="edit({ speak: $event })" />
         <p class="hint inline-hint">The default voice, for agents without one of their own. Give an agent one on
           <a routerLink="/settings/agents">Agents</a>.</p>
       }
       @if (i.can_speak || i.can_listen) {
         <h3>In this browser</h3>
-        <label class="check"><input type="checkbox" [ngModel]="voice.readAloud()" (ngModelChange)="voice.setReadAloud($event)">
+        <label class="check"><input type="checkbox" [ngModel]="edits().readAloud ?? voice.readAloud()" (ngModelChange)="edit({ readAloud: $event })">
           Read new replies aloud <small>in the chat you have open</small></label>
-        <label class="check"><input type="checkbox" [ngModel]="voice.brief()" (ngModelChange)="voice.setBrief($event)">
+        <label class="check"><input type="checkbox" [ngModel]="edits().brief ?? voice.brief()" (ngModelChange)="edit({ brief: $event })">
           Only the start of long ones <small>about 600 characters; the speaker under a reply always reads all of it</small></label>
-        <label class="check"><input type="checkbox" [ngModel]="voice.sendAtOnce()" (ngModelChange)="voice.setSendAtOnce($event)">
+        <label class="check"><input type="checkbox" [ngModel]="edits().sendAtOnce ?? voice.sendAtOnce()" (ngModelChange)="edit({ sendAtOnce: $event })">
           Send what I say right away <small>off: it lands in the message box, so you can check it first</small></label>
         @if (i.can_listen) {
         <h3>Try the microphone</h3>
+        @if (edits().listen !== undefined) { <p class="hint inline-hint">This uses the saved choice under Listen with.</p> }
         @if (voice.micProblem(); as p) { <p class="hint inline-hint">{{ p }}.</p> }
         @else {
           <div class="actions"><button class="ghost" (click)="tryMic()" [disabled]="voice.transcribing() || !voice.usable()">
@@ -124,6 +135,7 @@ import { SpeechServers } from './speech-servers';
         }
         @if (voice.standIn(); as n) { <p class="hint inline-hint needs-hint">{{ n }}</p> }
         @if (voice.error()) { <p class="error">{{ voice.error() }}</p> }
+        <hq-setting-save [count]="count()" [busy]="saving()" [note]="saved()" [error]="failed()" (save)="save()" (cancel)="undo()" />
       }
     }
   </div>`,
@@ -145,7 +157,65 @@ export class VoicePage implements OnInit, OnDestroy {
       ...(i?.servers ?? []).filter(s => s.enabled).flatMap(s => s.listens_with.map(m => ({
         key: `${s.id}:${m}`, label: `${m} (${s.name}${s.error ? ', not answering' : ''})` })))];
   });
-  listenKey = computed(() => { const l = this.info()?.listening; return l?.server ? `${l.server}:${l.model}` : ''; });
+  // ---- the choices below the servers: kept here until Save
+  edits = signal<Edits>({});
+  saving = signal(false);
+  saved = signal('');
+  failed = signal('');
+  listenKey = computed(() => this.edits().listen ?? listenedWith(this.info()));
+  speak = computed(() => this.edits().speak ?? { voice: this.info()?.voice ?? '', model: this.info()?.voice_model ?? '' });
+  count = computed(() => Object.keys(this.edits()).length);
+
+  /** A choice you changed. Back to what it was isn't a change. */
+  edit(change: Edits) {
+    const i = this.info(), v = this.voice, next = { ...this.edits(), ...change };
+    if (next.listen === listenedWith(i)) delete next.listen;
+    if (next.speak && next.speak.voice === i?.voice && next.speak.model === i?.voice_model) delete next.speak;
+    if (next.readAloud === v.readAloud()) delete next.readAloud;
+    if (next.brief === v.brief()) delete next.brief;
+    if (next.sendAtOnce === v.sendAtOnce()) delete next.sendAtOnce;
+    this.edits.set(next);
+    this.saved.set('');
+    this.failed.set('');
+  }
+  undo() { this.edits.set({}); this.saved.set(''); this.failed.set(''); }
+
+  /** Save, then read the settings back: only what the server really has counts as saved. */
+  async save() {
+    const e = this.edits();
+    this.saving.set(true);
+    this.saved.set('');
+    this.failed.set('');
+    const wrong: string[] = [], left: Edits = {};
+    const failure = (what: string, err: unknown) => wrong.push(`${what}: ${(err as { error?: { detail?: unknown } })?.error?.detail ?? 'Agent HQ didn\'t answer'}`);
+    try {
+      if (e.listen !== undefined) {
+        const at = e.listen.indexOf(':');
+        await firstValueFrom(at < 0 ? this.api.setListening('', '') : this.api.setListening(e.listen.slice(0, at), e.listen.slice(at + 1)));
+      }
+    } catch (err) { failure('Listen with wasn\'t saved', err); left.listen = e.listen; }
+    try { if (e.speak) await firstValueFrom(this.api.setDefaultVoice(e.speak.voice, e.speak.model)); }
+    catch (err) { failure('Speak with wasn\'t saved', err); left.speak = e.speak; }
+    if (e.listen !== undefined || e.speak) {
+      try {
+        const now = await firstValueFrom(this.api.speech());
+        if (e.listen !== undefined && left.listen === undefined && listenedWith(now) !== e.listen) { wrong.push('Listen with didn\'t change'); left.listen = e.listen; }
+        if (e.speak && !left.speak && (now.voice !== e.speak.voice || now.voice_model !== e.speak.model)) { wrong.push('Speak with didn\'t change'); left.speak = e.speak; }
+        this.show(now);
+      } catch (err) { if (!wrong.length) failure('Couldn\'t check that it was saved', err); left.listen ??= e.listen; left.speak ??= e.speak; }
+    }
+    if (e.readAloud !== undefined) this.voice.setReadAloud(e.readAloud);
+    if (e.brief !== undefined) this.voice.setBrief(e.brief);
+    if (e.sendAtOnce !== undefined) this.voice.setSendAtOnce(e.sendAtOnce);
+    if ((e.readAloud ?? e.brief ?? e.sendAtOnce) !== undefined && !keeps()) wrong.push('This browser doesn\'t keep settings, so the ones for this browser last until you reload the page');
+    for (const k of Object.keys(left) as (keyof Edits)[]) if (left[k] === undefined) delete left[k];
+    this.edits.set(left);
+    this.saving.set(false);
+    if (wrong.length) this.failed.set(wrong.join('. ') + '.');
+    else this.saved.set(`Saved at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`);
+  }
+  leave() { return !this.count() || confirm('Leave without saving your changes to Voice?'); }
+
   form = { listen_model: '', cpus: 4, memory_gb: 3 };
   private timer?: ReturnType<typeof setTimeout>;
 
@@ -172,11 +242,6 @@ export class VoicePage implements OnInit, OnDestroy {
   }
   deploy() { this.editing.set(false); this.run(this.api.deploySpeech(this.form), 'The first start takes a few minutes.'); }
   act(what: 'check' | 'restart') { this.run(what === 'check' ? this.api.checkSpeech() : this.api.restartSpeech()); }
-  setVoice(v: { voice: string; model: string }) { this.run(this.api.setDefaultVoice(v.voice, v.model)); }
-  setListening(key: string) {
-    const at = key.indexOf(':');
-    this.run(at < 0 ? this.api.setListening('', '') : this.api.setListening(key.slice(0, at), key.slice(at + 1)));
-  }
   remove() {
     if (!confirm('Turn off and remove the built-in speech server?')) return;
     const models = confirm('Also delete the models it downloaded? (OK deletes them; Cancel keeps them for next time.)');

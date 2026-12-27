@@ -901,7 +901,7 @@ a.file { text-decoration: none; }
   .voice-bar > button:not(.orb) { flex: 1; padding: 12px; justify-content: center; text-align: center; }
   .conversation:has(.voice-bar) .composer, .conversation:has(.voice-bar) .activity { display: none; }
 }
-.voice-page { max-width: 720px; padding: 16px 24px 32px; }
+.voice-page { max-width: 720px; padding: 16px 24px 0; }
 .voice-page > .hint { padding-left: 0; padding-right: 0; }
 .voice-page .actions button { gap: 6px; }
 .composer .attach { margin: 0; }

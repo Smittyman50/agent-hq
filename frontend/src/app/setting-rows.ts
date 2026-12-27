@@ -130,12 +130,13 @@ export class SettingRows {
       <button type="button" (click)="save.emit()" [disabled]="!count() || busy()">Save</button>
       @if (count()) { <button type="button" class="ghost" (click)="cancel.emit()">Cancel</button> }
       @if (error()) { <span class="error" role="alert">{{ error() }}</span> }
-      @else { <span class="muted" role="status">{{ says() }}</span> }
+      @else { <span class="muted" role="status" [class.saved]="!count() && note()">{{ !count() && note() ? '✓ ' : '' }}{{ says() }}</span> }
     </div>`,
   styles: [`
     :host { display: block; position: sticky; bottom: 0; z-index: 1; background: var(--bg); border-top: 1px solid var(--line); }
     .actions { flex-wrap: wrap; align-items: center; gap: 12px; margin: 0; padding: 12px 0 16px; }
     span { font-size: 12.5px; }
+    .saved { color: var(--ok); font-size: 14px; }
   `],
 })
 export class SettingSave {

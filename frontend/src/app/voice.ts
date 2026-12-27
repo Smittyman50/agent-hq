@@ -18,6 +18,10 @@ function kept(key: string): boolean {
 function keep(key: string, on: boolean) {
   try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* private window */ }
 }
+/** Whether this browser keeps settings: it may not in a private window. */
+export function keeps(): boolean {
+  try { localStorage.setItem('ahq.try', '1'); localStorage.removeItem('ahq.try'); return true; } catch { return false; }
+}
 
 /** What went wrong with a request. */
 async function reason(e: unknown, fallback: string): Promise<string> {
