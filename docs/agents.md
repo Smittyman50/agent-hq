@@ -132,7 +132,7 @@ An agent can read the right pages, take the right notes and still get a claim wr
 
 Two more checks need no model. A date with the wrong weekday (*Sunday Dec 21* when it's a Monday) goes back too, and an agent is told about one as it takes the note. A reply that rests on web pages but links none of them is asked for the links.
 
-**What it costs:** one request for each reply that rests on something the agent read, and a rewrite when something is found. Replies of a line or two and answers that used no tools aren't checked, nor are the steps of a plan, since their results are what the reply is checked with. While it runs, the chat's activity says the agent is checking its reply, and in Phoenix it's `<agent> (checking the reply)`. If the check fails or takes over two minutes, the reply goes out as it is.
+**What it costs:** one request for each reply that rests on something the agent read, and a rewrite when something is found. Replies of a line or two and answers that used no tools aren't checked, nor are the steps of a plan, since their results are what the reply is checked with. While it runs, the chat's activity says the agent is checking its reply, and in Phoenix it's `<agent> (checking the reply)`. It usually takes a few seconds. On a model server of your own it may write 2,000 tokens, thinking included, so it can't think on and on while you wait; if it runs out before it answers, it's asked once more without thinking. If the check fails or takes over two minutes, the reply goes out as it is.
 
 **What it doesn't do** is judge whether a source is right, or catch every mistake. The page an agent never opened is still missing. **Settings → System → Agents → Check replies against what was read** turns it off.
 

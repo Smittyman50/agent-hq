@@ -25,6 +25,11 @@ links none of them is told so at the same time; that needs no model.
 It costs one request, on the agent's own model. Nothing is checked when there's nothing to
 check against: no tool results and no notes, or a reply of a line or two. Test runs aren't
 checked. If the check itself fails or takes too long, the reply goes out as it is.
+
+It may write MOST_TOKENS, thinking included. Seen 2026-12-27: a weather report's check, usually a
+matter of 3 seconds, thought for 4,000 tokens on qwen4 and held up a spoken answer for 18. Basalt
+gives thinking three quarters of the limit and then has the model answer. A server that just cuts
+it off leaves no answer: then it's asked once more without thinking, which takes about a second.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ PER_CLAIM = 6           # passages picked for each claim, at most
 POINTERS = 4            # and pointed to beside it
 MAX_FINDINGS = 8
 TIMEOUT = 120           # seconds for the check
+MOST_TOKENS = 2000      # one check may write, thinking included: found the same errors as without a limit
 LEVEL = "low"           # how hard it reasons: medium took longer on the reply above and found no more
 
 # Agent HQ's own bookkeeping: nothing in these results is a finding. Notes come in separately.

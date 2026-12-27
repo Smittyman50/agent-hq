@@ -117,6 +117,12 @@ def _provider(pid: str | None) -> ModelProvider | None:
         return s.get(ModelProvider, pid)
 
 
+def runs_locally(provider_id: str | None) -> bool:
+    """Whether the model runs on a server of yours: Ollama, or one that speaks OpenAI's API."""
+    p = _provider(provider_id)
+    return p is not None and p.kind in (ProviderKind.ollama, ProviderKind.openai_compatible)
+
+
 async def settings_for(agent: AgentDef, *, on_fallback: bool = False,
                        override: str | None = None) -> ModelSettings | None:
     """The model settings that carry the agent's thinking level to the model it runs on

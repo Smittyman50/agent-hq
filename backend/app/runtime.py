@@ -3844,10 +3844,21 @@ class Runtime:
                      if isinstance(p, UserPromptPart) and isinstance(p.content, str)), "")
                 window, _ = await context.window_for(agent)
                 read = list(deps.read)
-                answer = await self._ask_planner(
-                    agent, reply_check.RULES,
-                    reply_check.prompt(nextactions.recall_text(asked), reply, read, notes, reply_check.room(window)),
-                    deps, "checking the reply", level=reply_check.LEVEL, timeout=reply_check.TIMEOUT)
+                text = reply_check.prompt(nextactions.recall_text(asked), reply, read, notes, reply_check.room(window))
+
+                async def check(level: str) -> str:
+                    return (await self._ask_planner(
+                        agent, reply_check.RULES, text, deps, "checking the reply", level=level,
+                        timeout=reply_check.TIMEOUT, most=reply_check.MOST_TOKENS)).strip()
+                try:
+                    answer = await check(reply_check.LEVEL)
+                except Exception as e:
+                    if _find_exc(e, OutputTokenLimitExceeded) is None:
+                        raise
+                    # Cut off before it answered.
+                    log.info("reply check: no answer for job %s (%s); asking without thinking", deps.job_id, e)
+                    answer = ""
+                answer = answer or await check("off")
                 found += reply_check.findings(answer, reply, read, notes, reply_check.conversation(messages))
         except asyncio.CancelledError:
             raise
@@ -3857,25 +3868,31 @@ class Runtime:
             log.info("reply check: %s's reply for job %s: %d claim(s) sent back", agent.name, deps.job_id, len(found))
         return reply_check.nudge(found, pages)
 
-    async def _planning_model(self, agent: AgentDef, level: str | None = None):
+    async def _planning_model(self, agent: AgentDef, level: str | None = None, most: int | None = None):
         """The agent's own main model, counted on the Activity page, at `level` or its planning
         level (plan_thinking, else high).
 
         It used to plan with less thinking than its steps ran with: Hi-Tech, set to high,
         planned at low (134 reasoning tokens on Basalt's qwen4 against high's 1,089), the
         opposite of what the setting was for. A plan is one short request that every step
-        depends on, so it gets the most; the steps run at the agent's own level."""
+        depends on, so it gets the most; the steps run at the agent's own level.
+
+        `most`: tokens it may write, on a server of yours. Cloud models are quick at a low level,
+        and ChatGPT's plan takes no limit."""
         model = activity.MeteredModel(build_agent_model(agent), redis=self.broker.r, agent_id=agent.id,
                                       agent_name=agent.name, model=agent.model or "",
                                       provider_id=agent.provider_id)
         merged = {**(await thinking.settings_for(agent, override=level or nextactions.plan_level(agent)) or {}),
                   **limit_settings(agent)}
+        if most and thinking.runs_locally(agent.provider_id):
+            merged["max_tokens"] = min(most, merged.get("max_tokens") or most)
         return model, (ModelSettings(**merged) if merged else None)
 
     async def _ask_planner(self, agent: AgentDef, rules: str, text: str, deps: RunDeps, what: str, *,
-                           level: str | None = None, timeout: float | None = None) -> str:
+                           level: str | None = None, timeout: float | None = None,
+                           most: int | None = None) -> str:
         """One request beside the agent's run, with no tools: plans, and the reply check."""
-        model, model_settings = await self._planning_model(agent, level)
+        model, model_settings = await self._planning_model(agent, level, most)
         planner = Agent(model, instructions=rules, name=f"{agent.name} ({what})",
                         model_settings=model_settings)
         started = asyncio.get_running_loop().time()

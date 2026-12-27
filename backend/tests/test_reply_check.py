@@ -7,11 +7,12 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from pydantic_ai import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai import ModelResponse, TextPart, ThinkingPart, ToolCallPart
 
 from app import reply_check as rc
 from app.config import reload_settings
-from app.models import JobKind, Role
+from app.models import AgentDef, JobKind, Role
+from app.runtime import Runtime
 
 from .conftest import SCRIPTS, _instructions, _last_prompt
 from .test_next_actions import PLAN, _first_prompt, _result
@@ -123,6 +124,10 @@ def reporter(answer: str, *, planned: bool = False):
         rules, first = _instructions(messages), _first_prompt(messages)
         if rules.startswith("You check a draft reply"):
             SEEN.setdefault("checks", []).append(_last_prompt(messages))
+            if answer == "THINKS" and len(SEEN["checks"]) == 1:  # on and on, until it's cut off
+                return ModelResponse(parts=[ThinkingPart("Let me see. " * 50)], finish_reason="length")
+            if answer == "THINKS":
+                return ModelResponse(parts=[TextPart(FOUND)])
             if answer == "BREAK":
                 raise RuntimeError("the model server went away")
             return ModelResponse(parts=[TextPart(answer)])
@@ -150,7 +155,7 @@ def reporter(answer: str, *, planned: bool = False):
 
 FOUND = ("WRONG | It says nothing at all about any devices | The title says they were hit | "
          "Water utility hackers hit devices")
-SCRIPTS.update({"rc-found": reporter(FOUND), "rc-ok": reporter("OK"), "rc-broken": reporter("BREAK"),
+SCRIPTS.update({"rc-found": reporter(FOUND), "rc-ok": reporter("OK"), "rc-broken": reporter("BREAK"), "rc-thinks": reporter("THINKS"),
                 "rc-planned": reporter(FOUND, planned=True)})
 
 
@@ -201,6 +206,38 @@ async def test_a_note_with_the_wrong_weekday_says_so(hq, checking):
 async def test_nothing_found_or_a_check_that_fails_leaves_the_reply(hq, checking, script):
     _, replies = await _ask(hq, script)
     assert replies == [WRONG_REPLY.strip()] and SEEN["checks"] and "sent_back" not in SEEN
+
+
+async def test_a_check_that_thinks_too_long_is_asked_without(hq, checking, monkeypatch):
+    levels, planning_model = [], Runtime._planning_model
+
+    async def noting(self, agent, level=None, most=None):
+        if most:
+            levels.append((level, most))
+        return await planning_model(self, agent, level, most)
+    monkeypatch.setattr(Runtime, "_planning_model", noting)
+    _, replies = await _ask(hq, "rc-thinks")
+    assert replies == [RIGHT_REPLY] and len(SEEN["checks"]) == 2 and len(SEEN["sent_back"]) == 1
+    assert levels == [("low", rc.MOST_TOKENS), ("off", rc.MOST_TOKENS)]
+
+
+async def test_how_much_a_check_may_write(hq):
+    """Limited on a server of yours, where one can think for minutes; never above the agent's own limit."""
+    ids = {}
+    for name, body in {"box": {"kind": "openai_compatible", "base_url": "http://box.test/v1"},
+                       "cloud": {"kind": "openai", "api_key": "x"}}.items():
+        r = await hq.http.post("/api/providers", json={"name": name, **body})
+        assert r.status_code == 201, r.text
+        ids[name] = r.json()["id"]
+
+    async def most(provider: str, limit: int | None, asked: int | None = rc.MOST_TOKENS):
+        a = AgentDef(name="x", provider_id=ids[provider], model="m", max_output_tokens=limit)
+        _, settings = await hq.runtime._planning_model(a, "low", asked)
+        return (settings or {}).get("max_tokens")
+    assert await most("box", None) == await most("box", 32768) == rc.MOST_TOKENS
+    assert await most("box", 512) == 512
+    assert await most("box", 32768, None) == 32768  # plans keep the agent's own
+    assert await most("cloud", None) is None and await most("cloud", 9000) == 9000
 
 
 async def test_off_or_nothing_read_costs_no_request(hq, checking, monkeypatch):
