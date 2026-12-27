@@ -167,7 +167,7 @@ Good local choices are `qwen3-vl:4b` or `qwen3-vl:8b` (in Ollama) for reading sc
 
 ### 3. Fallback model
 
-Set a **Fallback model** on an agent, for example `gpt-4.1` from OpenAI. The turn is rerun on it when any of these happens:
+Set a **Fallback model** on an agent, for example `gpt-4.1` from OpenAI. (In [voice mode](voice.md#a-faster-model-for-voice-mode) an agent can have a faster model, and then its own model is what takes over.) The turn is rerun on it when any of these happens:
 - the main model errors, for instance because the Ollama server is down;
 - it runs away, hitting the per-run request limit while looping on tool calls;
 - it calls `escalate(reason)` itself. Agents with a fallback are told to do this when a task is beyond them.

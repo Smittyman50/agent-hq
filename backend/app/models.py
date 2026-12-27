@@ -204,6 +204,17 @@ class AgentDef(SQLModel, table=True):
     voice: str = ""
     # The speech server's model that speaks it, where a voice has several; empty = the voice's own.
     voice_model: str = ""
+    # The model that answers in voice mode, where a quick answer counts (spoken.for_talking).
+    # Empty = its own model. No foreign key: SQLite would have to rebuild the table for it.
+    talk_provider_id: str | None = None
+    talk_model: str = ""
+    # How voice behaves in its chats, unless you change it in the chat: read new replies aloud,
+    # only the start of long ones, send what you say without a look first, and short updates
+    # while it works in voice mode. The page does these (frontend/src/app/chat-voice.ts).
+    read_aloud: bool = False
+    read_brief: bool = False
+    send_speech: bool = False
+    talk_updates: bool = True
     # Set on sub-agents themselves: temporary agents created by another agent for one task.
     # They are hidden from agent lists, can't delegate or spawn, and retire when done.
     is_subagent: bool = Field(default=False, index=True)

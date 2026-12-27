@@ -20,6 +20,7 @@ import { KnowledgeProposalCard } from './knowledge-proposal-card';
 import { GoalCard } from './goal-card';
 import { Workspace } from './workspace';
 import { Voice } from './voice';
+import { ChatVoice, VOICE_OPTIONS, VoiceOption } from './chat-voice';
 
 interface Activity { ts: string; text: string; kind: string; depth: number; agent?: string; }
 /** A file an agent made in this chat, as listed under Outputs. */
@@ -122,10 +123,28 @@ function sourcesMd(list: unknown): string {
           @if (working()) { <span class="pill live">{{ workingName() ? workingName() + ' working…' : 'working…' }}</span> }
           <span class="spacer"></span>
           @if (voice.canSpeak()) {
-            <button type="button" class="ghost outputs-toggle" [class.on]="voice.readAloud()" [attr.aria-pressed]="voice.readAloud()"
-                    (click)="voice.setReadAloud(!voice.readAloud())" aria-label="Read aloud"
-                    [title]="voice.readAloud() ? 'Stop reading new replies aloud' : 'Read new replies aloud'">
-              <hq-icon [name]="voice.readAloud() ? 'speaker' : 'speaker-off'" [size]="15" /></button>
+            <span class="add-member voice-split">
+              <button type="button" class="ghost outputs-toggle" [class.on]="voiceIs('read_aloud')" [attr.aria-pressed]="voiceIs('read_aloud')"
+                      (click)="setVoice('read_aloud', !voiceIs('read_aloud'))" aria-label="Read aloud"
+                      [title]="voiceIs('read_aloud') ? 'Stop reading new replies aloud' : 'Read new replies aloud'">
+                <hq-icon [name]="voiceIs('read_aloud') ? 'speaker' : 'speaker-off'" [size]="15" /></button>
+              <button type="button" class="ghost outputs-toggle" [class.on]="chatVoice.changed()" (click)="voiceMenu.set(!voiceMenu())"
+                      [attr.aria-expanded]="voiceMenu()" aria-label="Voice in this chat" title="Voice in this chat">
+                <hq-icon name="chevron" [size]="12" class="routing-caret" /></button>
+              @if (voiceMenu()) {
+                <div class="backdrop" (click)="voiceMenu.set(false)"></div>
+                <div class="member-menu voice-menu">
+                  <div class="menu-label">Voice in this chat, in this browser</div>
+                  @for (o of voiceOptions; track o.key) {
+                    <label class="check"><input type="checkbox" [ngModel]="voiceIs(o.key)" (ngModelChange)="setVoice(o.key, $event)" [ngModelOptions]="{ standalone: true }">
+                      <span>{{ o.label }}<small>{{ o.hint }}</small></span></label>
+                  }
+                  @if (chatVoice.changed()) {
+                    <button type="button" class="menu-item" (click)="resetVoice()">Back to {{ thread()?.huddle ? "each agent's" : agentName(thread()?.agent_id) + "'s" }} settings</button>
+                  } @else { <div class="menu-label">As set for {{ thread()?.huddle ? 'each agent' : agentName(thread()?.agent_id) }} in Settings → Agents.</div> }
+                </div>
+              }
+            </span>
           }
           <button type="button" class="ghost outputs-toggle" [class.on]="showOutputs()" (click)="toggleOutputs()"
                   [title]="showOutputs() ? 'Hide the Outputs panel' : 'Show the files made in this chat'">
@@ -924,12 +943,27 @@ export class ChatPage implements OnInit, OnDestroy {
     this.voice.quiet();
   }
 
+  // ---- how voice behaves here: as the agent is set, unless you changed it in this chat
+  chatVoice = new ChatVoice();
+  voiceOptions = VOICE_OPTIONS;
+  voiceMenu = signal(false);
+  /** agentId: whose reply it's about. In a huddle, what's shown is the lead's. */
+  voiceIs(key: VoiceOption, agentId?: string | null): boolean {
+    return this.chatVoice.get(key, this.agentById(agentId ?? (this.thread()?.huddle ? this.lead() : this.thread()?.agent_id)));
+  }
+  setVoice(key: VoiceOption, on: boolean) {
+    this.chatVoice.set(key, on);
+    if (key === 'read_aloud') { if (on) this.voice.unlock(); else if (!this.talk.on()) this.voice.quiet(); }
+  }
+  resetVoice() { this.chatVoice.reset(); this.voiceMenu.set(false); }
+
   // ---- voice mode: hands-free (conversation.ts)
   converse() {
     const id = this.threadId();
     if (!id) return;
     void this.talk.start({
       busy: () => this.busy(),
+      updates: agentId => this.voiceIs('talk_updates', agentId),
       send: (text, now) => {
         this.busy.set(true);
         this.api.send(id, text, [], now, null, true).subscribe({
@@ -960,11 +994,12 @@ export class ChatPage implements OnInit, OnDestroy {
   private heard(text: string) {
     const alone = !this.draft.trim();
     this.draft = alone ? text : `${this.draft.trimEnd()} ${text}`;
-    if (alone && this.voice.sendAtOnce()) this.send();
+    if (alone && this.voiceIs('send_speech')) this.send();
     else setTimeout(() => this.draftBox()?.nativeElement.focus());
   }
 
   constructor() {
+    effect(() => { if (this.threadId() && this.voiceIs('read_aloud')) this.voice.arm(); });
     effect(() => {
       const id = this.desktopAgentId();
       clearInterval(this.deskTimer);
@@ -1000,6 +1035,8 @@ export class ChatPage implements OnInit, OnDestroy {
     this.voice.drop();
     this.voice.quiet();
     this.threadId.set(id);
+    this.chatVoice.open(id);
+    this.voiceMenu.set(false);
     this.viewing.set(new Set());
     this.showOutputs.set(false);
     this.showPlans.set(false);
@@ -1078,7 +1115,8 @@ export class ChatPage implements OnInit, OnDestroy {
         if (!this.messages().some(m => m.id === ev['message'].id)) {
           this.messages.update(ms => [...ms, ev['message']]);
           if (ev['message'].role !== 'event') this.ws.touchThread(ev['message'].thread_id, ev['message'].created_at);
-          if (ev['message'].role === 'agent') this.voice.arrived(ev['message'].id);
+          if (ev['message'].role === 'agent' && this.voiceIs('read_aloud', ev['message'].agent_id))
+            this.voice.arrived(ev['message'].id, this.voiceIs('read_brief', ev['message'].agent_id));
           if (!stay) this.scroll();
         }
         break;

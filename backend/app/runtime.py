@@ -2285,6 +2285,8 @@ class Runtime:
         agent = load_agent(state["agent_id"])
         history = ModelMessagesTypeAdapter.validate_python(state.get("history") or [])
         job = load_job(state["job_id"]) if state.get("job_id") else None
+        if job and (job.meta or {}).get("voice"):
+            agent = spoken.for_talking(agent)
         deps = RunDeps(thread_id=thread_id, agent_id=agent.id, depth=0, chain=[agent.id],
                        job_id=state.get("job_id"), attachment_ids=list(state.get("attachments") or []),
                        cautious=bool(job and (job.meta or {}).get("cautious")),
@@ -2837,7 +2839,9 @@ class Runtime:
                                 fixed=None if agent.request_timeout_auto else agent.request_timeout_s)
         # Count each request as it finishes, for the Activity page (app/activity.py).
         model = activity.MeteredModel(model, redis=self.broker.r, agent_id=agent.id,
-                                      agent_name=agent.name, fallback=on_fallback,
+                                      agent_name=agent.name,
+                                      # (In voice mode its own model is what takes over.)
+                                      fallback=on_fallback and not spoken.is_talking(agent),
                                       model=(agent.fallback_model if on_fallback else agent.model) or "",
                                       provider_id=(agent.fallback_provider_id if on_fallback
                                                    else agent.provider_id))
@@ -3196,7 +3200,8 @@ class Runtime:
                 # The model server went away (a crash, a restart): wait for it, then carry on
                 # from the last complete step on the same model.
                 restarts = 0
-                while server_down(err) and restarts < MAX_SERVER_RESTARTS:
+                # (In voice mode you're waiting, and its own model can answer.)
+                while server_down(err) and restarts < MAX_SERVER_RESTARTS and not spoken.is_talking(agent):
                     restarts += 1
                     waited = await wait_for_model_server(agent.provider_id)
                     if waited is None:
@@ -3326,6 +3331,9 @@ class Runtime:
             if not has_fallback(agent):
                 return await wrap_up(False, e)
             deps.took_over = True
+            talking = spoken.is_talking(agent)
+            if talking:
+                run_think = None  # it was asked because this needs thought, or it's all there is
             esc = _find_exc(e, Escalation)
             reason = f"escalated: {esc.reason}" if esc else f"{type(e).__name__}: {e}"
             target = describe_model(agent.fallback_provider_id, agent.fallback_model)
@@ -3333,7 +3341,7 @@ class Runtime:
                                       agent_id=agent.id, to_model=target, reason=reason[:300],
                                       depth=deps.depth)
             await self.save_message(deps.thread_id, Role.event,
-                                    f"{agent.name} switched to its fallback model {target} ({reason[:300]})",
+                                    f"{agent.name} switched to its {'main' if talking else 'fallback'} model {target} ({reason[:300]})",
                                     agent_id=agent.id, kind="model_fallback")
             done = att.strip_images(progress)[len(history or []):]
             if len(turn_tool_calls(done)) > FRESH_START_AFTER_TOOL_CALLS:

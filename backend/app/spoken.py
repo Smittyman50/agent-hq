@@ -1,10 +1,12 @@
 """Voice mode: a reply spoken while it's being written.
 
 In voice mode (frontend/src/app/conversation.ts) you talk with an agent hands-free. Its messages
-come marked `voice`, and the turn they start differs in three ways:
+come marked `voice`, and the turn they start differs in four ways:
 
 * **It's a conversation.** The agent is told that you hear the reply (NOTE), thinks less, and
   works in one run instead of planning next actions.
+* **It can be another model** (for_talking): the agent's voice mode model, for speed. What's beyond
+  it goes to the agent's own model, which also takes over when it fails.
 * **Sentences go to the page as they're finished** ("reply_say" events beside the drafts of
   app/live_reply.py), so speech starts with the first one and not after the last.
 * **A reply made with tools waits.** It may be sent back by the reply check, and what has been
@@ -26,6 +28,7 @@ import time
 from typing import Any
 
 from . import speech
+from .models import AgentDef
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +46,32 @@ _SOURCES = re.compile(r"^\W*(?:sources|references)\W*$", re.I | re.M)
 def think_less(level: str | None) -> str | None:
     """The thinking level for a spoken turn: less, unless the agent already thinks that little."""
     return None if (level or "").lower() in ("off", "minimal", "low") else "less"
+
+
+TALKING = "(talking)"  # as talk_model: this is for_talking's copy
+
+
+def for_talking(agent: AgentDef) -> AgentDef:
+    """The agent as it answers in voice mode: on its voice mode model, with its own model as the
+    fallback, so it can escalate a question that needs more thought. A copy: never save it."""
+    main = (agent.provider_id, agent.model)
+    if not agent.talk_model or (agent.talk_provider_id, agent.talk_model) == main:
+        return agent
+    fast = AgentDef(**agent.model_dump())
+    fast.provider_id, fast.model = agent.talk_provider_id, agent.talk_model
+    fast.fallback_provider_id, fast.fallback_model = main
+    fast.context_window = None  # it was set for its own model
+    # Whether the voice mode model takes images isn't known: its own model looks at them, as before.
+    if agent.vision_same_model or (agent.sees_images and not agent.vision_model):
+        fast.vision_provider_id, fast.vision_model = main
+    fast.vision_same_model = fast.sees_images = False
+    fast.talk_provider_id, fast.talk_model = None, TALKING
+    return fast
+
+
+def is_talking(agent: AgentDef) -> bool:
+    """Whether this is for_talking's copy, on its voice mode model."""
+    return agent.talk_model == TALKING
 
 
 def _whole(text: str) -> int:

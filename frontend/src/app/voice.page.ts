@@ -6,19 +6,19 @@ import { RouterLink } from '@angular/router';
 import { Api, SpeechInfo } from './api.service';
 import { Icon } from './icon';
 import { SettingSave } from './setting-rows';
-import { Voice, keeps } from './voice';
+import { Voice } from './voice';
 import { VoicePicker, builtInVoices } from './voice-picker';
 import { SpeechServers } from './speech-servers';
 
 /** What was changed and not saved yet. */
-interface Edits { listen?: string; speak?: { voice: string; model: string }; readAloud?: boolean; brief?: boolean; sendAtOnce?: boolean; updates?: boolean; }
+interface Edits { listen?: string; speak?: { voice: string; model: string }; }
 
 /** The saved choice under Listen with, as the key of its entry: '' is the built-in server. */
 function listenedWith(i: SpeechInfo | null): string {
   return i?.listening?.server ? `${i.listening.server}:${i.listening.model}` : '';
 }
 
-/** Settings → Voice: the speech servers, which of them listens and speaks, and how voice behaves in this browser. */
+/** Settings → Voice: the speech servers, which of them listens and speaks. How voice behaves is set per agent. */
 @Component({
   selector: 'hq-voice',
   imports: [FormsModule, DatePipe, RouterLink, Icon, VoicePicker, SpeechServers, SettingSave],
@@ -115,17 +115,8 @@ function listenedWith(i: SpeechInfo | null): string {
           <a routerLink="/settings/agents">Agents</a>.</p>
       }
       @if (i.can_speak || i.can_listen) {
-        <h3>In this browser</h3>
-        <label class="check"><input type="checkbox" [ngModel]="edits().readAloud ?? voice.readAloud()" (ngModelChange)="edit({ readAloud: $event })">
-          Read new replies aloud <small>in the chat you have open</small></label>
-        <label class="check"><input type="checkbox" [ngModel]="edits().brief ?? voice.brief()" (ngModelChange)="edit({ brief: $event })">
-          Only the start of long ones <small>about 600 characters; the speaker under a reply always reads all of it</small></label>
-        <label class="check"><input type="checkbox" [ngModel]="edits().sendAtOnce ?? voice.sendAtOnce()" (ngModelChange)="edit({ sendAtOnce: $event })">
-          Send what I say right away <small>off: it lands in the message box, so you can check it first</small></label>
-        @if (i.can_speak && i.can_listen) {
-        <label class="check"><input type="checkbox" [ngModel]="edits().updates ?? voice.updates()" (ngModelChange)="edit({ updates: $event })">
-          Short updates while an agent works <small>in voice mode, after about 10 seconds of silence; ask "How's it going?" at any time</small></label>
-        }
+        <p class="hint inline-hint">How voice behaves (reading replies aloud, sending what you say right away, updates while it works)
+          and which model answers in voice mode are set for each agent, under <strong>Voice</strong> on <a routerLink="/settings/agents">Agents</a>.</p>
         @if (i.can_listen) {
         <h3>Try the microphone</h3>
         @if (edits().listen !== undefined) { <p class="hint inline-hint">This uses the saved choice under Listen with.</p> }
@@ -172,13 +163,9 @@ export class VoicePage implements OnInit, OnDestroy {
 
   /** A choice you changed. Back to what it was isn't a change. */
   edit(change: Edits) {
-    const i = this.info(), v = this.voice, next = { ...this.edits(), ...change };
+    const i = this.info(), next = { ...this.edits(), ...change };
     if (next.listen === listenedWith(i)) delete next.listen;
     if (next.speak && next.speak.voice === i?.voice && next.speak.model === i?.voice_model) delete next.speak;
-    if (next.readAloud === v.readAloud()) delete next.readAloud;
-    if (next.brief === v.brief()) delete next.brief;
-    if (next.sendAtOnce === v.sendAtOnce()) delete next.sendAtOnce;
-    if (next.updates === v.updates()) delete next.updates;
     this.edits.set(next);
     this.saved.set('');
     this.failed.set('');
@@ -209,11 +196,6 @@ export class VoicePage implements OnInit, OnDestroy {
         this.show(now);
       } catch (err) { if (!wrong.length) failure('Couldn\'t check that it was saved', err); left.listen ??= e.listen; left.speak ??= e.speak; }
     }
-    if (e.readAloud !== undefined) this.voice.setReadAloud(e.readAloud);
-    if (e.brief !== undefined) this.voice.setBrief(e.brief);
-    if (e.sendAtOnce !== undefined) this.voice.setSendAtOnce(e.sendAtOnce);
-    if (e.updates !== undefined) this.voice.setUpdates(e.updates);
-    if ((e.readAloud ?? e.brief ?? e.sendAtOnce ?? e.updates) !== undefined && !keeps()) wrong.push('This browser doesn\'t keep settings, so the ones for this browser last until you reload the page');
     for (const k of Object.keys(left) as (keyof Edits)[]) if (left[k] === undefined) delete left[k];
     this.edits.set(left);
     this.saving.set(false);

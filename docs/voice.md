@@ -13,7 +13,7 @@ Talk to agents with the microphone, and have their replies read aloud. The built
 
 The page shows each stage. It needs Agent HQ's Docker access, like [desktops and workbenches](desktops-and-workbenches.md).
 
-The choices below the servers (**Listen with**, **Speak with** and **In this browser**) count once you press **Save**. The page then reads them back from Agent HQ and says **Saved**, or what wasn't saved and why. What you do on a server's card, such as **Remove** or **Restart**, happens at once.
+The choices below the servers (**Listen with** and **Speak with**) count once you press **Save**. The page then reads them back from Agent HQ and says **Saved**, or what wasn't saved and why. What you do on a server's card, such as **Remove** or **Restart**, happens at once.
 
 The microphone also needs HTTPS (or `localhost`): browsers don't give it to a page served over plain HTTP. See [Sign-in and HTTPS](deployment.md#sign-in-and-https). Reading aloud works either way.
 
@@ -22,7 +22,7 @@ The microphone also needs HTTPS (or `localhost`): browsers don't give it to a pa
 The microphone is next to the paperclip in the message box.
 
 - **Tap** it to start and again to finish, or **hold** it while you talk.
-- What you said lands in the message box, so you can check it and press Send. With **Send what I say right away** (Settings → Voice, per browser), it's sent as soon as it's written down. It's never sent by itself when the box already had text in it.
+- What you said lands in the message box, so you can check it and press Send. With [**Send what I say right away**](#how-voice-behaves-per-agent-and-per-chat), it's sent as soon as it's written down. It's never sent by itself when the box already had text in it.
 - **Cancel** throws the recording away. One stops by itself after five minutes.
 - Your agents' names go along as a hint, so they're spelled the way you spell them.
 - Silence gives no text. Whisper makes words up for silence, so voice detection is asked first.
@@ -36,7 +36,7 @@ The button with the sound waves, next to the microphone, starts it. A bar above 
 - **Just talk.** When you pause for about 0.7 seconds, what you said is written down and sent. If it sounds unfinished ("turn it on and…"), it waits longer.
 - **The answer starts with its first sentence,** while the agent is still writing the rest, in the agent's own voice.
 - **Talk over it to interrupt.** The speech pauses at once. If you said something, it stops for good and your words are sent. If it was only a cough, it goes on where it was. The round button stops it too.
-- **Short updates** tell you where the work is when it takes a while: "Scarlett is on step 2 of 4: check the backup logs." The first comes after about 10 seconds of silence, others when something changed, and fewer and fewer when nothing does. They're left out while you talk. Turn them off under **Settings → Voice → In this browser**.
+- **Short updates** tell you where the work is when it takes a while: "Scarlett is on step 2 of 4: check the backup logs." The first comes after about 10 seconds of silence, others when something changed, and fewer and fewer when nothing does. They're left out while you talk. Turn them off [for an agent or a chat](#how-voice-behaves-per-agent-and-per-chat).
 - **Ask "How's it going?"** at any time ("Any progress?" and "Is Scarlett done yet?" work too). You get an answer at once, from the agent's plan and the tasks it handed out. The work isn't interrupted, and both your question and the answer are in the chat. Ask anything more ("How's it going with the backup?") and it goes to the agent.
 - **While it works,** what you say reaches the agent at its next action, as in [a typed chat](agents.md#messages-while-an-agent-is-working). Talking over an agent that's still writing interrupts it; talking over an update only stops the update.
 - **Mute** keeps voice mode on without listening. **End** closes the microphone. So do leaving the chat and ten minutes without a word.
@@ -56,10 +56,33 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 
 **API:** `voice: true` with `POST /api/threads/{id}/messages`. What to say comes as `reply_say` events on the conversation's WebSocket, with `agent_id`, `job_id`, `n` (goes up with each model request), `text`, `voice` and `model`; the last has `done`. `reply_waits` means that the agent went on to use a tool. Updates come as `say_update`, with `answer: true` when you asked; they're made from Agent HQ's own records, without a model.
 
+### A faster model for voice mode
+
+Under **Settings → Agents → Voice**, **Voice mode model** is the model that answers when you talk with the agent in voice mode. Leave it empty to use the agent's own. A small or local model answers sooner, usually with less thought.
+
+- **What you type goes to the agent's own model,** also in the same chat. Both see the whole conversation.
+- **Harder questions:** the voice mode model can hand one to the agent's own model with `escalate`. That one also takes over at once when the voice mode model fails, instead of the agent's fallback model. The chat says so each time. It then thinks as much as the agent is set to, so that answer takes longer.
+- **What you say while the agent works on something you typed** goes to that work, on its own model.
+- **Images** you attached are looked at by the agent's vision model, or its own model if it has none.
+- Choose a model that can use tools, on a server that has it loaded. A server that runs one model at a time has to switch first, which can take longer than it saves. A model with a small context window makes a long chat be summarized sooner.
+
+## How voice behaves, per agent and per chat
+
+Each agent has these under **Settings → Agents → Voice**:
+
+| | |
+|---|---|
+| **Read new replies aloud** | in the chat you have open (off) |
+| **Only the start of long ones** | about 600 characters (off) |
+| **Send what I say right away** | instead of putting it in the message box first (off) |
+| **Short updates while it works** | in voice mode (on) |
+
+To change them for one chat, use the speaker at the top of it for reading aloud, and the arrow beside it for all four. That's remembered for that chat in that browser, so a chat can be read aloud on your phone and stay silent at your desk. **Back to …'s settings** undoes it. In a huddle each reply follows its own agent's settings, and what you change in the chat goes for every agent in it.
+
 ## Hear replies
 
 - The **speaker** under a reply reads it from the start. Click again to stop.
-- The speaker at the top of a chat (**Read aloud**, per browser) reads new replies as they arrive in the chat you have open, one after another. With **Only the start of long ones** (Settings → Voice, per browser), a long reply is cut at about 600 characters, followed by "The rest is in the chat"; its own speaker button still reads all of it.
+- The speaker at the top of a chat (**Read aloud**) reads new replies as they arrive in the chat you have open, one after another. With **Only the start of long ones**, a long reply is cut at about 600 characters, followed by "The rest is in the chat"; its own speaker button still reads all of it.
 - Code blocks and tables are pointed to, not read. Link addresses, a list of sources at the end and Markdown marks are left out.
 - A reply is made in parts, short ones first so sound starts early, and up to three ahead of what you hear so there are no gaps.
 - If a part fails it's tried once more. If reading stops for any other reason, the chat says why above the message box.

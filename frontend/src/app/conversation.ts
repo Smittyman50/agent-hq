@@ -13,6 +13,8 @@ export interface Host {
   /** Send what you said. now: interrupt the agent for it. */
   send(text: string, now: boolean): void;
   busy(): boolean;
+  /** Whether you want to hear now and then where this agent is. */
+  updates(agentId: string): boolean;
 }
 
 /** How long each part of the last answer took, in seconds. */
@@ -252,7 +254,7 @@ export class Conversation {
   /** Where the work is: now or not at all, unless you asked. */
   private update(job: string, ev: HqEvent) {
     const asked = !!ev['answer'], text = String(ev['text']);
-    if (!asked && (!this.voice.updates() || this.hearing() || this.writing() || this.voice.reading())) return;
+    if (!asked && (!this.host?.updates(String(ev['agent_id'])) || this.hearing() || this.writing() || this.voice.reading())) return;
     if (asked && this.marks.sent && !this.marks.said) this.marks.said = performance.now();
     const feed = new Feed();
     feed.add(text);

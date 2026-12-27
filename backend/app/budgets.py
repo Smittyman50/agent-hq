@@ -682,9 +682,10 @@ async def overview_for(agent: AgentDef, now: datetime | None = None) -> dict[str
 def tool_applies(agent: AgentDef) -> bool:
     """Agents that choose between models: sub-agents allowed or asked for, or a fallback."""
     from .models import SubagentMode
+    from .spoken import is_talking
 
     mode = agent.subagent_mode.value if hasattr(agent.subagent_mode, "value") else agent.subagent_mode
-    return not agent.is_subagent and (mode != SubagentMode.off.value or bool(agent.fallback_model))
+    return not agent.is_subagent and (mode != SubagentMode.off.value or (bool(agent.fallback_model) and not is_talking(agent)))
 
 
 def toolset() -> FunctionToolset:

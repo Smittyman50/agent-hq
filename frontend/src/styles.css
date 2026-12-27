@@ -910,7 +910,15 @@ a.file { text-decoration: none; }
 .voice-pick select { display: block; width: auto; max-width: 100%; margin: 4px 0 0; }
 .voice-pick small { flex-basis: 100%; }
 .voice-pick button { gap: 6px; }
-.voice-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.agent-voice .voice-pick { margin-bottom: 10px; }
+.agent-voice label.check { display: flex; margin: 6px 0; flex-wrap: wrap; }
+.voice-split .outputs-toggle:first-child { border-radius: 7px 0 0 7px; }
+.voice-split .outputs-toggle:nth-child(2) { border-radius: 0 7px 7px 0; margin-left: -1px; padding: 4px 6px; }
+.member-menu.voice-menu { left: auto; right: 0; width: min(320px, 86vw); max-height: 70vh; }
+.voice-menu label.check { display: flex; align-items: flex-start; margin: 0; padding: 7px 8px; cursor: pointer; }
+.voice-menu label.check input { margin-top: 3px; }
+.voice-menu label.check small { display: block; margin-left: 0; }
+@media (max-width: 700px) { .member-menu.voice-menu { position: fixed; top: 56px; left: 8px; right: 8px; width: auto; } }
 .speech-server { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
 .speech-head, .speech-voice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .speech-voice { padding: 6px 0; border-top: 1px solid var(--line); margin-top: 8px; }

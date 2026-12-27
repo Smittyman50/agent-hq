@@ -12,17 +12,6 @@ const nap = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
 const LONGEST = 5 * 60_000;  // a recording stops by itself after this
 
-function kept(key: string): boolean {
-  try { return localStorage.getItem(key) === '1'; } catch { return false; }
-}
-function keep(key: string, on: boolean) {
-  try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* private window */ }
-}
-/** Whether this browser keeps settings: it may not in a private window. */
-export function keeps(): boolean {
-  try { localStorage.setItem('ahq.try', '1'); localStorage.removeItem('ahq.try'); return true; } catch { return false; }
-}
-
 /** What went wrong with a request. */
 async function reason(e: unknown, fallback: string): Promise<string> {
   if (!(e instanceof HttpErrorResponse)) return e instanceof Error && e.message ? e.message : fallback;
@@ -66,29 +55,15 @@ export class Voice {
   /** Set while the built-in server stands in for one of yours, with why. */
   standIn = signal('');
 
-  /** Read new replies aloud, and send what you say without a look first. Kept per browser. */
-  readAloud = signal(kept('ahq.readAloud'));
-  sendAtOnce = signal(kept('ahq.voiceSend'));
-  /** Read only the start of a long new reply. */
-  brief = signal(kept('ahq.readBrief'));
-  /** In voice mode, hear now and then where the work is. On unless you turned it off. */
-  updates = signal(!kept('ahq.noVoiceUpdates'));
-
-  constructor() {
-    // Browsers start sound only after a click: with Read aloud on from last time, take the first one.
-    if (this.readAloud()) document.addEventListener('pointerdown', () => this.unlock(), { once: true, capture: true });
+  private armed = false;
+  /** Replies are read aloud here. Browsers start sound only after a click: take the next one. */
+  arm() {
+    if (this.armed || this.ctx) return;
+    this.armed = true;
+    document.addEventListener('pointerdown', () => this.unlock(), { once: true, capture: true });
   }
 
   load() { this.api.speech().subscribe({ next: i => this.info.set(i), error: () => {} }); }
-
-  setReadAloud(on: boolean) {
-    this.readAloud.set(on);
-    keep('ahq.readAloud', on);
-    if (on) this.unlock(); else this.quiet();
-  }
-  setBrief(on: boolean) { this.brief.set(on); keep('ahq.readBrief', on); }
-  setUpdates(on: boolean) { this.updates.set(on); keep('ahq.noVoiceUpdates', !on); }
-  setSendAtOnce(on: boolean) { this.sendAtOnce.set(on); keep('ahq.voiceSend', on); }
 
   // ---- recording
   recording = signal(false);
@@ -177,7 +152,7 @@ export class Voice {
   private began?: (at: number) => void;
 
   /** Browsers play sound only after a click: this is called from one. */
-  private unlock() {
+  unlock() {
     if (!this.ctx) {
       // The rate of the sound that comes, so pieces join without a click between them.
       this.ctx = new AudioContext({ sampleRate: RATE });
@@ -227,10 +202,10 @@ export class Voice {
     this.quiet();
     if (!same) this.start({ id, get: async () => ({ voice, model, parts: [text] }) });
   }
-  /** A new reply came in: read it after whatever is being read now. Not while you're talking. */
-  arrived(id: string) {
-    if (this.talking || !this.readAloud() || !this.canSpeak() || this.recording() || this.transcribing()) return;
-    this.lineUp(this.message(id, this.brief()));
+  /** A new reply to read aloud: after whatever is being read now. Not while you're talking. */
+  arrived(id: string, brief: boolean) {
+    if (this.talking || !this.canSpeak() || this.recording() || this.transcribing()) return;
+    this.lineUp(this.message(id, brief));
   }
   /** Stop reading, and forget what was waiting. */
   quiet() {

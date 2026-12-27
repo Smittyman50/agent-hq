@@ -68,6 +68,14 @@ class AgentIn(BaseModel):
     launch_check: str = "off"
     voice: str = Field(default="", max_length=120, pattern=r"^[\w .:-]*$")  # read aloud in (app/speech.py); "" = the default
     voice_model: str = Field(default="", max_length=200, pattern=r"^[\w .:/@+-]*$")  # that speaks it; "" = the voice's own
+    # The model that answers in voice mode; "" = its own (app/spoken.py).
+    talk_provider_id: str | None = None
+    talk_model: str = ""
+    # How voice behaves in its chats, unless a chat says otherwise.
+    read_aloud: bool = False
+    read_brief: bool = False
+    send_speech: bool = False
+    talk_updates: bool = True
 
 
 LIMIT_RANGES = {"concurrent": (1, 10), "per_task": (1, 20), "per_day": (1, 200),
@@ -120,7 +128,8 @@ def _check_provider(s: Session, body: AgentIn) -> None:
         body.vision_provider_id, body.vision_model = None, ""
     for pid, model, what in ((body.provider_id, body.model, "model"),
                              (body.vision_provider_id, body.vision_model, "vision model"),
-                             (body.fallback_provider_id, body.fallback_model, "fallback model")):
+                             (body.fallback_provider_id, body.fallback_model, "fallback model"),
+                             (body.talk_provider_id, body.talk_model, "voice mode model")):
         if pid and not s.get(ModelProvider, pid):
             raise HTTPException(422, "model provider not found")
         # A provider with no model chosen fails at run time ("no model selected").
@@ -194,7 +203,7 @@ def export_agents(s: Session = Depends(get_session)) -> dict[str, Any]:
         "tool_servers": [t.model_dump(exclude={"id", "created_at", "resource_id"}) for t in servers],
         "agents": [
             {**a.model_dump(exclude={"id", "created_at", "updated_at", "tool_server_ids", "delegates",
-                                     "provider_id", "vision_provider_id", "fallback_provider_id",
+                                     "provider_id", "vision_provider_id", "fallback_provider_id", "talk_provider_id",
                                      "avatar_version", "avatar_animated", "subagent_limits",
                                      "is_subagent", "parent_agent_id", "spawned_by_job_id",
                                      "expires_at", "retired"}),
@@ -203,6 +212,7 @@ def export_agents(s: Session = Depends(get_session)) -> dict[str, Any]:
              "provider": prov_by_id.get(a.provider_id),
              "vision_provider": prov_by_id.get(a.vision_provider_id),
              "fallback_provider": prov_by_id.get(a.fallback_provider_id),
+             "talk_provider": prov_by_id.get(a.talk_provider_id),
              "tools": [srv_by_id[i] for i in a.tool_server_ids if i in srv_by_id],
              "delegates": ["*" if d == "*" else by_id.get(d, d) for d in a.delegates]}
             for a in agents
@@ -265,6 +275,7 @@ def import_agents(body: dict[str, Any], s: Session = Depends(get_session)) -> di
         for k, v in a.items():
             if k not in ("tools", "delegates", "provider", "provider_id", "vision_provider",
                          "vision_provider_id", "fallback_provider", "fallback_provider_id",
+                         "talk_provider", "talk_provider_id",
                          "avatar", "avatar_version", "avatar_animated", "subagent_limits",
                          "is_subagent", "parent_agent_id", "spawned_by_job_id", "expires_at",
                          "retired") and hasattr(row, k):
@@ -273,6 +284,7 @@ def import_agents(body: dict[str, Any], s: Session = Depends(get_session)) -> di
         row.vision_provider_id = providers.get(a.get("vision_provider")) if a.get("vision_provider") else None
         row.fallback_provider_id = (providers.get(a.get("fallback_provider"))
                                     if a.get("fallback_provider") else None)
+        row.talk_provider_id = providers.get(a.get("talk_provider")) if a.get("talk_provider") else None
         row.tool_server_ids = [servers[n] for n in a.get("tools", []) if n in servers]
         row.subagent_limits = _local_limits(a.get("subagent_limits"), providers, servers)
         row.updated_at = _now()

@@ -6,6 +6,7 @@ import { ModelPicker } from './model-picker';
 import { Avatar } from './avatar';
 import { Voice } from './voice';
 import { VoicePicker } from './voice-picker';
+import { VOICE_OPTIONS } from './chat-voice';
 
 @Component({
   selector: 'hq-agents',
@@ -59,12 +60,6 @@ import { VoicePicker } from './voice-picker';
             <input name="pronouns" [(ngModel)]="d.pronouns" placeholder="e.g. he/him, she/her, they/them" list="pronoun-list"></label>
           <datalist id="pronoun-list"><option value="he/him"><option value="she/her"><option value="they/them"><option value="it/its"></datalist>
         </div>
-        @if (speech.info()?.enabled || speech.info()?.servers?.length || d.voice) {
-          <div class="voice-row"><span>Voice <small>its replies are read aloud in it</small></span>
-            <hq-voice-picker label="Voice" none="Default voice" [voice]="d.voice ?? ''" [voiceModel]="d.voice_model ?? ''"
-              (picked)="d.voice = $event.voice; d.voice_model = $event.model"
-              [says]="'Hello, ' + (d.name || 'your agent') + ' here. This is how I sound.'" /></div>
-        }
         <label>Description <small>shown to other agents deciding whom to delegate to</small>
           <input name="description" [(ngModel)]="d.description"></label>
         <label>Instructions
@@ -381,6 +376,22 @@ import { VoicePicker } from './voice-picker';
             [(providerId)]="d.fallback_provider_id" [(modelName)]="d.fallback_model" />
         </fieldset>
 
+        @if (speech.info()?.enabled || speech.info()?.servers?.length || d.voice || d.talk_model) {
+          <fieldset class="agent-voice">
+            <legend>Voice <small>how it sounds and behaves when you talk</small></legend>
+            <hq-voice-picker label="Voice" none="Default voice" [voice]="d.voice ?? ''" [voiceModel]="d.voice_model ?? ''"
+              (picked)="d.voice = $event.voice; d.voice_model = $event.model"
+              [says]="'Hello, ' + (d.name || 'your agent') + ' here. This is how I sound.'" />
+            <hq-model-picker label="Voice mode model" [providers]="providers()" [optional]="true" noneLabel="Its own model"
+              [(providerId)]="d.talk_provider_id" [(modelName)]="d.talk_model" />
+            <p class="hint inline-hint">{{ talkHint(d) }}</p>
+            <p class="sub-label">In its chats. You can change these in a chat too, with the arrow next to the speaker at the top.</p>
+            @for (o of voiceOptions; track o.key) {
+              <label class="check"><input type="checkbox" [name]="o.key" [(ngModel)]="d[o.key]"> {{ o.label }} <small>{{ o.hint }}</small></label>
+            }
+          </fieldset>
+        }
+
         <div class="inline">
           <label class="check"><input type="checkbox" name="is_default" [(ngModel)]="d.is_default"> Default chat agent</label>
           <label class="check"><input type="checkbox" name="enabled" [(ngModel)]="d.enabled"> Enabled</label>
@@ -513,6 +524,14 @@ export class AgentsPage implements OnInit {
   addModel = '';
 
   ngOnInit() { this.load(); this.speech.load(); }
+
+  voiceOptions = VOICE_OPTIONS;
+  talkHint(d: AgentDef) {
+    if (!d.talk_model) return 'Optional. A faster model here answers sooner in voice mode, usually with less thought.';
+    return `Answers when you talk in voice mode; what you type goes to ${d.model || 'its own model'}. A question that needs more ` +
+      'thought it can hand to that model, which also takes over if this one fails. Pick one that\'s loaded and can use tools: a ' +
+      'server that runs one model at a time has to switch first.';
+  }
 
   nextActionsHint(mode: string) {
     if (mode === 'off') return 'Every request runs as one run, as before. One that gets stuck can start fresh, but has no steps to split.';

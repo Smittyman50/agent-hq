@@ -54,6 +54,12 @@ export interface AgentDef {
   launch_check?: LaunchCheckMode;  // start the programs it sends from its workbench first
   voice?: string;          // read aloud in this voice; '' = the default (Settings → Voice)
   voice_model?: string;    // the speech server's model that speaks it; '' = the voice's own
+  talk_provider_id: string | null;  // answers in voice mode; '' = its own model
+  talk_model: string;
+  read_aloud?: boolean;    // how voice behaves in its chats, unless one says otherwise (chat-voice.ts)
+  read_brief?: boolean;
+  send_speech?: boolean;
+  talk_updates?: boolean;
   is_subagent?: boolean;
 }
 
@@ -705,7 +711,8 @@ export function blankAgent(): AgentDef {
     tool_server_ids: [], delegates: [], desktop_url: null, is_default: false, enabled: true,
     subagent_mode: 'off', subagent_limits: defaultSubagentLimits(), learning_mode: 'propose', use_profile: true, goal_wip: 1,
     goal_team_size: 1, next_actions: 'auto', from_plan: 'decide',
-    launch_check: 'off', voice: '', voice_model: '' };
+    launch_check: 'off', voice: '', voice_model: '', talk_provider_id: null, talk_model: '',
+    read_aloud: false, read_brief: false, send_speech: false, talk_updates: true };
 }
 
 export function blankSubscription(agent_id = ''): Subscription {

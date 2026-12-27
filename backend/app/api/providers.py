@@ -148,7 +148,7 @@ def delete_provider(provider_id: str, s: Session = Depends(get_session)):
     if not p:
         raise HTTPException(404)
     users = [a for a in s.exec(select(AgentDef)).all()
-             if provider_id in (a.provider_id, a.vision_provider_id, a.fallback_provider_id)]
+             if provider_id in (a.provider_id, a.vision_provider_id, a.fallback_provider_id, a.talk_provider_id)]
     if users:
         names = ", ".join(a.name for a in users)
         raise HTTPException(409, f"still used by: {names}. Move those agents to another provider first.")
