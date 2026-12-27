@@ -36,12 +36,14 @@ The button with the sound waves, next to the microphone, starts it. A bar above 
 - **Just talk.** When you pause for about 0.7 seconds, what you said is written down and sent. If it sounds unfinished ("turn it on and…"), it waits longer.
 - **The answer starts with its first sentence,** while the agent is still writing the rest, in the agent's own voice.
 - **Talk over it to interrupt.** The speech pauses at once. If you said something, it stops for good and your words are sent. If it was only a cough, it goes on where it was. The round button stops it too.
-- **While it works,** what you say reaches the agent at its next action, as in [a typed chat](agents.md#messages-while-an-agent-is-working). Talking over an agent that's still writing interrupts it.
+- **Short updates** tell you where the work is when it takes a while: "Scarlett is on step 2 of 4: check the backup logs." The first comes after about 10 seconds of silence, others when something changed, and fewer and fewer when nothing does. They're left out while you talk. Turn them off under **Settings → Voice → In this browser**.
+- **Ask "How's it going?"** at any time ("Any progress?" and "Is Scarlett done yet?" work too). You get an answer at once, from the agent's plan and the tasks it handed out. The work isn't interrupted, and both your question and the answer are in the chat. Ask anything more ("How's it going with the backup?") and it goes to the agent.
+- **While it works,** what you say reaches the agent at its next action, as in [a typed chat](agents.md#messages-while-an-agent-is-working). Talking over an agent that's still writing interrupts it; talking over an update only stops the update.
 - **Mute** keeps voice mode on without listening. **End** closes the microphone. So do leaving the chat and ten minutes without a word.
 
 In voice mode an agent is told that you hear the answer, so it keeps it to a few sentences. It also thinks less and works in one run instead of [next actions](agents.md#next-actions-big-requests-worked-one-step-at-a-time), so give it big jobs by typing. Typed messages aren't affected.
 
-**What isn't said.** Code and tables are pointed to, and so is the rest of an answer after about 1,200 characters. Before an agent uses a tool it says what it's about to do. After that it speaks only once its reply is final, because the reply may still be [sent back to be fixed](agents.md#checking-a-reply-against-what-was-read).
+**What isn't said.** Code and tables are pointed to, and so is the rest of an answer after about 1,200 characters. Before an agent uses a tool it says what it's about to do. After that you hear only updates until its reply is final, because the reply may still be [sent back to be fixed](agents.md#checking-a-reply-against-what-was-read).
 
 **How long an answer takes** is shown in the bar: from when you stopped talking to the first sound, and how much of that was listening, thinking and speaking. Listening includes the pause. To make it shorter: keep the voice's model loaded, choose a faster listening model, or give the agent a faster model.
 
@@ -52,7 +54,7 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 - On a phone, keep the page in front: the browser closes the microphone when you switch away or the screen locks. Voice mode keeps the screen on.
 - Approvals still need your click on the card in the chat.
 
-**API:** `voice: true` with `POST /api/threads/{id}/messages`. What to say comes as `reply_say` events on the conversation's WebSocket, with `agent_id`, `job_id`, `n` (goes up with each model request), `text`, `voice` and `model`; the last has `done`.
+**API:** `voice: true` with `POST /api/threads/{id}/messages`. What to say comes as `reply_say` events on the conversation's WebSocket, with `agent_id`, `job_id`, `n` (goes up with each model request), `text`, `voice` and `model`; the last has `done`. `reply_waits` means that the agent went on to use a tool. Updates come as `say_update`, with `answer: true` when you asked; they're made from Agent HQ's own records, without a model.
 
 ## Hear replies
 

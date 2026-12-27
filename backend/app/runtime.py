@@ -65,7 +65,7 @@ from sqlmodel import select
 from . import attachments as att
 from . import knowledge_proposals as kprop
 from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
-from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, live_reply, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speech_servers, speed, spoken, steering, takestock, tool_offer, workitems
+from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, live_reply, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speech_servers, speed, spoken, spoken_updates, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
 from .llm import build_agent_model, build_model_for, describe_model, vision_ref
@@ -1714,6 +1714,26 @@ class Runtime:
         task.add_done_callback(self._notices.discard)
         return await asyncio.shield(task)
 
+    async def answer_progress(self, thread_id: str, text: str) -> Job | None:
+        """You asked by voice how it's going while an agent works: say where it is, from the
+        records (app/spoken_updates.py). The work isn't interrupted, and the agent doesn't get
+        the question. None: it asks something else, or nobody is working, so it's a message."""
+        running = [(job, agent) for job, agent in spoken_updates.turns(thread_id)
+                   if not await self._stop_pending(job.id)]
+        if not running:
+            return None
+        seen = [(job, agent, await spoken_updates.look(self.broker.r, job)) for job, agent in running]
+        names = {n for _, agent, p in seen
+                 for n in (agent.name, *(d.name for d in p.others), *(name for _, name, _ in p.done)) if n}
+        if not spoken_updates.asks(text, names):
+            return None
+        await self.save_message(thread_id, Role.user, text)
+        for job, agent, p in seen:
+            answer = p.say(long=True)
+            await self.save_message(thread_id, Role.agent, answer, agent_id=agent.id, kind="progress", voice=True)
+            await spoken_updates.send(self.broker, job, agent, answer, answer=True)
+        return running[0][0]
+
     async def _route(self, thread: Thread, prompt: str, files: list, message_id: str) -> str:
         """Who answers your message in a huddle with a router, when it mentions nobody."""
         working = []
@@ -2329,9 +2349,14 @@ class Runtime:
         lost = asyncio.Event()
         keeper = asyncio.create_task(self._keep_lock(lock, lost, key))
         taken_over = False
+        updates: asyncio.Task | None = None  # voice mode: a word now and then while it works
         try:
             await self.broker.publish(thread_id, "status", state="thinking",
                                       agent_id=job.assignee_agent_id, job_id=job.id)
+            if (job.meta or {}).get("voice"):
+                updates = asyncio.create_task(spoken_updates.keep_posted(
+                    self.broker, job, load_agent(job.assignee_agent_id),
+                    lambda: getattr(self._speakers.get(job.id), "until", 0.0)))
             # A chat still called "Chat with …" is named now, while the agent works, from what
             # you asked (a greeting leaves it for the next turn), not after the reply.
             titles.title_soon(thread_id, self.broker, early=True)
@@ -2342,6 +2367,8 @@ class Runtime:
                  "thread_id": thread_id},
                 config={"configurable": {"thread_id": key}}), lost)
             reply = out["reply"]
+            if updates is not None:
+                updates.cancel()  # the reply comes now
             if lost.is_set():  # lost just as the graph finished: don't save over another turn
                 raise LockLost()
             if await self._stop_pending(job.id):
@@ -2384,6 +2411,8 @@ class Runtime:
             await self._turn_failed(job, thread_id, str(e))
         finally:
             keeper.cancel()
+            if updates is not None:
+                updates.cancel()
             self._speakers.pop(job.id, None)
             with contextlib.suppress(LockError):  # a lost lock isn't ours to release any more
                 await lock.release()

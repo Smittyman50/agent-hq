@@ -13,13 +13,16 @@ come marked `voice`, and the turn they start differs in three ways:
 
 An event: {"type": "reply_say", "agent_id", "job_id", "n", "text", "voice", "model"}. `n` goes up
 with each model request: after you talk over an agent, the page ignores what still comes with the
-old one. {"done": true} ends it.
+old one. {"done": true} ends it. {"type": "reply_waits"} comes when the agent goes on to use a tool:
+there's nothing more to say for now, so the page can take what you say as said into silence, and
+play the updates of app/spoken_updates.py.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any
 
 from . import speech
@@ -83,6 +86,7 @@ class Speaker:
         self.last = ""
         self.quiet = False  # a tool was used: wait until the reply is final
         self.over = False   # enough was said, or only the sources are left
+        self.until = 0.0    # when what was said is over, about (time.monotonic())
 
     def begin(self) -> None:
         self.n += 1
@@ -96,6 +100,7 @@ class Speaker:
     async def end(self, *, tools: bool) -> None:
         if tools and not self.quiet:
             await self._say_until(len(self.text))
+            await self._send(type="reply_waits")
         self.quiet = self.quiet or tools
 
     async def finish(self, reply: str) -> None:
@@ -123,10 +128,11 @@ class Speaker:
                 return
             self.length += len(text)
             self.last = text
+            self.until = max(self.until, time.monotonic()) + len(text) / 15  # characters a second
             await self._send(text=text, **self.how)
 
     async def _send(self, **data: Any) -> None:
         try:
-            await self.broker.draft(self.thread_id, **self.who, n=self.n, **data)
+            await self.broker.draft(self.thread_id, **{**self.who, "n": self.n, **data})
         except Exception as e:
             log.warning("couldn't send what job %s says: %s", self.who["job_id"], e)

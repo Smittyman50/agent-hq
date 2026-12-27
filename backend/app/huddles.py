@@ -323,7 +323,7 @@ def roster_note(agent: AgentDef, thread: Thread) -> str:
 # Messages an agent posts outside a turn of its own in the conversation (from a task, or
 # a tool call mid-turn): they aren't in its model history of the huddle, so they don't
 # mark where it last spoke, and it's shown them in its catch-up.
-SIDE_POSTS = ("huddle_finding", "huddle_question", "goal_handoff")
+SIDE_POSTS = ("huddle_finding", "huddle_question", "goal_handoff", "progress")
 
 
 CATCH_UP_END = "[End of huddle catch-up]"
@@ -402,7 +402,8 @@ def catch_up(thread: Thread, agent_id: str, *, exclude_message_id: str | None = 
             continue
         if m.role == Role.agent and m.agent_id == agent_id:
             who = {"huddle_question": "You (a question you asked while working an action)",
-                   "goal_handoff": "You (handing out an action)"}.get(kind) or (
+                   "goal_handoff": "You (handing out an action)",
+                   "progress": "You (how it was going, asked while you worked)"}.get(kind) or (
                 "You (findings you posted from a task "
                 f"{(m.meta or {}).get('requester') or 'another agent'} delegated to you)")
         else:

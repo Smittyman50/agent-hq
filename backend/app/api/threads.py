@@ -112,6 +112,11 @@ async def post_message(thread_id: str, body: MessageIn, request: Request,
         m = s.get(Message, body.reply_to)
         if m is None or m.thread_id != thread_id or m.role != Role.agent:
             raise HTTPException(422, "you can only reply to an agent's message in this conversation")
+    if body.voice and not files:  # "how's it going?" while it works is answered without the agent
+        job = await request.app.state.runtime.answer_progress(thread_id, body.content)
+        if job is not None:
+            return {"accepted": True, "job_id": job.id, "pool": job.pool,
+                    "agent_id": job.assignee_agent_id, "thread": _fresh(thread_id)}
     jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True, now=body.now,
                                                          reply_to=body.reply_to,
                                                          attachments=[a.id for a in files],

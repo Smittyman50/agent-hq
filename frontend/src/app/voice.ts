@@ -71,6 +71,8 @@ export class Voice {
   sendAtOnce = signal(kept('ahq.voiceSend'));
   /** Read only the start of a long new reply. */
   brief = signal(kept('ahq.readBrief'));
+  /** In voice mode, hear now and then where the work is. On unless you turned it off. */
+  updates = signal(!kept('ahq.noVoiceUpdates'));
 
   constructor() {
     // Browsers start sound only after a click: with Read aloud on from last time, take the first one.
@@ -85,6 +87,7 @@ export class Voice {
     if (on) this.unlock(); else this.quiet();
   }
   setBrief(on: boolean) { this.brief.set(on); keep('ahq.readBrief', on); }
+  setUpdates(on: boolean) { this.updates.set(on); keep('ahq.noVoiceUpdates', !on); }
   setSendAtOnce(on: boolean) { this.sendAtOnce.set(on); keep('ahq.voiceSend', on); }
 
   // ---- recording
