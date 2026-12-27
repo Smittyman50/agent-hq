@@ -273,7 +273,8 @@ def save_trace(job_id: str | None, trace: list[dict]) -> None:
         with db.session() as s:
             job = s.get(Job, job_id)
             if job is not None:
-                job.meta = {**(job.meta or {}), "trace": brief, "tool_calls": len(trace)}
+                job.meta = {**(job.meta or {}), "trace": brief, "tool_calls": len(trace),
+                            "notes": sum(t["tool"] == "note" and not t.get("error") for t in trace)}
                 s.add(job)
             row = s.get(JobTrace, job_id) or JobTrace(job_id=job_id)
             row.steps = full

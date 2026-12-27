@@ -124,6 +124,25 @@ async def test_notes_from_another_conversation_are_refused(hq):
     assert (await hq.http.post(f"/api/jobs/{job.id}/notes/keep")).status_code == 410
 
 
+async def test_a_job_without_notes_doesnt_say_they_expired(hq):
+    await hq.start_worker()
+    a = await hq.agent(name="Duke", model="fake:worker")
+    t = await hq.thread(a["id"])
+    await hq.say(t["id"], "hello")
+    await hq.wait_agent_replies(t["id"], 1)
+    body = (await hq.http.get(f"/api/jobs/{hq.jobs()[-1].id}/notes")).json()
+    assert body["notes"] == [] and body["gone"] is False
+
+
+def test_whether_a_finished_job_took_notes():
+    took = scratchpad.took_notes
+    assert took({"notes": 2, "trace": []}) and not took({"notes": 0, "tool_calls": 90, "trace": []})
+    # From before the count was kept: by the calls saved with the job, the last 60 of them.
+    assert took({"trace": [{"tool": "note"}], "tool_calls": 1}) and not took({"trace": [{"tool": "search"}], "tool_calls": 1})
+    assert took({"trace": [{"tool": "search"}] * 60, "tool_calls": 80})  # it may have
+    assert not took(None)
+
+
 async def test_a_full_pad_says_so(hq, monkeypatch):
     monkeypatch.setattr(settings, "pad_max_bytes", 40)
     r = hq.runtime.broker.r

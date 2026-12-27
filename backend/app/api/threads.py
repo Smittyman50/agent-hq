@@ -301,14 +301,16 @@ async def steer_job(job_id: str, body: SteerIn, request: Request):
 
 @router.get("/api/jobs/{job_id}/notes")
 async def job_notes(job_id: str, request: Request, s: Session = Depends(get_session)):
-    """A job's scratch-pad notes while they're kept (app/scratchpad.py)."""
+    """A job's scratch-pad notes while they're kept (app/scratchpad.py). `gone`: it took some,
+    and they've expired."""
     job = s.get(Job, job_id)
     if not job:
         raise HTTPException(404)
     r = request.app.state.runtime.broker.r
     info = await scratchpad.info(r, job_id)
     if info is None:
-        return {"job_id": job_id, "count": 0, "notes": [], "expires_in": None, "gone": True}
+        return {"job_id": job_id, "count": 0, "notes": [], "expires_in": None,
+                "gone": scratchpad.took_notes(job.meta)}
     return {"job_id": job_id, "count": info["count"], "agent_id": info["agent"],
             "notes": [{"n": e["n"], "at": e["at"], "text": e["text"]}
                       for e in await scratchpad.notes(r, job_id)],

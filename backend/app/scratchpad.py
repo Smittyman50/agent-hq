@@ -104,6 +104,16 @@ async def finished(r, job_id: str) -> None:
         await r.expire(k, ttl)
 
 
+def took_notes(meta: dict | None) -> bool:
+    """Whether a job with no pad any more had one: its notes expired, rather than there never
+    having been any. Jobs from before "notes" was kept go by the tool calls saved with them."""
+    meta = meta or {}
+    if "notes" in meta:
+        return meta["notes"] > 0
+    trace = meta.get("trace") or []
+    return any(t.get("tool") == "note" for t in trace) or meta.get("tool_calls", 0) > len(trace)
+
+
 async def expires_in(r, job_id: str) -> int | None:
     t = await r.ttl(_key(job_id))
     return t if t and t > 0 else None

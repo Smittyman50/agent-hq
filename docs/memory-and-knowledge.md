@@ -105,7 +105,7 @@ Long research runs used to lose their early findings. As tool results piled up t
 
 **Pads live in Valkey only,** not in Postgres, so they don't grow the database. A pad is kept while its job runs, then `AHQ_PAD_TTL_HOURS` (24) hours after it finishes, and then it expires. It holds at most `AHQ_PAD_MAX_BYTES` (64 KB). When it's full, the agent is told to read its notes and answer. Keep as file is the only way a pad reaches the database. A pad survives a worker crash, since the job and its notes are picked up on another worker, but not a Valkey restart unless Valkey keeps its data on disk.
 
-**API:** `GET /api/jobs/{id}/notes` returns a job's notes and how long they're kept (`gone: true` once they've expired). `POST /api/jobs/{id}/notes/keep` saves them as a file (`410` once they've expired).
+**API:** `GET /api/jobs/{id}/notes` returns a job's notes and how long they're kept (`gone: true` if it took some and they've expired). `POST /api/jobs/{id}/notes/keep` saves them as a file (`410` once they've expired).
 
 ## Shortened results: reading the rest
 
