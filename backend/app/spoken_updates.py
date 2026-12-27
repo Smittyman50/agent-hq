@@ -14,6 +14,10 @@ your eyes on the chat that's silence, so the turn says where it is:
 An event: {"type": "say_update", "agent_id", "job_id", "text", "voice", "model"}, with "answer":
 true when you asked. While you talk or something is being said the page keeps one for a few seconds,
 and then leaves it out: it would be old news. An answer waits its turn.
+
+When an agent stops for you (need_you), it says what for, in its own voice, whoever it is: a tool
+that needs your approval, or its desktop. That comes as a say_update with "ask": true and is never
+left out. The decision stays a tap on the card: "yes" said aloud is answered with that (decides).
 """
 
 from __future__ import annotations
@@ -29,8 +33,8 @@ from typing import Any
 
 from sqlmodel import col, select
 
-from . import activity, db, nextactions, speech, speech_servers
-from .models import AgentDef, Job, JobKind, JobStatus, ToolApproval
+from . import activity, db, nextactions, redact, speech, speech_servers
+from .models import AgentDef, Job, JobKind, JobStatus, Thread, ToolApproval
 
 log = logging.getLogger(__name__)
 
@@ -195,9 +199,71 @@ async def look(r: Any, job: Job) -> Progress:
 
 
 async def send(broker: Any, job: Job, agent: AgentDef, text: str, **more: Any) -> None:
+    await _say(broker, job.origin_thread_id, job.id, agent, text, **more)
+
+
+async def _say(broker: Any, thread_id: str, job_id: str | None, agent: AgentDef, text: str, **more: Any) -> None:
     voice, model = speech_servers.choose(agent.voice, agent.voice_model)
-    await broker.draft(job.origin_thread_id, type="say_update", agent_id=agent.id, job_id=job.id,
+    await broker.draft(thread_id, type="say_update", agent_id=agent.id, job_id=job_id or "",
                        text=text, voice=voice, model=model, **more)
+
+
+# --------------------------------------------------------------------------- when it needs you
+
+REMIND = 30  # seconds after asking, before an update may say that it's still waiting
+_COMMANDS = re.compile(r"run_shell|run_python|run_script|run_with_tools|try_in_terminal")
+
+
+def _plain(name: str) -> str:
+    return " ".join(re.sub(r"[_\-.:/]+", " ", name).split())
+
+
+def wants(tool: str, server: str, args: dict[str, Any] | None) -> str:
+    """What a tool call would do, as the end of "I need your OK to". Only short details are
+    said: a command or a text is on the card, and hearing one isn't enough to judge it by."""
+    where = f" on {_plain(server)}" if server else ""
+    if _COMMANDS.search(tool):
+        return f"run a command{where}"
+    said = [f"{_plain(k)} {v}" for k, v in (redact.value(args or {})).items()
+            if (isinstance(v, int) and not isinstance(v, bool) or isinstance(v, str))
+            and 0 < len(str(v)) <= 40 and "\n" not in str(v) and redact.MASK not in str(v)]
+    return f"{_plain(tool)}{where}" + (f": {', '.join(said[:2])}" if said else "")
+
+
+async def need_you(broker: Any, agent: AgentDef, thread_id: str, job_id: str | None, what: str) -> None:
+    """An agent waits for you: say so in voice mode. Pages that aren't in it ignore this. Never
+    fails the run."""
+    try:
+        with db.session() as s:
+            thread = s.get(Thread, thread_id)
+        known = thread is not None and not thread.huddle and thread.agent_id == agent.id
+        text = f"{'' if known else f'{agent.name} here. '}{what.rstrip(' .')}. The card is in the chat."
+        await _say(broker, thread_id, job_id, agent, text, ask=True)
+        await broker.r.set(f"ahq:cooldown:say_update:{thread_id}", "1", ex=REMIND)
+    except Exception as e:
+        log.warning("couldn't say that %s needs you: %s", agent.name, e)
+
+
+def waiting(thread_id: str) -> ToolApproval | None:
+    """The approval a conversation waits for: the newest."""
+    with db.session() as s:
+        return s.exec(select(ToolApproval).where(ToolApproval.thread_id == thread_id, ToolApproval.status == "pending")
+                      .order_by(col(ToolApproval.created_at).desc())).first()
+
+
+_DECISION = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|fine|no|nope|nah|go ahead|do it|go for it|you can|"
+    r"(?:i )?(?:approve|approved|allow|deny|denied|reject|refuse)(?: it| that| this)?|"
+    r"(?:don't|do not)(?: do (?:it|that))?|that's (?:ok|okay|fine)|you have my (?:ok|okay|approval))\s*)+"
+    r"(?:please|thanks|thank you)?")
+
+
+def decides(text: str, names: Iterable[str] = ()) -> bool:
+    """Whether this says yes or no to something, and nothing else but one of the names."""
+    t = " ".join(re.sub(r"[^\w\s']", " ", (text or "").lower().replace("’", "'")).split())
+    for name in names:
+        t = re.sub(rf"^{re.escape(_plain(name).lower())}\s+|\s+{re.escape(_plain(name).lower())}$", "", t)
+    return _DECISION.fullmatch(t) is not None
 
 
 async def keep_posted(broker: Any, job: Job, agent: AgentDef, said_until: Callable[[], float]) -> None:

@@ -1724,7 +1724,19 @@ class Runtime:
     async def answer_progress(self, thread_id: str, text: str) -> Job | None:
         """You asked by voice how it's going while an agent works: say where it is, from the
         records (app/spoken_updates.py). The work isn't interrupted, and the agent doesn't get
-        the question. None: it asks something else, or nobody is working, so it's a message."""
+        the question. None: it asks something else, or nobody is working, so it's a message.
+
+        "Yes" while an approval waits isn't one: it's answered with where to give it."""
+        if ((row := spoken_updates.waiting(thread_id)) is not None and spoken_updates.decides(
+                text, [row.agent_name, *(agent.name for _, agent in spoken_updates.turns(thread_id))])):
+            job = load_job(row.job_id) if row.job_id else None
+            if job is not None:
+                agent = load_agent(row.agent_id)
+                answer = "I can't take that by voice. Use the card in the chat to approve or deny it."
+                await self.save_message(thread_id, Role.user, text)
+                await self.save_message(thread_id, Role.agent, answer, agent_id=agent.id, kind="progress", voice=True)
+                await spoken_updates.send(self.broker, job, agent, answer, answer=True)
+                return job
         running = [(job, agent) for job, agent in spoken_updates.turns(thread_id)
                    if not await self._stop_pending(job.id)]
         if not running:
@@ -4765,6 +4777,8 @@ class Runtime:
             await rt.save_message(ctx.deps.thread_id, Role.event,
                                   f"{me.name} needs you on its desktop: {reason}",
                                   agent_id=me.id, kind="desktop_request", tool_server_id=srv.id)
+            await spoken_updates.need_you(rt.broker, me, ctx.deps.thread_id, ctx.deps.job_id,
+                                          f"I need you on my desktop: {_brief(reason, 160)}")
             await subagents.notify({"type": "desktop_request", "agent": me.name, "reason": reason,
                                     "thread_id": ctx.deps.thread_id, "tool_server_id": srv.id,
                                     "link": subagents.link(f"/chat/{ctx.deps.thread_id}")})
@@ -5478,6 +5492,8 @@ class Runtime:
             s.commit()
         await self.broker.publish(deps.thread_id, "approval_requested", approval_id=row.id,
                                   agent=agent.name, tool=tool, server=server_name, depth=deps.depth)
+        await spoken_updates.need_you(self.broker, agent, deps.thread_id, deps.job_id,
+                                      f"I need your OK to {spoken_updates.wants(tool, server_name, args)}")
         await subagents.notify({"type": "tool_approval", "approval_id": row.id, "agent": agent.name,
                                 "tool": tool, "server": server_name, "thread_id": deps.thread_id,
                                 **({"reason": reason} if reason else {}),

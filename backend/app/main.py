@@ -81,6 +81,9 @@ async def lifespan(app: FastAPI):
                             concurrency=settings.worker_concurrency)
             await worker.start()
             app.state.worker = worker
+            from . import skills
+
+            background.append(asyncio.create_task(skills.warm()))
             stack.push_async_callback(worker.stop)
 
         background.append(asyncio.create_task(memory_api.nightly_tidy_loop(broker)))

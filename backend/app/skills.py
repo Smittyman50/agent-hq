@@ -28,6 +28,7 @@ app/skill_upkeep.py.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import difflib
 import logging
@@ -109,6 +110,38 @@ def find(name: str, agent: AgentDef | None = None) -> Skill | None:
 _vec_cache: dict[tuple[str, int, str], list[float]] = {}  # (skill id, version, embedding model)
 
 
+def _about(k: Skill) -> str:
+    return f"{k.title}. {k.when_to_use}"
+
+
+async def _learn(pool: list[Skill], model: str) -> None:
+    """Embed the skills this process hasn't embedded yet."""
+    missing = [k for k in pool if (k.id, k.version, model) not in _vec_cache]
+    if missing:
+        got = await memory.embed_texts([_about(k) for k in missing], is_query=False)
+        for k, v in zip(missing, (got[0] if got and got[1] == model else [])):
+            _vec_cache[(k.id, k.version, model)] = v
+
+
+async def warm(tries: int = 5, wait: float = 30) -> None:
+    """When a worker starts: embed what every question is compared with, which it keeps in memory.
+    Otherwise the first question after a deploy waits for it: most of a second on a CPU embedder
+    (seen 2026-12-27, in voice mode). Tries again while the embedder is still starting."""
+    for n in range(tries):
+        try:
+            got = await memory.embed_texts(["warm up"], is_query=True)
+            if got is None:  # no embedding model
+                return
+            await memory.noise_floor(got[0][0], got[1])
+            with db.session() as s:
+                pool = list(s.exec(select(Skill).where(Skill.status == "active")).all())
+            await _learn(pool, got[1])
+            return
+        except Exception as e:  # the first question does it then
+            log.info("couldn't prepare matching yet: %s", e)
+            await asyncio.sleep(wait * (n + 1))
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower())}
 
@@ -129,18 +162,12 @@ async def relevant(agent: AgentDef, task: str, limit: int = LIST_LIMIT) -> list[
     if not pool:
         return []
 
-    def text(k: Skill) -> str:
-        return f"{k.title}. {k.when_to_use}"
-
+    text = _about
     try:
         q = await memory.embed_texts([task], is_query=True) if task.strip() else None
         if q and q[0]:
             qvec, model = q[0][0], q[1]
-            missing = [k for k in pool if (k.id, k.version, model) not in _vec_cache]
-            if missing:
-                got = await memory.embed_texts([text(k) for k in missing], is_query=False)
-                for k, v in zip(missing, (got[0] if got and got[1] == model else [])):
-                    _vec_cache[(k.id, k.version, model)] = v
+            await _learn(pool, model)
             floor = await memory.noise_floor(qvec, model)
             need = float(memory.get_settings()["min_margin"])
             q_tokens = memory.tokens(task)

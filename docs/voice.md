@@ -27,7 +27,7 @@ The microphone is next to the paperclip in the message box.
 - Your agents' names go along as a hint, so they're spelled the way you spell them.
 - Silence gives no text. Whisper makes words up for silence, so voice detection is asked first.
 
-Approvals are never given by voice: a request to run a tool waits for your click, as before.
+Approvals are never given by voice: a request to run a tool waits for your click, as before. In voice mode [you hear that one is waiting](#when-an-agent-needs-you).
 
 ## Voice mode: a conversation without your hands
 
@@ -52,9 +52,17 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 - The microphone is open only while the bar is shown. Sound goes to the listening server when someone seems to be talking, and isn't kept.
 - The browser removes the agent's own voice from what the microphone hears. What still gets through can pause it a few times, until Agent HQ has adjusted. After that you may have to speak up to interrupt it. Turning the volume down or using headphones helps. Noise that goes on, like a fan, is recognized after about three seconds.
 - On a phone, keep the page in front: the browser closes the microphone when you switch away or the screen locks. Voice mode keeps the screen on.
-- Approvals still need your click on the card in the chat.
+- Approvals still need your click on the card in the chat. "Yes" said aloud doesn't count.
 
-**API:** `voice: true` with `POST /api/threads/{id}/messages`. What to say comes as `reply_say` events on the conversation's WebSocket, with `agent_id`, `job_id`, `n` (goes up with each model request), `text`, `voice` and `model`; the last has `done`. `reply_waits` means that the agent went on to use a tool. Updates come as `say_update`, with `answer: true` when you asked; they're made from Agent HQ's own records, without a model.
+**API:** `voice: true` with `POST /api/threads/{id}/messages`. What to say comes as `reply_say` events on the conversation's WebSocket, with `agent_id`, `job_id`, `n` (goes up with each model request), `text`, `voice` and `model`; the last has `done`. `ask: true` on a `say_update` means that an agent needs you. `reply_waits` means that the agent went on to use a tool. Updates come as `say_update`, with `answer: true` when you asked; they're made from Agent HQ's own records, without a model.
+
+### When an agent needs you
+
+When an agent stops for your approval, or for you to take over its desktop, you hear it at once in that agent's voice: "Lifeline here. I need your OK to restart service on lab ops: service backup. The card is in the chat." This works for any agent in the conversation, also one that another agent handed work to, and with updates turned off.
+
+- **The decision stays a tap.** If you say "yes" or "go ahead", you're told to use the card, and nothing is approved. Speech can be misheard, and a voice in the room isn't always yours.
+- **Only short details are read.** A command, a long text or anything secret is left for the card, so read it there before you approve.
+- While it waits, an update reminds you now and then.
 
 ### A faster model for voice mode
 

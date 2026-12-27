@@ -295,15 +295,16 @@ export class Conversation {
   }
   /** Where the work is: soon or not at all, unless you asked. */
   private update(job: string, ev: HqEvent) {
-    const asked = !!ev['answer'], text = String(ev['text']);
+    // An agent that needs you is always heard, like an answer to "how's it going?".
+    const answer = !!ev['answer'], asked = answer || !!ev['ask'], text = String(ev['text']);
     if (!asked && !this.host?.updates(String(ev['agent_id']))) return;
     if (!asked && (this.hearing() || this.writing() || this.voice.reading())) { this.late = { job, ev, at: performance.now() }; return; }
     this.late = undefined;
-    if (asked && this.marks.sent && !this.marks.said) this.marks.said = performance.now();
+    if (answer && this.marks.sent && !this.marks.said) this.marks.said = performance.now();
     const feed = new Feed();
     feed.add(text);
     feed.close();
-    this.voice.follow(UPDATE + job, String(ev['voice']), String(ev['model']), feed, at => { if (asked) this.sounds(at); });
+    this.voice.follow(UPDATE + job, String(ev['voice']), String(ev['model']), feed, at => { if (answer) this.sounds(at); });
     if (this.hearing()) { this.over(); this.voice.hold(); }
     this.said = [...this.said.slice(-40), { text, at: performance.now() }];
   }

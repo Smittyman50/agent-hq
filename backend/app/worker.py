@@ -24,7 +24,7 @@ import contextlib
 import logging
 import signal
 
-from . import db, live_settings
+from . import db, live_settings, skills
 from .broker import Broker
 from .config import settings
 from .runtime import Runtime, open_checkpointer, slot_var
@@ -198,6 +198,7 @@ async def run_worker(name: str, pools: list[str], concurrency: int) -> None:
     async with open_checkpointer() as saver:
         worker = Worker(Runtime(broker, saver), name=name, pools=pools, concurrency=concurrency)
         await worker.start()
+        warming = asyncio.create_task(skills.warm())
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -209,6 +210,7 @@ async def run_worker(name: str, pools: list[str], concurrency: int) -> None:
             log.info("shutting down; finishing in-flight jobs")
             await worker.stop(graceful=True, deadline=settings.worker_stop_deadline)
             limits.cancel()
+            warming.cancel()
             await broker.close()
 
 

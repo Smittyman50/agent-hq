@@ -9,10 +9,12 @@ import pytest
 from pydantic_ai import ModelResponse, TextPart
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from sqlmodel import select
 
-from app import db, huddles, live_reply, nextactions, spoken_updates as su, steering
+from app import db, huddles, live_reply, memory, nextactions, skills, spoken_updates as su, steering
 from app.llm import register_model_factory
-from app.models import Job, JobKind, JobStatus, Role, Thread, ToolApproval
+from app.models import Job, JobKind, JobStatus, Role, Skill, Thread, ToolApproval
+from app.runtime import RunDeps, load_agent
 
 from .conftest import _naming_the_chat, _tool_returns
 
@@ -223,3 +225,100 @@ async def test_typed_work_gets_no_updates(hq, monkeypatch):
     await hq.say(t["id"], "Hello")
     await hq.wait_agent_replies(t["id"], 1)
     assert not said
+
+
+# --------------------------------------------------------------------------- when an agent needs you
+
+
+def test_what_it_wants_to_do():
+    assert su.wants("restart_service", "lab-ops", {"service": "backup", "host": "primus", "force": True}) \
+        == "restart service on lab ops: service backup, host primus"
+    # A command is on the card: what's heard isn't enough to judge it by. Nor are long texts, or secrets.
+    assert su.wants("run_shell", "workbench-1", {"command": "rm -rf /tmp/x"}) == "run a command on workbench 1"
+    assert su.wants("publish", "mqtt", {"payload": "x" * 60, "password": "hunter2", "topic": "home/lamp"}) == "publish on mqtt: topic home/lamp"
+    assert su.wants("reboot", "", None) == "reboot"
+
+
+@pytest.mark.parametrize(("text", "said"), [
+    ("Yes.", True), ("Yes, go ahead.", True), ("Okay, approve it please.", True), ("No, don't do that.", True), ("Approved, Lifeline!", True),
+    ("Deny it.", True), ("Duke, yes", True), ("Thanks.", False), ("Yes, but only on primus.", False), ("Stop.", False), ("No, use the other host.", False),
+    ("How's it going?", False), ("", False),
+])
+def test_a_yes_or_no_and_nothing_else(text, said):
+    assert su.decides(text, ["Lifeline", "Duke"]) is said
+
+
+async def test_an_approval_is_said_and_never_given_by_voice(hq):
+    duke = await hq.agent(name="Duke", model="fake:worker")
+    lifeline = await hq.agent(name="Lifeline", model="fake:worker")
+    t = await hq.thread(duke["id"])
+    turn = Job(kind=JobKind.turn, origin_thread_id=t["id"], assignee_agent_id=duke["id"], task="x", status=JobStatus.running)
+    task = Job(origin_thread_id=t["id"], assignee_agent_id=lifeline["id"], parent_job_id=turn.id, task="y", status=JobStatus.running)
+    with db.session() as s:
+        s.add(turn)
+        s.commit()
+        s.add(task)
+        s.commit()
+        s.refresh(turn), s.refresh(task)
+    seen: list[dict] = []
+
+    async def page():
+        async for ev in hq.broker.events(t["id"]):
+            seen.append(ev)
+    watching = asyncio.create_task(page())
+
+    async def said(n: int) -> dict:
+        for _ in range(250):
+            got = [e for e in seen if e["type"] == "say_update"]
+            if len(got) >= n:
+                return got[n - 1]
+            await asyncio.sleep(0.02)
+        raise AssertionError(seen)
+
+    def pending():
+        with db.session() as s:
+            return [a.status for a in s.exec(select(ToolApproval)).all()]
+
+    deps = RunDeps(thread_id=t["id"], agent_id=lifeline["id"], depth=1, chain=[], job_id=task.id)
+    asking = asyncio.create_task(hq.runtime.ask_approval(deps, "srv", "lab-ops", "restart_service", {"service": "backup"}))
+    try:
+        ev = await said(1)
+        assert ev["text"] == "Lifeline here. I need your OK to restart service on lab ops: service backup. The card is in the chat."
+        assert ev["ask"] is True and ev["agent_id"] == lifeline["id"]
+        assert not await hq.broker.try_cooldown(f"say_update:{t['id']}", 1)  # no update right on top of it
+        r = await hq.http.post(f"/api/threads/{t['id']}/messages", json={"content": "Yes, go ahead.", "voice": True})
+        assert r.status_code == 202
+        ev = await said(2)
+        assert ev["answer"] and ev["text"].startswith("I can't take that by voice.")
+        assert pending() == ["pending"] and not steering.waiting(turn.id) and not asking.done()
+        # Anything else is a message for the agent, and so is a typed yes.
+        await hq.http.post(f"/api/threads/{t['id']}/messages", json={"content": "Yes, but only on primus.", "voice": True})
+        await hq.http.post(f"/api/threads/{t['id']}/messages", json={"content": "Yes"})
+        assert len(steering._rows(turn.id, steering.WAITING)) == 2 and pending() == ["pending"]
+    finally:
+        asking.cancel()
+        watching.cancel()
+        await asyncio.gather(asking, watching, return_exceptions=True)
+
+
+async def test_what_questions_are_compared_with_is_ready_before_the_first(hq, monkeypatch):
+    asked: list[list[str]] = []
+
+    async def embed(texts, *, is_query=False, cfg=None):
+        asked.append(list(texts))
+        if len(asked) == 1:
+            raise OSError("still starting")
+        return [[1.0, 0.0] for _ in texts], "m"
+    monkeypatch.setattr(memory, "embed_texts", embed)
+    monkeypatch.setattr(memory, "_probe_vectors", {})
+    monkeypatch.setattr(skills, "_vec_cache", {})
+    with db.session() as s:
+        s.add(Skill(name="backups", title="Backups", when_to_use="a backup failed", body="x"))
+        s.add(Skill(name="old", title="Old", when_to_use="never", body="x", status="archived"))
+        s.commit()
+    await skills.warm(wait=0)
+    assert asked[2] == memory.NOISE_PROBES and asked[3] == ["Backups. a backup failed"]
+    agent = await hq.agent(name="Duke", model="fake:worker")
+    n = len(asked)
+    await skills.relevant(load_agent(agent["id"]), "is the backup fine?")
+    assert asked[n:] == [["is the backup fine?"]]  # the question alone
