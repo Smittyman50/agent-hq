@@ -116,7 +116,8 @@ from whoever can make one (an agent with a workbench, as the description below s
 anyone else ask for the findings in the step's result. Don't add
 steps for reading the request, planning, or reporting back: the reply is written after the
 last step automatically. Don't turn a detail the user mentions into a conclusion: "it fails on
-my laptop" doesn't say it works elsewhere, so a step to find the cause names no cause.
+my laptop" doesn't say it works elsewhere, so a step to find the cause names no cause. Keep names, numbers and codes as they gave them, and
+don't add what you think one stands for: if it matters, finding that out is part of a step.
 """ + SIZE_RULE.strip() + """
 If that makes more than {max_steps} steps, put the most closely related ones together.{parallel_rule}
 

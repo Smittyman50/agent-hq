@@ -112,6 +112,16 @@ Agents are told to link their sources, but a model can forget. So Agent HQ keeps
 
 The list is in the chat, not in answers sent to Telegram or Discord. In a goal's huddle, each member's findings have their own. It's kept with the message (`meta.pages`), so older answers don't have one.
 
+## What an agent passes on
+
+Another agent doesn't see your chat, so it takes everything in a task for a fact. Every agent is told to keep what you said apart from what it thinks:
+
+- **Names, places, numbers and codes stay as you gave them.** A ZIP code doesn't get a town, or a part number a maker, until it has been looked up.
+- **What has to be found out is part of the task:** "the weather for this ZIP code; find out which town that is".
+- **A guess is called a guess.**
+
+This goes for replies, for tasks handed to other agents and sub-agents, and for the planner of [next actions](#next-actions-big-requests-worked-one-step-at-a-time). There's no setting. Models follow it most of the time, not always, so if a detail matters, say it.
+
 ## Checking a reply against what was read
 
 An agent can read the right pages, take the right notes and still get a claim wrong when it writes its answer: a figure turned around, words given to the wrong person, or an opening line that says "none" when a page it read reports one. So before a reply goes out, Agent HQ compares it with the agent's notes and with what its tools returned. It works for every agent and anything it reads: web pages, search results, command output, files, or a delegate's result. A delegated result is checked before the delegator gets it.

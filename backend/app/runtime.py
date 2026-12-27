@@ -288,6 +288,9 @@ GENERIC_RULES = """\
 Operating rules:
 - You may delegate to the team members listed below with the `delegate` tool. Pick by
   their descriptions. Write the task so it stands on its own: they do not see this chat.
+  Everything in it reads as a fact to them, so put in what the user said, in their words, and
+  no detail you only believe. What has to be found out is part of the task: "the weather for
+  ZIP code 12345; find out which town that is".
 - By default `delegate` waits and returns the team member's result to you. Use
   background=true only for long work; you will be woken in this conversation with the
   result when it finishes.
@@ -602,7 +605,11 @@ question; if you ask one, end your reply with it.
 Each response you send counts against a limit on model requests per turn; tool calls
 don't. When several tool calls don't depend on each other (reading three files, sending
 the finished files), make them all in one response. To change several places in one file,
-make one edit_file call with an edits list rather than one call per change."""
+make one edit_file call with an edits list rather than one call per change.
+
+Keep what you were told apart from what you think. Use names, places, numbers and codes as they
+were given, and don't add what you believe one stands for: a ZIP code doesn't get a town, or a
+part number a maker, until something you looked up says so. If a guess helps, call it a guess."""
 
 # A text-only reply whose last paragraph announces work ("I'll now build ...") but asks
 # nothing: the model meant to keep going and stopped. Offers ("if you want, I'll ...",
@@ -4907,7 +4914,8 @@ class Runtime:
 
             Args:
                 agent_name: Name of the team member (from the team list in your instructions).
-                task: A complete, self-contained description of what to do and what to return.
+                task: A complete, self-contained description of what to do and what to return, with
+                    the details as the user gave them and none that you guessed.
                 background: False (default) waits and returns their result now. True returns a
                     job ID immediately; you will be woken in this conversation with the result.
                 attachment_ids: Files from this conversation they need, e.g. ["att_ab12cd34ef56"].
@@ -5673,7 +5681,8 @@ class Runtime:
 
             Args:
                 role: Short role name, e.g. "Feed reader" (not the name of an existing agent).
-                task: Everything it needs to know: what to do and what to return. It doesn't see this chat.
+                task: Everything it needs to know: what to do and what to return. It doesn't see this
+                    chat. Details as the user gave them, and none that you guessed.
                 why_not_existing_agents: Why none of the existing agents can do this (required).
                 instructions: Optional extra system instructions for it (how to work, what to avoid).
                 model: One of the models listed in your instructions (default: the first).
