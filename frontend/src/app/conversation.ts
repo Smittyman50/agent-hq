@@ -199,7 +199,15 @@ export class Conversation {
       });
     });
     const guess = this.guess = { sub, answer };
-    void answer.then(h => { if (this.guess === guess) turns.patience = h.text && unfinished(h.text) ? 1.6 : 0.7; });
+    void answer.then(h => {
+      if (this.guess !== guess) return;
+      if (!h.text && !h.error && this.overAgent && turns.active) {  // nobody spoke: the agent goes on right away
+        turns.reset();
+        this.nothing(true);
+        return;
+      }
+      turns.patience = h.text && unfinished(h.text) ? 1.6 : 0.7;
+    });
   }
   /** Someone seems to be talking for a while: if there's no word in it, it's the room. */
   private anyWords(turns: Turns) {

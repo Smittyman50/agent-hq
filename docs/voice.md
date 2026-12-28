@@ -50,7 +50,7 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 **Good to know**
 
 - The microphone is open only while the bar is shown. Sound goes to the listening server when someone seems to be talking, and isn't kept.
-- The browser removes the agent's own voice from what the microphone hears. What still gets through can pause it a few times, until Agent HQ has adjusted. After that you may have to speak up to interrupt it. Turning the volume down or using headphones helps. Noise that goes on, like a fan, is recognized after about three seconds.
+- The browser removes the agent's own voice from what the microphone hears. It needs a few seconds of the voice to learn that, so at the start of a conversation it takes a louder voice to interrupt. What still gets through can pause it a few times, until Agent HQ has adjusted. After that you may have to speak up to interrupt it. Turning the volume down or using headphones helps. Noise that goes on, like a fan, is recognized after about three seconds.
 - On a phone, keep the page in front: the browser closes the microphone when you switch away or the screen locks. Voice mode keeps the screen on.
 - Approvals still need your click on the card in the chat. "Yes" said aloud doesn't count.
 

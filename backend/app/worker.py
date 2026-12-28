@@ -24,11 +24,12 @@ import contextlib
 import logging
 import signal
 
-from . import db, live_settings, skills
+from . import db, live_settings
 from .broker import Broker
 from .config import settings
 from .runtime import Runtime, open_checkpointer, slot_var
 from .telemetry import setup_telemetry
+from .warm import warm
 
 log = logging.getLogger("agent_hq.worker")
 
@@ -198,7 +199,7 @@ async def run_worker(name: str, pools: list[str], concurrency: int) -> None:
     async with open_checkpointer() as saver:
         worker = Worker(Runtime(broker, saver), name=name, pools=pools, concurrency=concurrency)
         await worker.start()
-        warming = asyncio.create_task(skills.warm())
+        warming = asyncio.create_task(warm())
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):

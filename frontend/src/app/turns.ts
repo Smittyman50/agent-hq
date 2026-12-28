@@ -12,6 +12,7 @@ const ABOVE_TALKING = 12;    // …and while an agent speaks, of which the micro
 const QUIETEST = -55, QUIETEST_TALKING = -45;  // dB; anything softer never counts
 const GUARD_STEP = 6, GUARD_MOST = 30;         // dB more, each time an agent's own voice was taken for yours
 const AGAIN = 15, FORGET = 300;                // seconds: this soon after the last time counts; so long without, and it starts over
+const LEARNING = 4, LEARNING_ABOVE = 15;        // the first seconds of an agent's voice, and dB more it takes then
 const PAUSE = 0.34;          // of silence, after which writing down can begin
 const LONGEST = 120;         // seconds in one go
 
@@ -29,6 +30,7 @@ export class Turns {
   level = 0;
 
   private fooledAt = -Infinity;  // frames
+  private spoken = 0;            // frames an agent has spoken, since voice mode began
   private room = -50;      // dB at its quietest…
   private usual = -60;     // …and usually, when nobody talks: a restless room varies
   private lately: number[] = [];
@@ -78,13 +80,18 @@ export class Turns {
   push(piece: Float32Array): TurnEvent | null {
     const db = this.loudness(piece);
     if (this.guard && this.frames - this.fooledAt > FORGET / FRAME) this.guard = 0;
-    const above = this.talkedOver ? ABOVE_TALKING + this.guard : ABOVE;
-    const line = Math.max(this.room + above, this.usual + above - 1.5, this.talkedOver ? QUIETEST_TALKING + this.guard : QUIETEST);
+    // The browser needs some seconds of an agent's voice to learn to take it out of what the
+    // microphone hears. Until then more of it gets through, so only a clearly louder voice counts.
+    if (this.talkedOver) this.spoken++;
+    const guard = Math.max(this.guard, this.spoken < LEARNING / FRAME ? LEARNING_ABOVE : 0);
+    const above = this.talkedOver ? ABOVE_TALKING + guard : ABOVE;
+    const line = Math.max(this.room + above, this.usual + above - 1.5, this.talkedOver ? QUIETEST_TALKING + guard : QUIETEST);
     // A word trails off: once talking, a bit less is enough.
     const loud = db > (this.talking ? line - 3 : line);
     this.level = Math.max(0, Math.min(1, (db - this.room) / 40));
     this.learn(db);
-    if (!loud && !this.talking) this.usual += (db - this.usual) * (this.frames < 25 ? 0.3 : 0.02);
+    // (Not while an agent speaks: what's heard of it isn't the room, and would drown you out.)
+    if (!loud && !this.talking && !this.talkedOver) this.usual += (db - this.usual) * (this.frames < 25 ? 0.3 : 0.02);
 
     this.sound.push(piece);
     if (!this.talking) {
