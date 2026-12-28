@@ -223,7 +223,7 @@ async def test_what_you_say_comes_back_as_text_with_agent_names_as_a_hint(hq, do
     await hq.agent(name="Hi-Tech", model="fake:x")
     await ready(hq)
     r = await hq.http.post("/api/speech/transcribe", files={"file": ("s.webm", b"AUDIO:Ask Hi-Tech to look", "audio/webm")})
-    assert r.status_code == 200 and r.json() == {"text": "Ask Hi-Tech to look"}
+    assert r.status_code == 200 and r.json()["text"] == "Ask Hi-Tech to look"
     assert "Hi-Tech" in server.forms[-1]["prompt"] and server.forms[-1]["model"] == "Systran/faster-whisper-base.en"
 
 
@@ -234,7 +234,7 @@ async def test_silence_is_no_words_and_bad_recordings_are_explained(hq, docker, 
     async def send(data: bytes):
         return await hq.http.post("/api/speech/transcribe", files={"file": ("s.webm", data, "audio/webm")})
 
-    assert (await send(SILENCE)).json() == {"text": ""} and len(server.forms) == heard  # Whisper wasn't asked
+    assert (await send(SILENCE)).json()["text"] == "" and len(server.forms) == heard  # Whisper wasn't asked
     r = await send(b"not audio")
     assert r.status_code == 502 and "format" in r.json()["detail"]
     assert (await send(b"")).status_code == 422

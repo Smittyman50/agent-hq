@@ -77,6 +77,7 @@ export class Conversation {
   private skip = new Map<string, number>();  // job → the model request whose words you cut off
   private said: { text: string; at: number }[] = [];
   private marks = { quiet: 0, sent: 0, said: 0 };
+  private heardBy = { by: '', ms: 0, seconds: 0 };
 
   /** From your click. */
   async start(host: Host) {
@@ -203,9 +204,10 @@ export class Conversation {
     this.dropGuess();
     let sub!: Subscription;
     const sound = wav(turns.said, this.ctx!.sampleRate);
+    const seconds = (sound.size - 44) / 32_000;  // 16 kHz, 16-bit
     const answer = new Promise<Heard>(done => {
       sub = this.api.transcribe(sound, 'speech.wav').subscribe({
-        next: r => done({ text: r.text, standIn: r.stand_in ?? '' }),
+        next: r => done({ text: r.text, standIn: r.stand_in ?? '', by: r.by, ms: r.ms, seconds }),
         error: (e: HttpErrorResponse) => done({ text: '', error: typeof e.error?.detail === 'string' ? e.error.detail : 'Could not write down what you said' }),
       });
     });
@@ -257,6 +259,7 @@ export class Conversation {
     const whom = over ? this.speaker() : '';
     if (over) this.hush();
     this.marks.sent = performance.now();
+    this.heardBy = { by: heard.by ?? '', ms: heard.ms ?? 0, seconds: heard.seconds ?? 0 };
     this.marks.said = 0;
     this.host?.send(heard.text, now, whom);
   }
@@ -299,7 +302,7 @@ export class Conversation {
       f = { feed: new Feed(), n };
       this.feeds.set(job, f);
       this.names(`talk:${job}`, ev['agent_id']);
-      this.voice.follow(`talk:${job}`, String(ev['voice']), String(ev['model']), f.feed, at => this.sounds(at));
+      this.voice.follow(`talk:${job}`, String(ev['voice']), String(ev['model']), f.feed, at => this.sounds(at, job));
       if (this.hearing()) { this.over(); this.voice.hold(); }  // you're talking: it waits
     }
     f.n = n;
@@ -336,11 +339,14 @@ export class Conversation {
   private close(job: string) { this.feeds.get(job)?.feed.close(); this.feeds.delete(job); }
 
   /** The first sound of an answer. */
-  private sounds(at: number) {
+  private sounds(at: number, job = '') {
     const m = this.marks;
     if (!m.sent || !m.said) return;
     const s = (ms: number) => Math.max(0, ms) / 1000;
-    this.times.set({ listen: s(m.sent - m.quiet), think: s(m.said - m.sent), speak: s(at - m.said), total: s(at - m.quiet) });
+    const t = { listen: s(m.sent - m.quiet), think: s(m.said - m.sent), speak: s(at - m.said), total: s(at - m.quiet) };
+    this.times.set(t);
+    if (job) this.api.voiceTimes({ job_id: job, listen: t.listen, think: t.think, speak: t.speak, ago: (performance.now() - at) / 1000,
+      heard: this.heardBy, spoke: this.voice.spoke }).subscribe({ error: () => {} });  // for troubleshooting: nothing waits for it
     m.sent = 0;
   }
 
@@ -362,4 +368,4 @@ export class Conversation {
   }
 }
 
-interface Heard { text: string; standIn?: string; error?: string; }
+interface Heard { text: string; standIn?: string; error?: string; by?: string; ms?: number; seconds?: number; }

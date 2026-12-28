@@ -1036,7 +1036,11 @@ export class Api {
   transcribe(sound: Blob, name: string) {
     const body = new FormData();
     body.append('file', sound, name);
-    return this.http.post<{ text: string; stand_in?: string }>('/api/speech/transcribe', body);
+    return this.http.post<{ text: string; stand_in?: string; by?: string; ms?: number }>('/api/speech/transcribe', body);
+  }
+  /** How long the parts of a spoken answer took, for Phoenix and the server's log. */
+  voiceTimes(body: { job_id: string; listen: number; think: number; speak: number; ago: number; heard: object; spoke: object }) {
+    return this.http.post<void>('/api/speech/times', body);
   }
   saveSpeechServer(id: string | null, body: { name: string; url: string; api_key: string | null; enabled: boolean; listen_model: string }) {
     return id ? this.http.put<SpeechInfo>(`/api/speech/servers/${id}`, body) : this.http.post<SpeechInfo>('/api/speech/servers', body);

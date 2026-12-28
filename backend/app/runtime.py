@@ -64,7 +64,7 @@ from sqlmodel import select
 
 from . import attachments as att
 from . import knowledge_proposals as kprop
-from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video
+from . import activity, approvals, audit, clock, context, db, evals, knowledge, learning, profile, skills, slots, subagents, thinking, titles, video, voice_times
 from . import budgets, deliveries, huddle_router, huddles, interrupt, kept, live_reply, nextactions, notifications, opened, readme_check, redact, reply_check, resources, scratchpad, speech_servers, speed, spoken, spoken_updates, steering, takestock, tool_offer, workitems
 from .broker import Broker
 from .config import settings
@@ -2395,6 +2395,7 @@ class Runtime:
             await self.broker.publish(thread_id, "status", state="thinking",
                                       agent_id=job.assignee_agent_id, job_id=job.id)
             if (job.meta or {}).get("voice"):
+                await voice_times.note(self.broker.r, job.id, trace=current_traceparent() or "")
                 updates = asyncio.create_task(spoken_updates.keep_posted(
                     self.broker, job, load_agent(job.assignee_agent_id),
                     lambda: getattr(self._speakers.get(job.id), "until", 0.0)))

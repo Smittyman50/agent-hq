@@ -47,6 +47,19 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 
 **How long an answer takes** is shown in the bar: from when you stopped talking to the first sound, and how much of that was listening, thinking and speaking. Listening includes the pause. To make it shorter: keep the voice's model loaded, choose a faster listening model, or give the agent a faster model.
 
+**In Phoenix,** each of these answers is a trace named `voice answer <agent>` in the chat's session, linked to the turn that made it. It divides the same time further, so you can see what a slow answer waited for:
+
+| Span | What it covers |
+|---|---|
+| `listening` | From when you stopped talking until your words were sent. Inside it is the listening model, by name. The rest is mostly the pause that tells the page you're done. |
+| `thinking` → `getting ready` | Until the agent's model is asked: waiting for a worker, memory, tools. |
+| `thinking` → `working` | Requests and tools before the one that answers, including work by colleagues. Only when there was any. |
+| `thinking` → the model, by name | The request that answers, until its first sentence. After tools were used, until the reply is complete. |
+| `thinking` → `checking the reply` | From a complete reply until it may be said. Only when it took time. |
+| `speaking` | From the first sentence to its first sound. Inside it is the speaking model, by name. |
+
+The times are also attributes, such as `agent_hq.voice.thinking_s`, to filter and compare by. The log of the `hq` container has a line for each answer (`voice answer from ...`), with or without Phoenix. *How's it going?* and spoken updates aren't recorded. When you add something while the agent is already working, `thinking` isn't divided.
+
 **Good to know**
 
 - The microphone is open only while the bar is shown. Sound goes to the listening server when someone seems to be talking, and isn't kept.

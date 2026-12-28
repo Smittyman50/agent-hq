@@ -291,7 +291,9 @@ async def test_turned_off_or_removed_its_voices_fall_back(hq, docker, server, tt
 async def send(hq, data: bytes = b"AUDIO:Heard here.", mime: str = "audio/webm") -> dict:
     r = await hq.http.post("/api/speech/transcribe", files={"file": ("s.webm", data, mime)})
     assert r.status_code == 200, r.text
-    return r.json()
+    d = r.json()
+    assert d.pop("ms") >= 0 and d.pop("by").endswith(" (built in)") == bool("stand_in" in d or not speech_servers.listening()[0])
+    return d
 
 
 async def test_a_server_of_yours_listens(hq, docker, server, tts, recording):  # noqa: F811

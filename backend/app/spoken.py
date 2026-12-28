@@ -27,7 +27,7 @@ import re
 import time
 from typing import Any
 
-from . import speech
+from . import speech, voice_times
 from .models import AgentDef
 
 log = logging.getLogger(__name__)
@@ -125,6 +125,11 @@ class Speaker:
         self.n += 1
         self.text, self.upto, self.over = "", 0, self.length > MOST
 
+    async def asked(self, model: str) -> None:
+        """The model is asked now (for app/voice_times.py)."""
+        if not self.length:
+            await voice_times.asked(self.broker.r, self.who["job_id"], model)
+
     async def write(self, text: str) -> None:
         self.text += text
         if not self.quiet:
@@ -135,6 +140,8 @@ class Speaker:
             await self._say_until(len(self.text))
             await self._send(type="reply_waits")
         self.quiet = self.quiet or tools
+        if not self.length:
+            await voice_times.note(self.broker.r, self.who["job_id"], written=time.time())
 
     async def finish(self, reply: str) -> None:
         """The reply is final: say what wasn't said yet."""
@@ -159,6 +166,8 @@ class Speaker:
                 self.length, self.over = MOST + 1, True
                 await self._send(text="The rest is in the chat.", **self.how)
                 return
+            if not self.length:
+                await voice_times.note(self.broker.r, self.who["job_id"], said=time.time())
             self.length += len(text)
             self.last = text
             self.until = max(self.until, time.monotonic()) + len(text) / 11  # characters a second

@@ -151,6 +151,8 @@ export class Voice {
   private at = 0;    // when the sound lined up so far ends, on ctx's clock
   private lined = new Set<AudioBufferSourceNode>();
   private request?: AbortController;
+  /** What spoke the latest piece, and how soon. */
+  spoke = { by: '', voice: '', ms: 0, chars: 0 };
   private began?: (at: number) => void;
 
   /** Browsers play sound only after a click: this is called from one. */
@@ -296,6 +298,8 @@ export class Voice {
         const detail = (await r.json().catch(() => null))?.detail;
         throw new Error(typeof detail === 'string' ? detail : 'Could not read that aloud');
       }
+      this.spoke = { by: decodeURIComponent(r.headers.get('X-By') ?? ''), voice: r.headers.get('X-Voice') ?? voice,
+        ms: Number(r.headers.get('X-First-Sound') ?? 0), chars: text.length };
       if (voice.includes(':') && r.headers.get('X-Voice') !== voice) {
         const why = decodeURIComponent(r.headers.get('X-Stand-In') ?? '') || 'Its speech server isn\'t answering';
         this.standIn.set(`A stock voice is reading: ${why} (Settings → Voice)`);

@@ -18,6 +18,8 @@ class Sent:
     def __init__(self):
         self.events: list[dict] = []
 
+    r = None  # nowhere to keep times (app/voice_times.py): that never stops a reply
+
     async def draft(self, thread_id, **data):
         self.events.append(data)
 

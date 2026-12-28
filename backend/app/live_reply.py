@@ -99,6 +99,8 @@ class LiveModel(WrapperModel):
     async def request(self, messages: list[ModelMessage], model_settings: ModelSettings | None,
                       model_request_parameters: ModelRequestParameters) -> ModelResponse:
         self.live.begin()
+        if self.live.speaker:
+            await self.live.speaker.asked(self.model_name)
         tools = False
         try:
             async with self.wrapped.request_stream(messages, model_settings,

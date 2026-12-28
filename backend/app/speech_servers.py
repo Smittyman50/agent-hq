@@ -353,6 +353,15 @@ def choose(voice: str | None, model: str | None = "") -> tuple[str, str]:
     return speech.stock_voice(), ""
 
 
+def spoken_by(voice: str, model: str = "") -> str:
+    """What speaks a voice, for people: "zonos on Syrinx", or "Kokoro (built in)"."""
+    srv = _usable(voice)
+    if srv is None:
+        return "Kokoro (built in)"
+    can = _speaks(srv, split(voice)[1]) or {}  # type: ignore[index]
+    return f"{model or can.get('default') or 'its model'} on {srv.name}"
+
+
 def pick(wanted: str | None) -> str:
     return choose(wanted)[0]
 

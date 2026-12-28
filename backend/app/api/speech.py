@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -13,8 +14,9 @@ from sqlmodel import select
 from .. import resources as rs
 from .. import speech as sp
 from .. import speech_servers as servers
+from .. import voice_times
 from ..db import session
-from ..models import AgentDef, Message, Role, SpeechServer, SpeechVoice
+from ..models import AgentDef, Job, Message, Role, SpeechServer, SpeechVoice
 
 router = APIRouter(prefix="/api/speech", tags=["speech"])
 
@@ -133,9 +135,9 @@ async def remove(remove_models: bool = False) -> dict[str, Any]:
 
 
 @router.post("/transcribe")
-async def transcribe(file: UploadFile = File(...)) -> dict[str, str]:
+async def transcribe(file: UploadFile = File(...)) -> dict[str, Any]:
     """A recording as text. The recording isn't kept. `stand_in`: why the built-in server listened in
-    place of the one you chose."""
+    place of the one you chose. `by` and `ms`: what wrote it down, and how long that took."""
     if not servers.can_listen():
         _ready()
     data = await file.read(sp.MAX_AUDIO + 1)
@@ -143,28 +145,69 @@ async def transcribe(file: UploadFile = File(...)) -> dict[str, str]:
         raise HTTPException(413, f"the recording is larger than {sp.MAX_AUDIO // 1024 // 1024} MB")
     if not data:
         raise HTTPException(422, "the recording is empty")
+    began = time.monotonic()
+    srv, model = servers.listening()
     try:
         text, why = await servers.hear(data, file.filename or "speech.webm",
                                    file.content_type or "application/octet-stream", sp.names_hint())
     except sp.SpeechError as e:
         raise HTTPException(502, str(e)) from None
-    return {"text": text, **({"stand_in": why} if why else {})}
+    by = f"{model} on {srv.name}" if srv is not None and not why else f"{sp.get_config()['listen_model']} (built in)"
+    return {"text": text, "by": by, "ms": int((time.monotonic() - began) * 1000), **({"stand_in": why} if why else {})}
 
 
 @router.post("/say")
 async def say(body: SayIn) -> StreamingResponse:
     """Text as sound while it's being made: raw PCM, 24 kHz, 16-bit little-endian, mono. X-Voice
     says which voice speaks. When a stock one stands in for a speech server's, X-Stand-In says why
-    (percent-encoded)."""
+    (percent-encoded), and X-By and X-First-Sound what spoke and after how many ms."""
     if not servers.can_speak():
         _ready()
+    began = time.monotonic()
     try:
         audio, voice, problem = await servers.stream(body.text, body.voice, body.model)
     except sp.SpeechError as e:
         raise HTTPException(502, str(e)) from None
     return StreamingResponse(audio, media_type="audio/pcm", headers={
         "Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Sample-Rate": str(servers.RATE), "X-Voice": voice,
+        "X-By": quote(servers.spoken_by(voice, "" if problem else body.model or "")),
+        "X-First-Sound": str(int((time.monotonic() - began) * 1000)),
         **({"X-Stand-In": quote(problem)} if problem else {})})
+
+
+class HeardIn(BaseModel):
+    by: str = Field(default="", max_length=200)
+    ms: int = Field(default=0, ge=0, le=600_000)
+    seconds: float = Field(default=0, ge=0, le=600)   # of sound
+
+
+class SpokeIn(BaseModel):
+    by: str = Field(default="", max_length=200)
+    voice: str = Field(default="", max_length=200)
+    ms: int = Field(default=0, ge=0, le=600_000)
+    chars: int = Field(default=0, ge=0, le=100_000)
+
+
+class TimesIn(BaseModel):
+    """One spoken answer, in seconds (app/voice_times.py)."""
+    job_id: str = Field(min_length=1, max_length=64)
+    listen: float = Field(ge=0, le=600)
+    think: float = Field(ge=0, le=3600)
+    speak: float = Field(ge=0, le=600)
+    ago: float = Field(default=0, ge=-10, le=60)   # since the first sound; below 0 when it is about to start
+    heard: HeardIn = HeardIn()
+    spoke: SpokeIn = SpokeIn()
+
+
+@router.post("/times", status_code=204)
+async def times(body: TimesIn, request: Request) -> None:
+    """How long the parts of a spoken answer took, as the page heard it: for Phoenix and the log."""
+    with session() as s:
+        job = s.get(Job, body.job_id)
+        agent = s.get(AgentDef, job.assignee_agent_id) if job else None
+    if job is None or agent is None or not (job.meta or {}).get("voice"):
+        raise HTTPException(404, "no such spoken answer")
+    await voice_times.report(request.app.state.broker.r, job, agent.name, **body.model_dump(exclude={"job_id"}))
 
 
 @router.get("/messages/{message_id}")
