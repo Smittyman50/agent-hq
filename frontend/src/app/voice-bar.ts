@@ -10,8 +10,8 @@ import { Voice } from './voice';
   imports: [Icon, DecimalPipe],
   template: `
     <div class="voice-bar" [attr.data-state]="look()">
-      <button type="button" class="orb" [style.--level]="talk.level()" (click)="talk.hush()" [disabled]="look() !== 'speaking'"
-              [attr.aria-label]="look() === 'speaking' ? 'Stop talking' : words()">
+      <button type="button" class="orb" [style.--level]="talk.level()" (click)="talk.next()" [disabled]="look() !== 'speaking'"
+              [attr.aria-label]="look() === 'speaking' ? stopLabel() : words()" [title]="look() === 'speaking' ? stopLabel() : ''">
         <hq-icon [name]="look() === 'speaking' ? 'square' : talk.muted() ? 'mic-off' : 'mic'" [size]="20" /></button>
       <div class="voice-words">
         <strong role="status">{{ words() }}</strong>
@@ -29,15 +29,17 @@ import { Voice } from './voice';
 export class VoiceBar {
   talk = inject(Conversation);
   voice = inject(Voice);
-  /** Who you're talking with, and whether it's working. */
-  name = input('');
+  /** Who's at work ("Duke is", "Duke and Scarlett are"), and who is talking. */
+  working = input('');
+  speaker = input('');
   busy = input(false);
   look = computed(() => {
     const s = this.talk.state();
     return s === 'listening' && this.busy() ? 'thinking' : s;
   });
+  stopLabel = computed(() => this.voice.waiting() ? 'Skip to the next one' : 'Stop talking');
   words = computed(() => ({
     muted: 'Muted', hearing: 'Listening…', writing: 'Writing down what you said…', listening: 'Go ahead, I\'m listening',
-    thinking: `${this.name() || 'The agent'} is thinking…`, speaking: `${this.name() || 'The agent'} is talking`,
+    thinking: `${this.working() || 'The agent is'} thinking…`, speaking: `${this.speaker() || 'The agent'} is talking`,
   })[this.look()]);
 }

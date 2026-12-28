@@ -177,6 +177,8 @@ def message_parts(message_id: str, brief: bool = False) -> dict[str, Any]:
         agent = s.get(AgentDef, m.agent_id) if m.agent_id else None
         wanted = (agent.voice, agent.voice_model) if agent else ("", "")
         text = m.content
+        if brief and (m.meta or {}).get("kind") == "huddle_finding":  # what it found, not the details
+            text = text.split("\n\n", 1)[0]
     voice, model = servers.choose(*wanted)
     return {"voice": voice, "model": model, "parts": sp.parts(text, brief)}
 

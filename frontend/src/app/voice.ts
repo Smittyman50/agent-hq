@@ -144,6 +144,8 @@ export class Voice {
   /** What's being read: a message's id, or the name of a sample. */
   reading = signal<string | null>(null);
   private queue: Reading[] = [];
+  /** How many wait for what's being read to end. */
+  waiting = signal(0);
   private turn = 0;  // goes up when what's playing should stop
   private ctx?: AudioContext;
   private at = 0;    // when the sound lined up so far ends, on ctx's clock
@@ -185,7 +187,20 @@ export class Voice {
   }
   /** Read this message after whatever is being said now. */
   next(id: string) { this.lineUp(this.message(id, true)); }
-  private lineUp(r: Reading) { if (this.reading()) this.queue.push(r); else void this.start(r, false); }
+  private lineUp(r: Reading) {
+    if (!this.reading()) { void this.start(r, false); return; }
+    this.queue.push(r);
+    this.waiting.set(this.queue.length);
+  }
+  /** Stop what's being read and go on with what waits. */
+  skip() {
+    const next = [...this.queue];
+    this.quiet();
+    if (!next.length) return;
+    this.queue = next.slice(1);
+    this.waiting.set(this.queue.length);
+    void this.start(next[0], false);
+  }
 
   private message(id: string, brief: boolean): Reading {
     return { id, get: () => firstValueFrom(this.api.spokenMessage(id, brief)) };
@@ -211,6 +226,7 @@ export class Voice {
   quiet() {
     this.turn++;
     this.queue = [];
+    this.waiting.set(0);
     this.reading.set(null);
     this.request?.abort();
     for (const n of this.lined) { n.onended = null; n.stop(); }
@@ -225,6 +241,7 @@ export class Voice {
     if (clicked || !this.ctx) this.unlock();
     const turn = ++this.turn;
     for (let next: Reading | undefined = first; next && turn === this.turn; next = this.queue.shift()) {
+      this.waiting.set(this.queue.length);
       this.reading.set(next.id);
       this.began = next.began;
       try {

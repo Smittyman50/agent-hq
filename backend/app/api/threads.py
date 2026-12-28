@@ -47,6 +47,8 @@ class MessageIn(BaseModel):
     reply_to: str | None = None
     # Said in voice mode: the reply is spoken as it's written (app/spoken.py).
     voice: bool = False
+    # Voice mode in a huddle: the agent you talked over. It's for that one unless you name another.
+    over: str | None = None
 
 
 @router.get("/api/threads", response_model=list[Thread])
@@ -120,7 +122,8 @@ async def post_message(thread_id: str, body: MessageIn, request: Request,
     jobs = await request.app.state.runtime.enqueue_turns(thread_id, body.content, steer=True, now=body.now,
                                                          reply_to=body.reply_to,
                                                          attachments=[a.id for a in files],
-                                                         **({"voice": True} if body.voice else {}))
+                                                         **({"voice": True} if body.voice else {}),
+                                                         **({"over": body.over} if body.voice and body.over else {}))
     job = jobs[0]
     return {"accepted": True, "job_id": job.id, "pool": job.pool,
             "agent_id": job.assignee_agent_id, "thread": _fresh(thread_id)}

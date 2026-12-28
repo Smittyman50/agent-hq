@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 from datetime import datetime, timezone
 
@@ -180,6 +181,113 @@ def everyone(text: str, agents: list[AgentDef] | None = None) -> bool:
     words = [w for w in EVERYONE if w not in taken]
     return bool(words) and re.search(
         rf"(?<![\w@])@(?:{'|'.join(words)})(?![\w])", text, re.I) is not None
+
+
+# ---- said aloud (voice mode): there's no @ in speech, so a name does it
+
+_OPENING = r"(?:(?:hey|hi|hello|ok|okay|so|and|but|well|yes|yeah|no|um|uh|alright|right|thanks|thank you|now|then|good morning)[\s,.!]+)*"
+_ALL = r"(?:everyone|everybody|all of you|both of you|you all|you guys|you two|team|huddle|guys)"
+# After a name without a comma, these make it a sentence about the agent, not one to it.
+_ABOUT = set("said says say is was has had did does told thinks thought mentioned found wants wanted and or will would "
+             "should might may are were be got gets just already never also seems sounds looks knows gave made went".split())
+_CLOSE = 0.84  # how alike a written-down name has to be: "Scarlet", "High Tech"
+
+
+def _heard(words: list[str], agents: list[AgentDef]) -> tuple[AgentDef | None, int]:
+    """The agent whose name these words begin with, as a speech model may have spelled it, and
+    how many of them it takes."""
+    best: tuple[float, int, AgentDef | None] = (0.0, 0, None)
+    for n in (3, 2, 1):
+        if len(words) < n:
+            continue
+        said = _norm("".join(words[:n]))
+        for a in agents:
+            name = _norm(a.name)
+            like = 1.0 if said == name else difflib.SequenceMatcher(None, said, name).ratio()
+            # Only alike: not with a word more than the name has ("ask Scarlett"), nor for a short one.
+            near = len(name) > 3 and n <= len([w for w in re.split(r"[\s_\-.]+", a.name) if w])
+            if like >= _CLOSE and like > best[0] and (said == name or near):
+                best = (like, n, a)
+    return best[2], best[1]
+
+
+def spoken_to(text: str, agents: list[AgentDef], *, sure: bool = False) -> tuple[list[str], bool]:
+    """Who a spoken message is for: (the agents it names, whether it's for everyone). A name at
+    the start of a sentence ("Scarlett, can you look?", "Duke and Scarlett, ...") or at the very
+    end after a comma or "you" ("What do you think, Duke?"). A name in passing ("ask Scarlett",
+    "Duke said") is for whoever would answer anyway. sure: only a name set off by a comma."""
+    text = " ".join((text or "").split())
+    if re.match(rf"{_OPENING}(?:{_ALL}[,:!]|(?:everyone|everybody|all of you|both of you|you all|you guys|you two)\b"
+                r"(?!\s+(?:is|are|was|were|has|have|had|said|else|who|in|at|on|knows|wants)\b))", text, re.I) \
+            or re.search(rf"(?:,\s*{_ALL}|\b(?:all|both) of you|\byou (?:all|guys|two))\s*[?.!]*$", text, re.I) \
+            or re.match(rf"{_OPENING}(?:what|how) (?:do|are|about) (?:you all|all of you|both of you|you guys|you two)\b", text, re.I):
+        return [], True
+    found: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        rest = sentence[re.match(_OPENING, sentence, re.I).end():]  # type: ignore[union-attr]
+        names: list[str] = []
+        while True:
+            words = re.findall(r"[^\s,.!?;:]+", rest)
+            agent, n = _heard(words, agents)
+            if agent is None:
+                break
+            m = re.match(r"(?:[^\s,.!?;:]+[\s,.!?;:]*){%d}" % n, rest)
+            took, rest = m.group(0), rest[m.end():]  # type: ignore[union-attr]
+            names.append(agent.id)
+            more = re.match(r"(?:and|or)\s+", rest, re.I)
+            if more and _heard(re.findall(r"[^\s,.!?;:]+", rest[more.end():]), agents)[0]:
+                rest = rest[more.end():]
+                continue
+            nxt = re.match(r"[\w']+", rest)
+            if sure and not re.search(r"[,!?:]\s*$", took):
+                names = []
+                break
+            if not re.search(r"[,.!?;:]\s*$", took) and (nxt is None or nxt.group(0).lower() in _ABOUT):
+                if nxt is not None:
+                    names = []  # "Duke said that..."
+                break
+            if not re.search(r",\s*$", took):
+                break
+        found += [a for a in names if a not in found]
+    if not found:
+        m = re.search(r"(?:,|\byou)\s+([^,.!?;:]+)[?.!]*$", text, re.I)
+        words = m.group(1).split() if m else []
+        agent, n = _heard(words, agents)
+        if agent is not None and n == len(words):
+            found = [agent.id]
+    return found, False
+
+
+STAYS = 180  # seconds a spoken follow-up still goes to the agent you were talking with
+
+
+def talking_with(thread: Thread) -> str | None:
+    """The agent a spoken follow-up is for: the one you last spoke to by name (or talked over), if
+    it was the last to answer, a moment ago. "And tomorrow?" is for whoever told you about today."""
+    with db.session() as s:
+        rows = s.exec(select(Message).where(
+            Message.thread_id == thread.id, Message.role.in_([Role.user, Role.agent]))
+            .order_by(Message.created_at.desc()).limit(8)).all()
+    rows = [m for m in rows if (m.meta or {}).get("kind") not in SIDE_POSTS]
+    if len(rows) < 2 or rows[0].role != Role.agent or not is_member(thread, rows[0].agent_id):
+        return None
+    asked = next((m for m in rows if m.role == Role.user), None)
+    at = rows[0].created_at
+    at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    if asked is None or (asked.meta or {}).get("spoken_to") != [rows[0].agent_id] \
+            or (datetime.now(timezone.utc) - at).total_seconds() > STAYS:
+        return None
+    return rows[0].agent_id
+
+
+def shares_voice(thread: Thread, agent: AgentDef) -> bool:
+    """Whether another member sounds the same, so you couldn't tell who's talking."""
+    from . import speech_servers
+
+    mine = speech_servers.choose(agent.voice, agent.voice_model)[0]
+    with db.session() as s:
+        others = [s.get(AgentDef, a) for a in members(thread) if a != agent.id]
+    return any(o is not None and speech_servers.choose(o.voice, o.voice_model)[0] == mine for o in others)
 
 
 # --------------------------------------------------------------------------- changes

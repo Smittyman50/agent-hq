@@ -368,6 +368,7 @@ def speakable(markdown: str) -> str:
     t = re.sub(r"\[([^\[\]\n]{1,500})\]\((?:[^()\s]|\([^()\s]{0,200}\)){1,2000}(?:\s+\"[^\"\n]{0,500}\")?\)", r"\1", t)
     t = re.sub(r"<?https?://([^\s/<>)]+)[^\s<>)]*>?", lambda m: m.group(1).removeprefix("www."), t)
     t = re.sub(r"</?[A-Za-z][^<>\n]{0,500}>", "", t)
+    t = re.sub(r"(?<![\w@.])@(?=[A-Za-z])", "", t)  # "@Scarlett, can you check?"
     out: list[str] = []
     for line in t.split("\n"):
         line = line.strip()

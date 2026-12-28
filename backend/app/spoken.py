@@ -36,6 +36,8 @@ NOTE = """The user is talking with you by voice and hears your reply read aloud.
 Before you use a tool, say in a few words what you're about to do.
 What they said was written down by a speech model, so a name may be misspelled: go by what makes sense."""
 
+HUDDLE_NOTE = """Several agents are in this conversation, and the user hears you one after another, each in your own voice. Keep it to one or two sentences, and only add what the others haven't said. To hand something to another agent, end with @Name and your question."""
+
 MOST = 1200  # characters said of one reply; the rest is pointed to
 
 # A sentence's end is sure once the next one has begun. "1. " at the start of a line isn't one.
@@ -104,10 +106,12 @@ def _whole(text: str) -> int:
 class Speaker:
     """Says one turn's reply. Like the drafts it never fails the run."""
 
-    def __init__(self, broker: Any, *, thread_id: str, agent_id: str, job_id: str, voice: str, model: str) -> None:
+    def __init__(self, broker: Any, *, thread_id: str, agent_id: str, job_id: str, voice: str, model: str,
+                 intro: str = "") -> None:
         self.broker, self.thread_id = broker, thread_id
         self.who = {"type": "reply_say", "agent_id": agent_id, "job_id": job_id}
         self.how = {"voice": voice, "model": model}
+        self.intro = intro  # said before anything else: who this is, where two agents sound the same
         self.n = 0
         self.text = ""      # of this draft
         self.upto = 0       # how much of it has been said
@@ -158,6 +162,8 @@ class Speaker:
             self.length += len(text)
             self.last = text
             self.until = max(self.until, time.monotonic()) + len(text) / 11  # characters a second
+            if self.intro:
+                text, self.intro = f"{self.intro} {text}", ""
             await self._send(text=text, **self.how)
 
     async def _send(self, **data: Any) -> None:

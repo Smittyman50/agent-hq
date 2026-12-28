@@ -425,7 +425,7 @@ function sourcesMd(list: unknown): string {
               <hq-icon name="x" [size]="14" /></button>
           </div>
         }
-        @if (talk.on()) { <hq-voice-bar [name]="workingAgents().size || !thread()?.huddle ? agentName([...workingAgents()][0] ?? thread()?.agent_id) : ''" [busy]="busy()" /> }
+        @if (talk.on()) { <hq-voice-bar [working]="workingName() || (thread()?.huddle ? '' : agentName(thread()?.agent_id) + ' is')" [speaker]="agentName(talk.speaker())" [busy]="busy()" /> }
         @else if (talk.error()) {
           <div class="composer-files" role="status"><span class="upload-note err">{{ talk.error() }}</span>
             <button type="button" class="linklike" (click)="talk.error.set('')">Dismiss</button></div>
@@ -964,9 +964,9 @@ export class ChatPage implements OnInit, OnDestroy {
     void this.talk.start({
       busy: () => this.busy(),
       updates: agentId => this.voiceIs('talk_updates', agentId),
-      send: (text, now) => {
+      send: (text, now, over) => {
         this.busy.set(true);
-        this.api.send(id, text, [], now, null, true).subscribe({
+        this.api.send(id, text, [], now, null, true, over).subscribe({
           next: r => this.applyThread(r?.thread),
           error: e => { this.busy.set(false); this.talk.error.set(e.error?.detail ?? 'Could not send what you said'); },
         });

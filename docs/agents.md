@@ -27,6 +27,8 @@ A conversation starts with one agent. **@mention another agent** in a message, o
 
 **API:** `POST /api/threads/{id}/members` `{"agent_id"}` adds a member, `DELETE /api/threads/{id}/members/{agent_id}` removes one, and `PUT /api/threads/{id}/lead` `{"agent_id"}` picks the lead. `PUT /api/threads/{id}/routing` `{"routing": "lead" | "router"}` chooses who answers messages that mention nobody. Threads carry `members`, `lead_agent_id`, `routing` and `huddle`. `reply_to` (an agent's message ID) with `POST /api/threads/{id}/messages` replies to that agent; the message keeps it in `meta.reply_to`. `GET /api/threads/{id}/goal` says whether it's a goal's huddle. `GET /api/threads?agent_id=` lists the chats an agent started and the huddles it's in. Posting a message returns the agent that answers first and the thread as it is now.
 
+**By voice:** in [voice mode](voice.md#huddles) a name is enough, without the `@`.
+
 ### Replying to one agent
 
 In a huddle, point at an agent's message and click **Reply** (the arrow, next to the rating buttons). Your next message goes to that agent, without asking the router, and shows which message it answers. The × above the message box cancels it.

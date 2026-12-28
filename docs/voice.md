@@ -56,6 +56,18 @@ In voice mode an agent is told that you hear the answer, so it keeps it to a few
 
 **API:** `voice: true` with `POST /api/threads/{id}/messages`. What to say comes as `reply_say` events on the conversation's WebSocket, with `agent_id`, `job_id`, `n` (goes up with each model request), `text`, `voice` and `model`; the last has `done`. `ask: true` on a `say_update` means that an agent needs you. `reply_waits` means that the agent went on to use a tool. Updates come as `say_update`, with `answer: true` when you asked; they're made from Agent HQ's own records, without a model.
 
+### Huddles
+
+In a [huddle](agents.md#huddles-several-agents-in-one-chat) each agent answers in its own voice, one after another. The bar says who is talking and who is still thinking.
+
+- **Say who you mean:** "Scarlett, what do you think?", "Duke and Scarlett, ..." or "What about you, Duke?". It's for that agent, as if you had typed `@`. A name in passing ("ask Scarlett", "Duke said") doesn't count. Names are matched by sound as far as possible: "High Tech" is Hi-Tech.
+- **"Everyone, ..."** (or everybody, team, all of you) asks them all.
+- **Follow-ups stay with the agent you named,** for three minutes after it answered: "And tomorrow?" goes to whoever told you about today. Say another name to move on. Without a name, messages go to the lead, or to whoever the router picks.
+- **Talk over an agent** and your words go to that one. It also drops what the others were waiting to say; their answers are in the chat. The **round button** only skips to the next one.
+- **Bring someone in** by name, with a pause after it: "Breaker, can you join us?"
+- **When agents hand off to each other,** the next one is heard too. What a delegate found is read as its short summary.
+- Agents with the same voice say their name first. Give each [a voice of its own](#voices) to avoid that.
+
 ### When an agent needs you
 
 When an agent stops for your approval, or for you to take over its desktop, you hear it at once in that agent's voice: "Lifeline here. I need your OK to restart service on lab ops: service backup. The card is in the chat." This works for any agent in the conversation, also one that another agent handed work to, and with updates turned off.

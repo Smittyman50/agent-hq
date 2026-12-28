@@ -12,8 +12,8 @@ const FORGOTTEN = 10 * 60;   // seconds without a word, after which the micropho
 
 /** What the chat page does for a conversation. */
 export interface Host {
-  /** Send what you said. now: interrupt the agent for it. */
-  send(text: string, now: boolean): void;
+  /** Send what you said. now: interrupt the agent for it. over: the agent you talked over. */
+  send(text: string, now: boolean, over: string): void;
   busy(): boolean;
   /** Whether you want to hear now and then where this agent is. */
   updates(agentId: string): boolean;
@@ -55,6 +55,10 @@ export class Conversation {
   state = computed<'muted' | 'hearing' | 'writing' | 'speaking' | 'listening'>(() =>
     this.muted() ? 'muted' : this.hearing() ? 'hearing' : this.writing() ? 'writing'
       : this.voice.reading() && !this.voice.held() ? 'speaking' : 'listening');
+
+  /** The agent that's talking: in a huddle there are several. */
+  private whose = signal(new Map<string, string>());  // what's read → agent
+  speaker = computed(() => this.whose().get(this.voice.reading() ?? '') ?? '');
 
   private host?: Host;
   private stream?: MediaStream;
@@ -142,7 +146,14 @@ export class Conversation {
     this.lastWord = performance.now();
   }
 
-  /** Stop what the agent is saying: you talked over it, or tapped. */
+  /** You tapped: stop the one talking, and let the next one that waits begin. */
+  next() {
+    const job = this.voice.reading()?.replace(/^talk:/, '') ?? '', f = this.feeds.get(job);
+    if (f) { this.skip.set(job, f.n); f.feed.close(); this.feeds.delete(job); }
+    this.voice.skip();
+  }
+
+  /** Stop everything that's said: you talked over it. */
   hush() {
     for (const [job, f] of this.feeds) { this.skip.set(job, f.n); f.feed.close(); }
     this.feeds.clear();
@@ -243,10 +254,11 @@ export class Conversation {
     if (over) turns.meant();
     // It was still writing what you heard: have it read this now. Work that goes on in silence isn't cut off.
     const now = over && !this.overUpdate && !!this.host?.busy();
+    const whom = over ? this.speaker() : '';
     if (over) this.hush();
     this.marks.sent = performance.now();
     this.marks.said = 0;
-    this.host?.send(heard.text, now);
+    this.host?.send(heard.text, now, whom);
   }
 
   /** It wasn't anything said: go on. over: it paused an agent. */
@@ -271,7 +283,7 @@ export class Conversation {
     else if (ev.type === 'message') {
       const m = ev['message'] as Message;
       // Not made in voice mode, such as a report from work done in the background: read it too.
-      if (m.role === 'agent' && !m.meta?.['voice']) this.voice.next(m.id);
+      if (m.role === 'agent' && !m.meta?.['voice']) { this.names(m.id, m.agent_id); this.voice.next(m.id); }
     }
   }
 
@@ -286,6 +298,7 @@ export class Conversation {
       if (mark.sent && !mark.said) mark.said = performance.now();
       f = { feed: new Feed(), n };
       this.feeds.set(job, f);
+      this.names(`talk:${job}`, ev['agent_id']);
       this.voice.follow(`talk:${job}`, String(ev['voice']), String(ev['model']), f.feed, at => this.sounds(at));
       if (this.hearing()) { this.over(); this.voice.hold(); }  // you're talking: it waits
     }
@@ -312,9 +325,13 @@ export class Conversation {
     const feed = new Feed();
     feed.add(text);
     feed.close();
+    this.names(UPDATE + job, ev['agent_id']);
     this.voice.follow(UPDATE + job, String(ev['voice']), String(ev['model']), feed, at => { if (answer) this.sounds(at); });
     if (this.hearing()) { this.over(); this.voice.hold(); }
     this.said = [...this.said.slice(-40), { text, at: performance.now() }];
+  }
+  private names(id: string, agent: unknown) {
+    this.whose.update(m => new Map([...[...m].slice(-20), [id, String(agent ?? '')]]));
   }
   private close(job: string) { this.feeds.get(job)?.feed.close(); this.feeds.delete(job); }
 

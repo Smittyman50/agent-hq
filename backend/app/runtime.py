@@ -1746,12 +1746,15 @@ class Runtime:
                  for n in (agent.name, *(d.name for d in p.others), *(name for _, name, _ in p.done)) if n}
         if not spoken_updates.asks(text, names):
             return None
+        # "How's it going, Scarlett?" in a huddle where several are at work: she answers.
+        asked = huddles.spoken_to(text, [agent for _, agent, _ in seen])[0]
+        seen = [x for x in seen if x[1].id in asked] or seen
         await self.save_message(thread_id, Role.user, text)
         for job, agent, p in seen:
             answer = p.say(long=True)
             await self.save_message(thread_id, Role.agent, answer, agent_id=agent.id, kind="progress", voice=True)
             await spoken_updates.send(self.broker, job, agent, answer, answer=True)
-        return running[0][0]
+        return seen[0][0]
 
     async def _route(self, thread: Thread, prompt: str, files: list, message_id: str) -> str:
         """Who answers your message in a huddle with a router, when it mentions nobody."""
@@ -1785,12 +1788,27 @@ class Runtime:
             raise LookupError(f"thread {thread_id} not found")
         targets: list[str] = []
         broadcast = False
+        over = meta.pop("over", None)  # voice mode: the agent you talked over
+        aloud = bool(from_user and meta.get("voice") and thread.huddle)
+        named: list[str] = []
+        if aloud:  # there's no @ in speech
+            here = [a for a in huddles.candidates() if huddles.is_member(thread, a.id)]
+            named, broadcast = huddles.spoken_to(prompt, here)
+            if not named and not broadcast:
+                others = [a for a in huddles.candidates() if not huddles.is_member(thread, a.id)]
+                named = huddles.spoken_to(prompt, others, sure=True)[0]
+            if not named and not broadcast:
+                stays = over if huddles.is_member(thread, over) else (
+                    None if huddles.routed(thread) else huddles.talking_with(thread))
+                named = [stays] if stays else []
+            if broadcast:
+                targets = list(huddles.members(thread))
         if from_user and thread.huddle and huddles.everyone(prompt):
             # @huddle: every member answers, all at once (one turn each, not chained).
             broadcast = True
             targets = list(huddles.members(thread))
         if from_user:
-            for aid in ([] if broadcast else huddles.mentions(prompt)):
+            for aid in ([] if broadcast else dict.fromkeys([*huddles.mentions(prompt), *named])):
                 try:
                     thread, joined = huddles.add_member(thread_id, aid)
                 except huddles.HuddleError:
@@ -1822,6 +1840,8 @@ class Runtime:
             if running is None:  # mid-request it's about the work in progress, not the last reply
                 learning.user_said(thread_id, prompt, replied)  # a correction? the last job gets a look
             extra = {"attachments": [att.summary(a) for a in files]} if files else {}
+            if aloud and named:
+                extra["spoken_to"] = named
             if replied is not None:
                 extra["reply_to"] = huddles.reply_ref(replied)
                 meta = {**meta, "reply_to": replied.id}
@@ -1832,8 +1852,8 @@ class Runtime:
                 msg = await self.save_message(thread_id, Role.user, prompt, **extra)
             else:
                 msg = saved
-                if "steer" in extra:
-                    await self.update_message(saved.id, steer=extra["steer"])
+                if later := {k: extra[k] for k in ("steer", "spoken_to") if k in extra}:
+                    await self.update_message(saved.id, **later)
             meta = {**meta, "message_id": msg.id}
             if files and saved is None:
                 att.link([a.id for a in files], msg.id)
@@ -2095,7 +2115,7 @@ class Runtime:
                     "mention them yourself to continue.", kind="huddle_limit")
         keep = {k: v for k, v in meta.items()
                 if k in ("message_id", "attachments", "channel_id", "chat_id",
-                         "channel_message_id", "via", "prompt", "cautious", "root", "reply_to")}
+                         "channel_message_id", "via", "prompt", "cautious", "root", "reply_to", "voice")}
         if then:
             nxt = load_agent(then[0])
             task = meta.get("prompt") or job.task
@@ -3028,11 +3048,18 @@ class Runtime:
 
         # What the agent you're chatting with writes shows in the chat as it's written.
         live = None
+        in_huddle: Thread | None = None  # the huddle it's heard in (voice mode)
+        if deps.voice:
+            with db.session() as s:
+                t = s.get(Thread, deps.thread_id)
+            in_huddle = t if t is not None and t.huddle and len(huddles.members(t)) > 1 else None
         if deps.job_id and not (deps.depth or as_worker or step or deps.replay):
             who = {"thread_id": deps.thread_id, "agent_id": agent.id, "job_id": deps.job_id}
             if deps.voice and deps.job_id not in self._speakers:
                 voice, voice_model = speech_servers.choose(agent.voice, agent.voice_model)
-                self._speakers[deps.job_id] = spoken.Speaker(self.broker, **who, voice=voice, model=voice_model)
+                self._speakers[deps.job_id] = spoken.Speaker(
+                    self.broker, **who, voice=voice, model=voice_model,
+                    intro=f"{agent.name} here." if in_huddle and huddles.shares_voice(in_huddle, agent) else "")
             live = live_reply.LiveReply(self.broker, **who, speaker=self._speakers.get(deps.job_id))
 
         run_think = think
@@ -3104,7 +3131,8 @@ class Runtime:
                                             live=live)
                 if text is not None:  # a transcript carried on from has its own already
                     text = context.turn_context(recalled, excerpts, skills_block, clock.instructions(),
-                                                spoken.NOTE if deps.voice else "") + text
+                                                spoken.NOTE if deps.voice else "",
+                                                spoken.HUDDLE_NOTE if in_huddle else "") + text
                 start = resume if resume is not None else history
                 start = await self._fit_history(agent, pa_agent, start, window, text or "", deps)
                 if resume is None:
