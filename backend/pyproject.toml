@@ -1,6 +1,6 @@
 [project]
 name = "agent-hq"
-version = "1.2.0"
+version = "1.3.0"
 description = "Self-hosted multi-agent system: data-defined agents, MCP tools, reliable delegation"
 requires-python = ">=3.13"  # Path.full_match (app/knowledge.py)
 dependencies = [

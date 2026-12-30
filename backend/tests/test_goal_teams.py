@@ -19,7 +19,7 @@ from app.models import Job, JobKind, WorkItem, WorkStatus
 from .conftest import SCRIPTS, _last_prompt, _tool_returns
 
 TEAM: dict = {"fail": set(), "tasks": [], "delay": 1.0, "tools": [], "roles": {}, "assigned": [],
-              "agents": []}
+              "agents": [], "hold": None}
 
 
 def _returns(messages) -> dict:
@@ -41,7 +41,10 @@ async def team_lead(messages, info):
     prompt = _last_prompt(messages)
     if prompt.startswith("You're on"):
         TEAM["tasks"].append(prompt)
-        await asyncio.sleep(TEAM["delay"])
+        if TEAM["hold"] is not None:  # a test that looks at the team at work lets it finish
+            await asyncio.wait_for(TEAM["hold"].wait(), 60)
+        else:
+            await asyncio.sleep(TEAM["delay"])
         action = re.search(r"^Your action: (.+)$", prompt, re.M).group(1)
         out = info.output_tools[0].name
         if action in TEAM["fail"]:
@@ -180,7 +183,7 @@ def _all_goals():
 
 
 def _reset():
-    TEAM.update(fail=set(), tasks=[], delay=1.0, tools=[], roles={}, assigned=[], agents=[])
+    TEAM.update(fail=set(), tasks=[], delay=1.0, tools=[], roles={}, assigned=[], agents=[], hold=None)
 
 
 # --------------------------------------------------------------------------- the loop
@@ -451,6 +454,9 @@ async def test_existing_agents_work_actions_in_parallel(hq):
     await hq.start_worker(concurrency=6)
     breaker, lifeline = await _crew(hq)
     TEAM["agents"] = ["Breaker", "Lifeline"]
+    # The members wait until the checks below are done. With a fixed delay, a slow runner
+    # could let a member finish before the lead had handed out the second action.
+    TEAM["hold"] = asyncio.Event()
     lead = await hq.agent(name="Mainframe", model="fake:agent-lead", goal_team_size=3,
                           delegates=[breaker["id"], lifeline["id"]])
     from app.runtime import load_agent
@@ -487,6 +493,7 @@ async def test_existing_agents_work_actions_in_parallel(hq):
     assert not [m for m in said if (m.meta or {}).get("kind") == "delegation_result"]
     assert any(m.content == "Breaker joined the huddle." for m in said)
     # Results land, the lead finishes the notes and claims done; no report turns.
+    TEAM["hold"].set()
     await run_until(hq, lambda: _g(g["id"]).status == WorkStatus.review)
     acts = _acts(g["id"])
     assert acts["Audit core switch"].status == WorkStatus.done
