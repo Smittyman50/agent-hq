@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import math
 import subprocess
 import sys
 import wave
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import db, speech_servers
@@ -50,6 +51,47 @@ class FakeTTS(FakeTEI):
         self.ears: list[str] = []                 # models that turn speech into text
         self.says_so, self.only_wav, self.mute = True, False, False
         self.heard: list[dict] = []
+        # Listening live (test_live_listening.py), as Syrinx does it. live_mode: ok | busy | dies (after two
+        # pieces of text) | stuck (never finishes) | 401 | 403 | 404
+        self.live: list[str] = []
+        self.live_mode, self.live_text = "ok", ["It's a ma", "tter of", " time."]
+        self.live_sound, self.live_asked, self.live_open, self.live_seen = b"", {}, 0, 0
+        self.app.websocket("/v1/realtime")(self._realtime)
+
+    async def _realtime(self, ws: WebSocket):
+        self.live_seen += 1
+        self.live_asked = {"headers": dict(ws.headers), "query": dict(ws.query_params)}
+        self.live_sound = b""
+        if self.live_mode.isdecimal():
+            return await ws.send_denial_response(JSONResponse({}, status_code=int(self.live_mode)))
+        await ws.accept()
+        self.live_open += 1
+        kind = "conversation.item.input_audio_transcription."
+        left = list(self.live_text)
+        try:
+            await ws.send_json({"type": "session.created"})
+            while True:
+                m = json.loads(await ws.receive_text())
+                if m["type"] == "session.update":
+                    self.live_asked["session"] = m["session"]
+                    if self.live_mode == "busy":
+                        await ws.send_json({"type": "error", "error": {"message": "the model is busy"}})
+                        return await ws.close(1013)
+                elif m["type"] == "input_audio_buffer.append":
+                    self.live_sound += base64.b64decode(m["audio"])
+                    if left:
+                        await ws.send_json({"type": kind + "delta", "delta": left.pop(0)})
+                    if self.live_mode == "dies" and len(self.live_text) - len(left) == 2:
+                        return await ws.close(1011)
+                elif m["type"] == "input_audio_buffer.commit" and self.live_mode != "stuck":
+                    await ws.send_json({"type": "input_audio_buffer.committed"})
+                    for d in left:
+                        await ws.send_json({"type": kind + "delta", "delta": d})
+                    await ws.send_json({"type": kind + "completed", "transcript": "".join(self.live_text)})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            self.live_open -= 1
 
     def restart(self) -> None:
         if not self.saves:
@@ -81,6 +123,10 @@ class FakeTTS(FakeTEI):
         return {"text": " Heard elsewhere. "}
 
     async def _model_list(self):
+        if self.live:
+            rows = [{"id": m, "can_transcribe": False, "can_transcribe_live": True, "can_clone": False, "loaded": False} for m in self.live]
+            return {"data": rows + [{"id": m, "can_transcribe": True, "can_transcribe_live": False} for m in self.ears]
+                    + ([] if self.mute else [{"id": "qwen3-tts", "can_transcribe": False, "can_clone": True}])}
         if self.ears:
             ears = [{"id": m, **({"can_transcribe": True} if self.says_so else {})} for m in self.ears]
             return {"data": ears + ([] if self.mute else [{"id": "qwen3-tts"}])}

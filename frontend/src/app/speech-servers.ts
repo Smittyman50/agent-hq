@@ -37,6 +37,13 @@ interface ServerForm { id: string | null; name: string; url: string; key: string
                 {{ m.id }}{{ m.loaded ? ' · loaded' : m.loaded === false ? ' · loads when needed' : '' }}</span>
             }</p>
         }
+        @if (s.listens_live.length) {
+          <p class="hint inline-hint speech-models">Listens live with
+            @for (m of listening(s, s.listens_live); track m.id) {
+              <span class="pill" [class.done]="m.loaded" title="Gives the text while you're still talking">
+                {{ m.id }}{{ m.loaded ? ' · loaded' : m.loaded === false ? ' · loads when needed' : '' }}</span>
+            }</p>
+        }
         @if (speaking(s).length) {
           <p class="hint inline-hint speech-models">Speaks with
             @for (m of speaking(s); track m.id) {
@@ -168,7 +175,7 @@ export class SpeechServers implements OnDestroy {
   ngOnDestroy() { this.close(); }
 
   /** The models it listens with, and whether each is loaded (null: it doesn't say). */
-  listening = (s: SpeechServer) => s.listens_with.map(id => ({ id, loaded: s.models.find(m => m.id === id)?.loaded ?? null }));
+  listening = (s: SpeechServer, models = s.listens_with) => models.map(id => ({ id, loaded: s.models.find(m => m.id === id)?.loaded ?? null }));
   speaking = speakingModels;
   /** The recording a choice of models takes. */
   takes(s: SpeechServer, model: string): RecordingFor { return s.recording_for.find(c => c.model === model) ?? s.recording_for[0]; }

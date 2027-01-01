@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, OnInit, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, OnDestroy, OnInit, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
@@ -434,6 +434,7 @@ function sourcesMd(list: unknown): string {
           <div class="composer-files" role="status">
             @if (voice.recording()) {
               <span class="upload-note rec-note"><span class="rec-dot"></span> Listening… tap the microphone again to finish</span>
+              @if (voice.liveTrouble(); as why) { <span class="muted upload-note">Your words come when you finish: {{ why }}</span> }
               <button type="button" class="linklike" (click)="voice.drop()">Cancel</button>
             } @else if (voice.transcribing()) { <span class="muted upload-note">Writing down what you said…</span> }
             @if (voice.standIn(); as n) {
@@ -486,7 +487,7 @@ function sourcesMd(list: unknown): string {
               }
             </div>
           }
-          <textarea #draftBox name="draft" [(ngModel)]="draft" [placeholder]="placeholder()"
+          <textarea #draftBox name="draft" [(ngModel)]="draft" [placeholder]="placeholder()" [readOnly]="voice.live()"
             (keydown)="onDraftKey($event)" (input)="onDraftInput()" (click)="onDraftInput()" (blur)="mentionAt.set(null)"
             (paste)="onPaste($event)"></textarea>
           @if (working()) {
@@ -496,10 +497,10 @@ function sourcesMd(list: unknown): string {
           @if (busy()) {
             <button type="button" class="ghost send-now" (click)="send(true)"
                     title="Interrupt what the agent is doing to read this now (Ctrl+Enter). Work it handed to other agents goes on."
-                    [disabled]="(!draft.trim() && !pending().length) || !!uploading()">Send now</button>
+                    [disabled]="(!draft.trim() && !pending().length) || !!uploading() || voice.live()">Send now</button>
           }
           <button type="submit" [title]="busy() ? 'Send: an agent that is already working picks it up at its next action, without interrupting the one in progress' : 'Send'"
-                  [disabled]="(!draft.trim() && !pending().length) || !!uploading()">Send</button>
+                  [disabled]="(!draft.trim() && !pending().length) || !!uploading() || voice.live()">Send</button>
         </form>
         @if (activity().length) {
           <details class="activity" open>
@@ -980,7 +981,7 @@ export class ChatPage implements OnInit, OnDestroy {
     if (e.button !== 0) return;
     if (this.voice.recording()) { this.micAt = 0; this.voice.finish(); return; }
     this.micAt = Date.now();
-    this.voice.record(text => this.heard(text));
+    this.record();
   }
   micUp() {
     if (this.micAt && Date.now() - this.micAt > 600) this.voice.finish();  // held: letting go finishes
@@ -989,11 +990,27 @@ export class ChatPage implements OnInit, OnDestroy {
   /** Enter or Space on the button: a click no pointer made. */
   micKey(e: MouseEvent) {
     if (e.detail) return;
-    if (this.voice.recording()) this.voice.finish(); else this.voice.record(text => this.heard(text));
+    if (this.voice.recording()) this.voice.finish(); else this.record();
   }
+  private changes = inject(ChangeDetectorRef);
+  private before = '';   // what was in the box when you started, while your words appear after it…
+  private spoken = '';   // …and those words
+  private record() {
+    if (!this.voice.live()) this.before = this.draft;
+    this.voice.record(text => this.heard(text), text => this.show(text));
+  }
+  /** What you said so far, after what was there. */
+  private show(text: string) {
+    this.spoken = text;
+    this.mentionAt.set(null);
+    this.draft = text ? this.after(this.before, text) : this.before;
+    this.changes.markForCheck();
+    setTimeout(() => { const box = this.draftBox()?.nativeElement; if (box && text) box.scrollTop = box.scrollHeight; });
+  }
+  private after(before: string, text: string) { return before.trim() ? `${before.trimEnd()} ${text}` : text; }
   private heard(text: string) {
     const alone = !this.draft.trim();
-    this.draft = alone ? text : `${this.draft.trimEnd()} ${text}`;
+    this.draft = this.after(this.draft, text);
     if (alone && this.voiceIs('send_speech')) this.send();
     else setTimeout(() => this.draftBox()?.nativeElement.focus());
   }
@@ -1324,6 +1341,7 @@ export class ChatPage implements OnInit, OnDestroy {
   /** Put "@Name " in the message box. */
   mention(agentId: string) {
     this.memberMenu.set(null);
+    if (this.voice.live()) return;
     const name = this.agentName(agentId);
     const sep = this.draft && !/\s$/.test(this.draft) ? ' ' : '';
     this.draft = `${this.draft}${sep}@${name} `;
@@ -1380,7 +1398,7 @@ export class ChatPage implements OnInit, OnDestroy {
   pickMention(a: AgentDef) {
     const at = this.mentionAt();
     const box = this.draftBox()?.nativeElement;
-    if (!at || !box) return;
+    if (!at || !box || this.voice.live()) return;
     const end = box.selectionStart ?? this.draft.length;
     const insert = `@${a.name} `;
     this.draft = this.draft.slice(0, at.start) + insert + this.draft.slice(end).replace(/^ /, '');
@@ -1409,7 +1427,7 @@ export class ChatPage implements OnInit, OnDestroy {
   send(now = false) {
     const id = this.threadId(); const text = this.draft.trim();
     const files = this.pending(); const reply = this.replying();
-    if (!id || (!text && !files.length) || this.uploading()) return;
+    if (!id || (!text && !files.length) || this.uploading() || this.voice.live()) return;
     this.draft = '';
     this.pending.set([]);
     this.uploadError.set('');
@@ -1420,7 +1438,7 @@ export class ChatPage implements OnInit, OnDestroy {
       next: r => this.applyThread(r?.thread),  // a mention may have made it a huddle
       error: e => {
         this.busy.set(false);
-        this.draft = text;
+        if (this.voice.live()) { this.before = text; this.show(this.spoken); } else this.draft = text;
         this.pending.set(files);
         this.replying.set(reply);
         this.uploadError.set(e.error?.detail ?? 'Could not send');

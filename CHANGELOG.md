@@ -4,7 +4,9 @@ What changed in each release of Agent HQ. [Releases](docs/development.md#release
 
 ## Unreleased
 
-Nothing yet.
+- **Your words while you talk:** with a speech server of yours that listens live, what you say with the microphone in a chat appears in the message box as you say it. Choose its model under **Settings → Voice → Show words while I talk**; it's off until you do. Your browser keeps recording at the same time, so when live listening fails, the recording is written down as before and the page says why. Nothing changes in the database. See [Your words while you talk](docs/voice.md#your-words-while-you-talk).
+- **Models that only listen live** (`can_transcribe_live`) are no longer listed among a speech server's speaking models. The server's card shows them under **Listens live with**. See [Listening live](docs/voice.md#listening-live).
+- What is sent over Agent HQ's WebSockets stays out of its log, also when that is set to debug level.
 
 ## 1.3.0 (2026-12-28)
 

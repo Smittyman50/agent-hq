@@ -81,6 +81,8 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "voice": DEFAULT_VOICE,   # for agents without one of their own
     "listen_on": "",          # the speech server that listens ("" = this one), and with which model
     "listen_with": "",
+    "live_on": "",            # the speech server that gives the text while you talk ("" = off), and with
+    "live_with": "",          # which model (app/live_listening.py)
     "voice_model": "",        # which of a speech server's models speaks it ("" = the voice's own)
     "cpus": 4,
     "memory_gb": 3,

@@ -2,6 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Api, SpeechInfo } from './api.service';
+import { LiveEar } from './live-listening';
 
 const RATE = 24_000;     // of the sound that comes: 16-bit little-endian mono (backend app/speech_servers.py)
 const LEAD = 0.25;       // seconds held back before sound starts, so a slow moment isn't heard
@@ -72,6 +73,11 @@ export class Voice {
   private asking = false;
   private dropped = false;
   private timer?: ReturnType<typeof setTimeout>;
+  /** Your words appear while you talk: from when you start until the text is complete (live-listening.ts). */
+  live = signal(false);
+  /** Why they no longer do, though you're still being recorded. */
+  liveTrouble = signal('');
+  private ear?: { live: LiveEar; words: (text: string) => void };
 
   /** Why this page can't use the microphone, or ''. */
   micProblem(): string {
@@ -80,8 +86,10 @@ export class Voice {
     return '';
   }
 
-  /** Start recording; `done` gets what you said once you stop. */
-  record(done: (text: string) => void) {
+  /** Start recording; `done` gets what you said once you stop. words: also show what you said so far while
+   *  you talk, if that's on (Settings → Voice); it gets '' when what it showed has to go. */
+  record(done: (text: string) => void, words?: (text: string) => void) {
+    if (words && this.info()?.live?.server) return this.recordLive(done, words);
     return this.capture(async (sound, name) => {
       try {
         const { text, stand_in } = await firstValueFrom(this.api.transcribe(sound, name));
@@ -92,8 +100,46 @@ export class Voice {
     });
   }
 
+  /** The same with your words while you talk. The recording is for when that fails. */
+  private recordLive(done: (text: string) => void, words: (text: string) => void) {
+    const ready = (text: string) => { this.endLive(); words(''); done(text); };
+    return this.capture(async (sound, name) => {
+      const live = this.ear?.live;
+      if (!live) return;
+      let text = await live.finish();
+      if (this.dropped) return;
+      this.standIn.set('');
+      if (text === null) {
+        try {
+          const r = await firstValueFrom(this.api.transcribe(sound, name));
+          if (this.dropped) return;
+          text = r.text;
+          if (r.stand_in) this.standIn.set(`The built-in server listened: ${r.stand_in} (Settings → Voice)`);
+        } catch (e) {
+          if (this.dropped) return;
+          // What did come is better than nothing: it stays in the box, and isn't sent.
+          this.error.set(await reason(e, 'Could not transcribe that') + (live.text ? '. Only the start of what you said was written down' : ''));
+          this.endLive();
+          return;
+        }
+        if (!text && live.text) { this.endLive(); return; }  // words did come: they stay, for you to check
+      }
+      if (text) { ready(text); return; }
+      this.endLive();
+      words('');
+      this.error.set('Didn\'t hear anything');
+    }, false, words);
+  }
+  private endLive() {
+    this.ear?.live.close();
+    this.ear = undefined;
+    this.live.set(false);
+    this.liveTrouble.set('');
+    if (this.ctx) this.session('playback');
+  }
+
   /** Start recording; `done` gets the sound once you stop. plain: as the microphone hears it, for a voice. */
-  async capture(done: (sound: Blob, name: string) => Promise<void>, plain = false) {
+  async capture(done: (sound: Blob, name: string) => Promise<void>, plain = false, words?: (text: string) => void) {
     if (this.recording() || this.asking || this.transcribing()) return;
     const problem = this.micProblem();
     if (problem) { this.error.set(problem); return; }
@@ -102,6 +148,13 @@ export class Voice {
     this.unlock();
     this.asking = true;
     this.dropped = false;
+    if (words) {
+      this.liveTrouble.set('');
+      this.ear = { words, live: new LiveEar(words, why => this.liveTrouble.set(why)) };
+      this.live.set(true);
+      this.session('play-and-record');
+    }
+    const live = this.ear?.live;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: !plain, noiseSuppression: !plain, autoGainControl: !plain } });
@@ -109,6 +162,7 @@ export class Voice {
       this.error.set((e as DOMException)?.name === 'NotAllowedError'
         ? 'The microphone is blocked for this site: allow it in the browser\'s site settings'
         : 'No microphone could be opened');
+      this.endLive();
       return;
     } finally { this.asking = false; }
     const close = () => stream.getTracks().forEach(t => t.stop());
@@ -117,14 +171,15 @@ export class Voice {
     const chunks: Blob[] = [];
     let rec: MediaRecorder;
     try { rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined); }
-    catch { close(); this.error.set('This browser can\'t record sound'); return; }
+    catch { close(); this.endLive(); this.error.set('This browser can\'t record sound'); return; }
     this.recorder = rec;
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = async () => {
       clearTimeout(this.timer);
+      if (live && !this.dropped) await live.last();
       close();
       this.recording.set(false);
-      if (this.dropped || !chunks.length) return;
+      if (this.dropped || !chunks.length) { if (live && !this.dropped) this.endLive(); return; }
       this.transcribing.set(true);
       try {
         const mime = (rec.mimeType || type || 'audio/webm').split(';')[0];
@@ -132,13 +187,19 @@ export class Voice {
       } finally { this.transcribing.set(false); }
     };
     rec.start();
+    void live?.start(stream);
     this.recording.set(true);
     this.timer = setTimeout(() => this.finish(), LONGEST);
   }
   /** Stop recording and transcribe it. */
   finish() { if (this.recorder?.state === 'recording') this.recorder.stop(); }
   /** Stop recording and throw it away. */
-  drop() { this.dropped = true; this.finish(); }
+  drop() {
+    this.dropped = true;
+    const words = this.ear?.words;
+    if (words) { this.endLive(); words(''); }
+    this.finish();
+  }
 
   // ---- speaking
   /** What's being read: a message's id, or the name of a sample. */

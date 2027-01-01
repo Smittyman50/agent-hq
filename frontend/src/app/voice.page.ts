@@ -12,12 +12,15 @@ import { VoicePicker, builtInVoices } from './voice-picker';
 import { SpeechServers } from './speech-servers';
 
 /** What was changed and not saved yet. */
-interface Edits { listen?: string; speak?: { voice: string; model: string }; }
+interface Edits { listen?: string; live?: string; speak?: { voice: string; model: string }; }
 
 /** The saved choice under Listen with, as the key of its entry: '' is the built-in server. */
 function listenedWith(i: SpeechInfo | null): string {
   return i?.listening?.server ? `${i.listening.server}:${i.listening.model}` : '';
 }
+
+/** The same for Show words while I talk: '' is off. */
+function liveWith(i: SpeechInfo | null): string { return i?.live?.server ? `${i.live.server}:${i.live.model}` : ''; }
 
 /** Settings → Voice: the speech servers, which of them listens and speaks. How voice behaves is set per agent. */
 @Component({
@@ -109,6 +112,16 @@ function listenedWith(i: SpeechInfo | null): string {
         <p class="hint inline-hint">Turns what you say into text.{{ i.enabled && listenKey() ? ' The built-in server listens instead when this one is away.' : '' }}
           {{ listeners().length === 1 && i.enabled ? 'A speech server of yours that can listen shows up here too.' : '' }}</p>
       }
+      @if (liveModels().length) {
+        <h3>Show words while I talk</h3>
+        <select class="listen-with" name="livewith" aria-label="Show words while I talk" [ngModel]="liveKey()" (ngModelChange)="edit({ live: $event })">
+          <option value="">Off</option>
+          @for (l of liveModels(); track l.key) { <option [value]="l.key">{{ l.label }}</option> }
+        </select>
+        <p class="hint inline-hint">For the microphone in a chat: your words appear in the message box as you say them. {{ i.can_listen
+          ? 'Voice mode and recordings keep using Listen with, and so does the microphone when this fails.'
+          : 'The microphone also needs something to listen with, for when this fails: turn on the built-in server, or add one that takes recordings.' }}</p>
+      }
       @if (i.can_speak) {
         <h3>Speak with</h3>
         <hq-voice-picker label="Default voice" [voice]="speak().voice" [voiceModel]="speak().model" (picked)="edit({ speak: $event })" />
@@ -153,12 +166,16 @@ export class VoicePage implements OnInit, OnDestroy {
       ...(i?.servers ?? []).filter(s => s.enabled).flatMap(s => s.listens_with.map(m => ({
         key: `${s.id}:${m}`, label: `${m} (${s.name}${s.error ? ', not answering' : ''})` })))];
   });
+  /** Everything that can give the text while you talk. */
+  liveModels = computed(() => (this.info()?.servers ?? []).filter(s => s.enabled).flatMap(s => s.listens_live.map(m => ({
+    key: `${s.id}:${m}`, label: `${m} (${s.name}${s.error ? ', not answering' : ''})` }))));
   // ---- the choices below the servers: kept here until Save
   edits = signal<Edits>({});
   saving = signal(false);
   saved = signal('');
   failed = signal('');
   listenKey = computed(() => this.edits().listen ?? listenedWith(this.info()));
+  liveKey = computed(() => this.edits().live ?? liveWith(this.info()));
   speak = computed(() => this.edits().speak ?? { voice: this.info()?.voice ?? '', model: this.info()?.voice_model ?? '' });
   count = computed(() => Object.keys(this.edits()).length);
 
@@ -166,6 +183,7 @@ export class VoicePage implements OnInit, OnDestroy {
   edit(change: Edits) {
     const i = this.info(), next = { ...this.edits(), ...change };
     if (next.listen === listenedWith(i)) delete next.listen;
+    if (next.live === liveWith(i)) delete next.live;
     if (next.speak && next.speak.voice === i?.voice && next.speak.model === i?.voice_model) delete next.speak;
     this.edits.set(next);
     this.saved.set('');
@@ -187,15 +205,22 @@ export class VoicePage implements OnInit, OnDestroy {
         await firstValueFrom(at < 0 ? this.api.setListening('', '') : this.api.setListening(e.listen.slice(0, at), e.listen.slice(at + 1)));
       }
     } catch (err) { failure('Listen with wasn\'t saved', err); left.listen = e.listen; }
+    try {
+      if (e.live !== undefined) {
+        const at = e.live.indexOf(':');
+        await firstValueFrom(at < 0 ? this.api.setLive('', '') : this.api.setLive(e.live.slice(0, at), e.live.slice(at + 1)));
+      }
+    } catch (err) { failure('Show words while I talk wasn\'t saved', err); left.live = e.live; }
     try { if (e.speak) await firstValueFrom(this.api.setDefaultVoice(e.speak.voice, e.speak.model)); }
     catch (err) { failure('Speak with wasn\'t saved', err); left.speak = e.speak; }
-    if (e.listen !== undefined || e.speak) {
+    if (e.listen !== undefined || e.live !== undefined || e.speak) {
       try {
         const now = await firstValueFrom(this.api.speech());
         if (e.listen !== undefined && left.listen === undefined && listenedWith(now) !== e.listen) { wrong.push('Listen with didn\'t change'); left.listen = e.listen; }
+        if (e.live !== undefined && left.live === undefined && liveWith(now) !== e.live) { wrong.push('Show words while I talk didn\'t change'); left.live = e.live; }
         if (e.speak && !left.speak && (now.voice !== e.speak.voice || now.voice_model !== e.speak.model)) { wrong.push('Speak with didn\'t change'); left.speak = e.speak; }
         this.show(now);
-      } catch (err) { if (!wrong.length) failure('Couldn\'t check that it was saved', err); left.listen ??= e.listen; left.speak ??= e.speak; }
+      } catch (err) { if (!wrong.length) failure('Couldn\'t check that it was saved', err); left.listen ??= e.listen; left.live ??= e.live; left.speak ??= e.speak; }
     }
     for (const k of Object.keys(left) as (keyof Edits)[]) if (left[k] === undefined) delete left[k];
     this.edits.set(left);

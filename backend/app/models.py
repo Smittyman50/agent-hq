@@ -858,7 +858,8 @@ class SpeechServer(SQLModel, table=True):
     model: str = ""                # its default one
     # [{id, default, loaded, clones, seconds, text, listens}]: seconds is the longest recording it can
     # use for a voice, text whether it needs what's said in it, listens whether it turns speech into
-    # text. All but the first two are None on a server that doesn't say.
+    # text. All but the first two are None on a server that doesn't say. Also live, only on one that
+    # does: whether it gives the text while you talk.
     models: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     # {voice: {models: [id], default: id}}, on a server that says which models speak a voice.
     voice_models: dict = Field(default_factory=dict, sa_column=Column(JSON))

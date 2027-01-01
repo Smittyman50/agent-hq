@@ -13,7 +13,7 @@ Talk to agents with the microphone, and have their replies read aloud. The built
 
 The page shows each stage. It needs Agent HQ's Docker access, like [desktops and workbenches](desktops-and-workbenches.md).
 
-The choices below the servers (**Listen with** and **Speak with**) count once you press **Save**. The page then reads them back from Agent HQ and says **Saved**, or what wasn't saved and why. What you do on a server's card, such as **Remove** or **Restart**, happens at once.
+The choices below the servers (**Listen with**, **Show words while I talk** and **Speak with**) count once you press **Save**. The page then reads them back from Agent HQ and says **Saved**, or what wasn't saved and why. What you do on a server's card, such as **Remove** or **Restart**, happens at once.
 
 The microphone also needs HTTPS (or `localhost`): browsers don't give it to a page served over plain HTTP. See [Sign-in and HTTPS](deployment.md#sign-in-and-https). Reading aloud works either way.
 
@@ -24,10 +24,23 @@ The microphone is next to the paperclip in the message box.
 - **Tap** it to start and again to finish, or **hold** it while you talk.
 - What you said lands in the message box, so you can check it and press Send. With [**Send what I say right away**](#how-voice-behaves-per-agent-and-per-chat), it's sent as soon as it's written down. It's never sent by itself when the box already had text in it.
 - **Cancel** throws the recording away. One stops by itself after five minutes.
+- With a speech server that can, [your words appear while you talk](#your-words-while-you-talk).
 - Your agents' names go along as a hint, so they're spelled the way you spell them.
 - Silence gives no text. Whisper makes words up for silence, so voice detection is asked first.
 
 Approvals are never given by voice: a request to run a tool waits for your click, as before. In voice mode [you hear that one is waiting](#when-an-agent-needs-you).
+
+### Your words while you talk
+
+Without this, the text comes once you've finished. With a [speech server of your own](#listening-live) that listens live, it appears in the message box as you say it. Choose the model under **Settings → Voice → Show words while I talk**. It's **Off** until you do, and the choice is only there when one of your servers has such a model.
+
+- Your words come after any text that was already in the box. You can't type in it or send it until you've finished and the last words are in.
+- **Cancel** puts the box back as it was.
+- **Send what I say right away** works as before: once, when the text is complete, and only if the box was empty.
+- **Nothing you said is lost when it fails.** Your browser keeps recording too. If the live model is away, busy with somebody else or stops halfway, the line above the message box says why, and the recording is written down with **Listen with** when you finish. That text replaces the words that did come. So you still need something under **Listen with**.
+- In some browsers, mostly Firefox, sound can take a moment to start the first time after the page is opened. If some of it was missed, the recording is used that time.
+- Your agents' names don't go along as a hint, so names may be spelled differently than with **Listen with**.
+- It's for the microphone in a chat. Voice mode and recordings for a voice use **Listen with**.
 
 ## Voice mode: a conversation without your hands
 
@@ -147,6 +160,19 @@ A speech server of your own runs wherever you like, and Agent HQ only knows its 
 
 It's asked through OpenAI's `POST /v1/audio/transcriptions`, with your agents' names as `prompt`. What the browser records is WebM or MP4; a server that turns that down gets WAV from then on. When the server is away or fails, the built-in one listens instead and the page says why. While the built-in server is on, it also checks first whether anyone spoke.
 
+### Listening live
+
+A server can have a model that gives the text while someone is still talking. It says so in `GET /v1/models`, with `"can_transcribe_live": true` on that model. The server's card then shows **Listens live with**, and the model can be chosen under **Show words while I talk**. It can't be chosen under **Listen with** unless it also has `can_transcribe`.
+
+Agent HQ connects to it as a WebSocket, with the server's API key: `GET /v1/realtime?intent=transcription`, in the form of OpenAI's Realtime API.
+
+- It sends `session.update` (16-bit mono sound at 24 or 16 kHz, the model, no turn detection), then `input_audio_buffer.append` while you talk and `input_audio_buffer.commit` when you finish.
+- The server sends `conversation.item.input_audio_transcription.delta` with each new piece of text, and `...completed` with the whole `transcript`. An `error` ends it.
+- Text is only added to, never changed. Pieces are joined as they come, without spaces between them.
+- A server that is listening to somebody else closes the connection with code 1013. That doesn't count as a failure, so the next recording tries again. After any other failure the live model is left alone for 30 seconds.
+
+The connection is open only from when you start until the text is complete, and closes at once on **Cancel** or when the page goes away.
+
 ### Several speech models
 
 A server can have more than one speech model and say which of them speak each voice. **Settings → Voice** then lists them, with the default one and which are loaded, and has a **Hear** button per model, so you can compare how the same voice sounds.
@@ -209,5 +235,7 @@ All of these need a sign-in or an API token, like the rest of the API.
 | | |
 |---|---|
 | `POST /api/speech/transcribe` | a recording (form field `file`, up to 25 MB) → `{"text"}`, and `stand_in` with the reason when the built-in server listened in place of the one you chose |
+| `GET /ws/speech/listen?rate=24000` | a WebSocket for text while you talk. Send sound as binary messages (16-bit little-endian mono, at 24000 or 16000 samples per second as `rate` says), then `{"type": "stop"}`. You get `{"type": "text", "text"}` with each new piece, and `{"type": "done", "text", "by"}` with all of it or `{"type": "error", "detail"}`. Close it to cancel. It ends after five and a half minutes, or after 10 seconds without sound |
+| `PUT /api/speech/live` | `{"server", "model"}` chooses the live model; an empty `server` turns it off |
 | `POST /api/speech/say` | `{"text", "voice", "model"}` → sound as it's made: raw PCM, 24 kHz, 16-bit, mono. `X-Voice` says which voice speaks, and `X-Stand-In` why a stock one does (percent-encoded) |
 | `GET /api/speech/messages/{id}` | a reply as the parts to speak, and its agent's voice and speech model (`?brief=true` cuts a long one) |

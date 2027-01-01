@@ -588,6 +588,8 @@ export interface SpeechInfo {
   can_speak: boolean; servers: SpeechServer[];
   /** Who turns what you say into text: server '' is the built-in one. */
   can_listen: boolean; listening: { server: string; model: string };
+  /** Who gives the text while you're still talking: server '' is nobody. */
+  live: { server: string; model: string };
 }
 /** A speech server of your own (app/speech_servers.py). Its voices are chosen by `id`. */
 export interface SpeechServer {
@@ -595,8 +597,10 @@ export interface SpeechServer {
   model: string; saves_voices: boolean; clones: boolean; voices: ServerVoice[];
   /** The models that turn speech into text; listen_model: typed in, for a server that doesn't say. */
   listens_with: string[]; listen_model: string;
+  /** The models that give the text while you talk. */
+  listens_live: string[];
   /** loaded, clones and listens are null on a server that doesn't say; tells_models: it says what each model can do. */
-  models: { id: string; default: boolean; loaded: boolean | null; clones: boolean | null; listens?: boolean | null }[]; tells_models: boolean;
+  models: { id: string; default: boolean; loaded: boolean | null; clones: boolean | null; listens?: boolean | null; live?: boolean | null }[]; tells_models: boolean;
   /** Which models a new voice can be for (model '': all of them), and the recording that takes. */
   recording_for: RecordingFor[];
 }
@@ -608,7 +612,7 @@ export interface ServerVoice {
   library: { id: string; person: string; seconds: number; confirmed_at: string; confirmed_by: string; copy_here: boolean } | null;
 }
 /** The models of a server that aren't there only to listen. */
-export const speakingModels = (s: SpeechServer) => s.models.filter(m => !m.listens || m.clones);
+export const speakingModels = (s: SpeechServer) => s.models.filter(m => !(m.listens || m.live) || m.clones);
 export interface RecordingFor { model: string; models: string[]; seconds: number; needs_text: boolean; }
 /** problem: it's too long for the models chosen; fits: the choices it does fit. */
 export interface RecordingCheck { seconds: number; advice: string[]; transcript: string; problem: string; fits: string[]; }
@@ -1028,6 +1032,7 @@ export class Api {
   deploySpeech(body: { listen_model: string; cpus: number; memory_gb: number }) { return this.http.post<SpeechInfo>('/api/speech', body); }
   setDefaultVoice(voice: string, model: string) { return this.http.put<SpeechInfo>('/api/speech/voice', { voice, model }); }
   setListening(server: string, model: string) { return this.http.put<SpeechInfo>('/api/speech/listen', { server, model }); }
+  setLive(server: string, model: string) { return this.http.put<SpeechInfo>('/api/speech/live', { server, model }); }
   checkSpeech() { return this.http.post<SpeechInfo>('/api/speech/check', {}); }
   restartSpeech() { return this.http.post<SpeechInfo>('/api/speech/restart', {}); }
   removeSpeech(removeModels: boolean) {

@@ -14,7 +14,7 @@ a voice is chosen, as "<server id>:<voice name>".
   leaves the others alone, and a request it refuses (400, 404) sets nothing aside.
 * **Listening:** one that says a model of its turns speech into text (`can_transcribe`), or for
   which you typed one in, can listen in place of the built-in server (`hear`), which stands in
-  when it's away.
+  when it's away. One that listens live (`can_transcribe_live`) is in app/live_listening.py.
 * **Voice library:** a voice made from a recording of a person, who has to have agreed: who, when
   and which user confirmed it is kept (SpeechVoice). The recording goes to the server. One that
   says it saves its voices (`"saved": true` in its list, tts-server --voices-dir) keeps the only
@@ -129,10 +129,10 @@ async def look(srv: SpeechServer) -> dict[str, Any]:
         try:
             models = [{"id": str(m["id"]), "default": m.get("default") is True, "loaded": _flag(m.get("loaded")),
                        "clones": _flag(m.get("can_clone")), "seconds": _seconds(m.get("max_reference_seconds")),
-                       "text": _flag(m.get("needs_transcript")), "listens": _listens(m)} for m in r.json()["data"] if m.get("id")]
+                       "text": _flag(m.get("needs_transcript")), "listens": _listens(m), **_live(m)} for m in r.json()["data"] if m.get("id")]
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
-    if mute and not srv.listen_model and not any(m["listens"] for m in models):
+    if mute and not srv.listen_model and not any(m["listens"] or m.get("live") for m in models):
         raise SpeechError(f"{srv.name} has no list of voices, and doesn't say that it can listen: is it a speech "
                           "server? If it turns speech into text, type in the model that does")
     speaking = _speaking(models)
@@ -154,9 +154,15 @@ def _listens(m: dict[str, Any]) -> bool | None:
     return True if m.get("task") == "automatic-speech-recognition" else _flag(m.get("can_transcribe"))
 
 
+def _live(m: dict[str, Any]) -> dict[str, bool]:
+    """Whether it gives the text while you talk, on a server that says so (app/live_listening.py)."""
+    live = _flag(m.get("can_transcribe_live"))
+    return {} if live is None else {"live": live}
+
+
 def _speaking(models: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """The models that aren't there only to listen."""
-    return [m for m in models or [] if not m.get("listens") or m.get("clones")]
+    return [m for m in models or [] if not (m.get("listens") or m.get("live")) or m.get("clones")]
 
 
 def listeners(srv: SpeechServer) -> list[str]:
@@ -717,6 +723,7 @@ def view() -> list[dict[str, Any]]:
         out.append({"id": srv.id, "name": srv.name, "url": srv.url, "has_key": bool(srv.api_key), "enabled": srv.enabled,
                     "error": srv.error, "checked_at": speech.utc(srv.checked_at), "model": srv.model, "models": srv.models or [],
                     "tells_models": tells(srv), "listen_model": srv.listen_model, "listens_with": listeners(srv),
+                    "listens_live": [m["id"] for m in srv.models or [] if m.get("live")],
                     "recording_for": choices(srv),
                     "saves_voices": srv.saves_voices, "clones": srv.clones, "voices": rows})
     return out

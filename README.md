@@ -105,7 +105,7 @@ flowchart LR
 
 - Talk to agents with the microphone and hear their replies, each agent in its own voice. Set up from **Settings → Voice**; it runs on your server's CPU, and what you say isn't kept.
 - **Voice mode:** a hands-free conversation in a chat. It notices when you've finished, answers from its first sentence, and stops when you talk over it. While it works it says now and then where it is, and answers "How's it going?" without stopping the work. An agent can have a faster model for it. In a huddle, say who you mean and each agent answers in its own voice.
-- Add a speech server of your own, such as Qwen3-TTS, for more voices, including ones made from a recording of someone who agreed. If it has several speech models, each agent can have its own. It can also do the listening.
+- Add a speech server of your own, such as Qwen3-TTS, for more voices, including ones made from a recording of someone who agreed. If it has several speech models, each agent can have its own. It can also do the listening, and show your words while you talk.
 
 **Memory and knowledge** ([Memory and knowledge](docs/memory-and-knowledge.md))
 - Long-term memory with keyword and embedding search.

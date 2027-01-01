@@ -6,11 +6,12 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
+from .. import live_listening as live
 from .. import resources as rs
 from .. import speech as sp
 from .. import speech_servers as servers
@@ -19,6 +20,7 @@ from ..db import session
 from ..models import AgentDef, Job, Message, Role, SpeechServer, SpeechVoice
 
 router = APIRouter(prefix="/api/speech", tags=["speech"])
+sockets = APIRouter(tags=["speech"])
 
 
 class DeployIn(BaseModel):
@@ -66,8 +68,10 @@ def get_speech() -> dict[str, Any]:
 
 def _view() -> dict[str, Any]:
     srv, model = servers.listening()
+    live_srv, live_model = live.chosen()
     return {**sp.view(rs.docker().enabled), "can_speak": servers.can_speak(), "servers": servers.view(),
-            "can_listen": servers.can_listen(), "listening": {"server": srv.id if srv else "", "model": model}}
+            "can_listen": servers.can_listen(), "listening": {"server": srv.id if srv else "", "model": model},
+            "live": {"server": live_srv.id if live_srv else "", "model": live_model}}
 
 
 @router.post("", status_code=202)
@@ -102,6 +106,24 @@ def listen_with(body: ListenIn) -> dict[str, Any]:
         raise HTTPException(422, "that server has no such model to listen with")
     sp.save_config(listen_on=body.server, listen_with=body.model if body.server else "")
     return _view()
+
+
+@router.put("/live")
+def listen_live_with(body: ListenIn) -> dict[str, Any]:
+    """Who gives the text while you're still talking. server "": nobody."""
+    if body.server and body.model not in live.models(_server(body.server)):
+        raise HTTPException(422, "that server has no such model to listen live with")
+    sp.save_config(live_on=body.server, live_with=body.model if body.server else "")
+    return _view()
+
+
+@sockets.websocket("/ws/speech/listen")
+async def listen_live(ws: WebSocket, rate: int = servers.RATE) -> None:
+    """What you say as text while you talk. In: sound as binary messages (16-bit little-endian mono,
+    `rate` samples per second), then {"type": "stop"}. Out: {"type": "text", "text"} with what's new,
+    and at the end {"type": "done", "text", "by"} with all of it, or {"type": "error", "detail"}."""
+    await ws.accept()
+    await live.relay(ws, rate)
 
 
 @router.post("/check")
@@ -293,6 +315,8 @@ def remove_server(server_id: str) -> dict[str, Any]:
         s.commit()
     if sp.get_config()["listen_on"] == server_id:
         sp.save_config(listen_on="", listen_with="")
+    if sp.get_config()["live_on"] == server_id:
+        sp.save_config(live_on="", live_with="")
     return _view()
 
 
